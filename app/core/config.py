@@ -153,6 +153,11 @@ class Settings(BaseSettings):
     SERVICE_BOOKING_MIN_NOTICE_MINUTES: int = 60            # the earliest a slot can be booked, from now
     SERVICE_BOOKING_MAX_ADVANCE_DAYS: int = 60              # the furthest ahead a slot can be booked
     SERVICE_BOOKING_JOIN_MINUTES_BEFORE: int = 10           # a virtual booking shows its meeting link this long before the start
+    SERVICE_BOOKING_CHECK_IN_MINUTES_BEFORE: int = 15       # Start Session (in_progress) opens this long before the start
+    SERVICE_BOOKING_RESCHEDULE_PROPOSAL_HOLD_MINUTES: int = 30    # an Enterprise Admin's proposed slot is held this long for the customer
+    SERVICE_BOOKING_RESCHEDULE_REQUEST_HOLD_MINUTES: int = 1440   # a customer's requested slot is held this long for the Enterprise Admin
+    SERVICE_BOOKING_RESCHEDULE_MIN_NOTICE_MINUTES: int = 120      # a request / proposal needs this much notice before the original start
+    SERVICE_BOOKING_RESCHEDULE_MAX_ACCEPTED: int = 2              # accepted reschedules per booking
     SERVICE_BOOKING_DEMO_PAYMENT: bool | None = None        # lets a customer mark their own booking paid (no gateway yet): on outside production unless set
     SERVICE_BOOKING_REMINDERS_ENABLED: bool | None = None   # on in production, off elsewhere, unless set
     SERVICE_BOOKING_REMINDER_HOURS: str = "24,1"

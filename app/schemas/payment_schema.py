@@ -58,6 +58,7 @@ class PaymentRequest(BaseModel):
     saved_method_id: UUID | None = Field(None, description="Pay with one of my saved payment methods")
     return_url: str | None = Field(None, max_length=500, description="Where the gateway sends the customer back after 3-D Secure")
     billing: Billing | None = None
+    coupon_code: str | None = Field(None, max_length=40, description="A coupon / promo code (any case). Not for custom payments. 422 with `code` when it cannot be used")
     # custom payments only (a business asking one customer to pay)
     items: list[CustomItem] | None = Field(None, max_length=100)
     item_currency: str | None = Field(None, description="custom: the currency of the item prices")
@@ -168,6 +169,7 @@ class PaymentResponse(BaseModel):
     created_at: datetime
     updated_at: datetime | None = None
     actions: list[str] = Field(default_factory=list, description="What the caller can do with it now: verify, retry, cancel, capture, refund, resolve, download_invoice")
+    coupon: dict | None = Field(None, description="The coupon used: {code, discount_type, value, discount_amount (item currency), charge_discount}")
 
 
 class CheckoutResponse(BaseModel):
@@ -208,6 +210,9 @@ class QuoteResponse(BaseModel):
     tax_breakdown: list[TaxBreakdownRow]
     min_amount: Money | None = None
     max_amount: Money | None = None
+    discount_amount: Money | None = Field(None, description="What the coupon takes off, item currency, before tax")
+    charge_discount: Money | None = Field(None, description="The same in the currency the customer pays in")
+    coupon: dict | None = Field(None, description="{code, discount_type, value} of the coupon applied")
 
 
 class WebhookAck(BaseModel):

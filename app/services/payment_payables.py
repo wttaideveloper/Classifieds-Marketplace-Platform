@@ -206,6 +206,10 @@ def on_paid(db: Session, payment) -> None:
 def on_refunded(db: Session, payment, fully: bool) -> None:
     if not fully:
         return
+    if (payment.extra or {}).get("coupon"):
+        from app.services import coupon_service
+
+        coupon_service.release(db, payment)            # a fully refunded order gives its coupon use back
     try:
         if payment.purchase_type == "cart_order":
             from app.models.cart_model import Order

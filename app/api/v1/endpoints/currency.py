@@ -1,13 +1,14 @@
 from datetime import datetime
 from decimal import Decimal
+from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, Path, Query, status
 from sqlalchemy.orm import Session
 
-from app.core.payment_access import PayActor, get_pay_actor, require_super_admin
+from app.core.payment_access import PayActor, get_pay_actor, require_merchant_or_admin, require_super_admin
 from app.db.database import get_db
 from app.schemas.currency_schema import (
-    ConversionResponse, CurrencyCreate, CurrencyListResponse, CurrencyResponse, CurrencyUpdate, ManualRate, PreferenceBody,
+    BaseCurrencyChange, BaseCurrencyResult, ConversionResponse, CurrencyCreate, MerchantCurrencyBody, MerchantCurrencyResponse, RateProviderBody, RateProviderResponse, CurrencyListResponse, CurrencyResponse, CurrencyUpdate, ManualRate, PreferenceBody,
     PreferenceResponse, RateHistoryEntry, RateHistoryResponse, RateListResponse, RateResponse, RefreshResult,
 )
 from app.services import currency_service as svc
@@ -46,9 +47,50 @@ def add_currency(payload: CurrencyCreate = Body(...), db: Session = Depends(get_
 
 @router.get("/base", summary="The base (accounting) currency (public)", description="FR-CUR-02.")
 def get_base_currency(db: Session = Depends(get_db)):
+    from app.services import platform_settings
+
+    platform_settings.sync(db)
     code = svc.base_currency()
     row = svc.get_currency(db, code)
     return {"base_currency": code, "decimals": svc.decimals_for(db, code), "name": row.name if row else None}
+
+
+@router.put("/base", response_model=BaseCurrencyResult, summary="Change the platform base currency (Super Admin)",
+            description=(
+                "Applies to new payments, refunds, settlements and reports from now on. Past records keep the base amounts they were saved with. Rates against "
+                "the new base are fetched from the provider, or worked out from the current rates; when neither is possible nothing changes (503 RATES_UNAVAILABLE "
+                "with `missing`). Pinned manual rates of the old base are not carried over (listed in the answer). Written to the finance audit log."
+            ))
+def change_base_currency(payload: BaseCurrencyChange = Body(...), db: Session = Depends(get_db), actor: PayActor = Depends(require_super_admin)):
+    return svc.set_base_currency(db, actor, payload.code)
+
+
+@router.get("/rate-provider", response_model=RateProviderResponse, summary="Exchange-rate provider and refresh frequency (Super Admin)")
+def get_rate_provider(db: Session = Depends(get_db), _a: PayActor = Depends(require_super_admin)):
+    return svc.get_rate_provider(db)
+
+
+@router.put("/rate-provider", response_model=RateProviderResponse, summary="Set the exchange-rate provider and refresh frequency (Super Admin)",
+            description="Send only what changes. `manual` stops the automatic refresh (rates are set with POST /currencies/rates). Written to the finance audit log.")
+def set_rate_provider(payload: RateProviderBody = Body(...), db: Session = Depends(get_db), actor: PayActor = Depends(require_super_admin)):
+    return svc.set_rate_provider(db, actor, payload)
+
+
+@router.get("/enterprises/{enterprise_id}", response_model=MerchantCurrencyResponse, summary="A business's allowed payment currencies and settlement currency",
+            description="Super Admin for any business; an Enterprise Admin for their own (another business: 404).")
+def get_merchant_currencies(enterprise_id: UUID = Path(...), db: Session = Depends(get_db), actor: PayActor = Depends(require_merchant_or_admin)):
+    return svc.merchant_currencies(db, actor, enterprise_id)
+
+
+@router.put("/enterprises/{enterprise_id}", response_model=MerchantCurrencyResponse, summary="Set a business's allowed payment currencies and settlement currency",
+            description=(
+                "`allowed_currencies`: the currencies its customers may pay in ([] or null = every active currency); a payment or quote in another currency is "
+                "422 CURRENCY_NOT_ALLOWED. `settlement_currency`: the payout currency (the same setting as PUT /settlements/config). Send only what changes. "
+                "Super Admin for any business; an Enterprise Admin for their own."
+            ))
+def set_merchant_currencies(payload: MerchantCurrencyBody = Body(...), enterprise_id: UUID = Path(...), db: Session = Depends(get_db),
+                            actor: PayActor = Depends(require_merchant_or_admin)):
+    return svc.set_merchant_currencies(db, actor, enterprise_id, payload)
 
 
 @router.get("/rates", response_model=RateListResponse, summary="Current exchange rates (public)",

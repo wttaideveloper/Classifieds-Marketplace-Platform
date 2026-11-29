@@ -135,3 +135,47 @@ class PreferenceBody(BaseModel):
 class PreferenceResponse(BaseModel):
     currency: str
     is_default: bool = Field(False, description="True when the user has not chosen one and this is the platform's base currency")
+
+
+
+# ---------------------------------------------------------------- platform settings and per-business currencies
+
+class BaseCurrencyChange(BaseModel):
+    code: str = Field(..., min_length=3, max_length=3, description="An active currency, e.g. USD")
+
+
+class BaseCurrencyResult(BaseModel):
+    base_currency: str
+    previous_base_currency: str
+    changed: bool
+    rates_added: int = Field(..., description="Rates stored against the new base")
+    method: str | None = Field(None, description="provider (fetched now) or derived (worked out from the current rates)")
+    pinned_rates_not_carried: list[str] = Field(default_factory=list, description="Pinned manual rates of the old base: set them again for the new base if needed")
+
+
+class RateProviderBody(BaseModel):
+    provider: str | None = Field(None, description="frankfurter (ECB reference rates, no key) or manual (only rates set by hand)")
+    api_url: str | None = Field(None, max_length=500, pattern=r"^https://", description="The provider's endpoint (https)")
+    refresh_minutes: int | None = Field(None, ge=5, le=1440, description="How often the scheduled job fetches new rates")
+    max_age_hours: int | None = Field(None, ge=1, le=720, description="A rate older than this is refused for a payment (a pinned manual rate never expires)")
+
+
+class RateProviderResponse(BaseModel):
+    provider: str
+    api_url: str
+    refresh_minutes: int
+    max_age_hours: int
+    source: str = Field(..., description="database (set here) or server settings (never set)")
+
+
+class MerchantCurrencyBody(BaseModel):
+    allowed_currencies: list[str] | None = Field(None, max_length=50, description="Currencies customers may pay in; [] or null = every active currency")
+    settlement_currency: str | None = Field(None, min_length=3, max_length=3, description="The payout currency (same value as PUT /settlements/config `currency`)")
+
+
+class MerchantCurrencyResponse(BaseModel):
+    enterprise_id: UUID
+    tenant_id: UUID
+    allowed_currencies: list[str] | None = Field(None, description="null = every active currency")
+    settlement_currency: str
+    base_currency: str

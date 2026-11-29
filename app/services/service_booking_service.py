@@ -39,7 +39,17 @@ ADMIN_TRANSITIONS = {
     "in_progress": ("completed",),
 }
 PROVIDER_TARGETS = ("in_progress", "completed", "no_show")
-CHECK_IN_LEAD = timedelta(minutes=15)
+
+
+def check_in_lead() -> timedelta:
+    """Start Session opens this long before the start (SERVICE_BOOKING_CHECK_IN_MINUTES_BEFORE)."""
+    return timedelta(minutes=max(int(settings.SERVICE_BOOKING_CHECK_IN_MINUTES_BEFORE), 0))
+
+
+def _read_only(actor) -> None:
+    """Super Admin Service Booking Management is read-only for booking status changes."""
+    if actor.role == "super_admin":
+        raise _err(403, "SUPER_ADMIN_READ_ONLY", "Super Admin can view bookings but not change them: the business's Enterprise Admin manages them")
 
 
 def _err(status: int, code: str, message: str, **extra) -> HTTPException:
@@ -134,6 +144,10 @@ def _move(db: Session, booking: ServiceBooking, new_status: str, actor: Actor | 
     booking.status = new_status
     booking.updated_at = slots.now_utc()
     _log(db, booking, action, actor, from_status=previous, to_status=new_status, reason=reason, detail=detail)
+    if new_status != "confirmed":            # a cancellation request, a cancellation or attendance closes an open reschedule and frees its held slot
+        from app.services import service_booking_reschedule as reschedules
+
+        reschedules.close_open(db, booking, f"The booking became {new_status.replace('_', ' ')}")
 
 
 def expire_stale_holds(db: Session, now: datetime | None = None) -> int:
@@ -148,6 +162,9 @@ def expire_stale_holds(db: Session, now: datetime | None = None) -> int:
         db.commit()
         for booking in rows:
             notify.payment_expired(db, booking, booking.service)
+    from app.services import service_booking_reschedule as reschedules
+
+    reschedules.expire_stale(db, now)
     return len(rows)
 
 
@@ -301,6 +318,8 @@ def mark_paid(db: Session, actor: Actor, booking_id: UUID, reference: str | None
             raise _err(403, "PAYMENT_NOT_AVAILABLE", "Payment is not available in the app yet: ask the clinic to record it")
     elif not _may_manage(db, actor, service) or actor.role == "provider":
         raise _err(403, "NOT_ALLOWED", "Only the Enterprise Admin can record a payment")
+    else:
+        _read_only(actor)
     expire_stale_holds(db)
     db.refresh(booking)
     if booking.status == "expired":
@@ -384,7 +403,8 @@ def cancel_booking(db: Session, actor: Actor, booking_id: UUID, reason: str | No
 def decide_cancellation(db: Session, actor: Actor, booking_id: UUID, approve: bool, reason: str | None, refund_percent: int | None = None) -> ServiceBooking:
     booking = get_for(db, actor, booking_id)
     service = booking.service
-    if actor.role not in ("admin", "super_admin") or not _may_manage(db, actor, service):
+    _read_only(actor)
+    if actor.role != "admin" or not _may_manage(db, actor, service):
         raise _err(403, "NOT_ALLOWED", "Only the Enterprise Admin can decide a cancellation request")
     if booking.status != "cancellation_requested":
         raise _err(409, "NO_REQUEST", "There is no cancellation request waiting on this booking")
@@ -413,31 +433,56 @@ def decide_cancellation(db: Session, actor: Actor, booking_id: UUID, approve: bo
 
 # ---------------------------------------------------------------- admin status changes
 
-def allowed_next(booking: ServiceBooking, actor: Actor) -> list[str]:
+def _role_options(booking: ServiceBooking, actor: Actor) -> list[str]:
+    """What the caller's role may move the booking to from its status (no clock)."""
+    if actor.role == "super_admin" or booking.status == "cancellation_requested":
+        return []
     options = list(ADMIN_TRANSITIONS.get(booking.status, ()))
     if actor.role == "provider":
         options = [o for o in options if o in PROVIDER_TARGETS]
     return options
 
 
+def allowed_next(booking: ServiceBooking, actor: Actor, now: datetime | None = None) -> list[str]:
+    """What the caller may do RIGHT NOW: by role and status, and by the clock (Start opens SERVICE_BOOKING_CHECK_IN_MINUTES_BEFORE before the start,
+    Completed once it has started, No-show once it has ended) and payment (a paid booking is confirmed only once it is paid)."""
+    now = now or slots.now_utc()
+    out = []
+    for option in _role_options(booking, actor):
+        if option == "in_progress" and now < booking.starts_at - check_in_lead():
+            continue
+        if option == "completed" and now < booking.starts_at:
+            continue
+        if option == "no_show" and now < booking.ends_at:
+            continue
+        if option == "confirmed" and (booking.amount or 0) > 0 and booking.payment_status != "paid":
+            continue
+        out.append(option)
+    return out
+
+
 def change_status(db: Session, actor: Actor, booking_id: UUID, new_status: str, reason: str | None = None, refund_percent: int | None = None) -> ServiceBooking:
     booking = get_for(db, actor, booking_id)
     service = booking.service
+    _read_only(actor)
     if not actor.is_staff or not _may_manage(db, actor, service):
         raise _err(403, "NOT_ALLOWED", "Only the clinic's staff can change a booking's status")
     if booking.status == "cancellation_requested":
         raise _err(409, "DECIDE_THE_REQUEST", "This booking has a cancellation request: approve or reject it")
-    allowed = allowed_next(booking, actor)
+    allowed = _role_options(booking, actor)
     if new_status not in allowed:
         raise _err(409, "INVALID_TRANSITION", f"A {booking.status.replace('_', ' ')} booking cannot become {new_status.replace('_', ' ')}", allowed=allowed)
     reason = " ".join((reason or "").split()) or None
     now = slots.now_utc()
     if new_status == "confirmed" and (booking.amount or 0) > 0 and booking.payment_status != "paid":
         raise _err(409, "PAYMENT_REQUIRED", "This booking is not paid yet: record the payment first")
-    if new_status == "in_progress" and now < booking.starts_at - CHECK_IN_LEAD:
-        raise _err(409, "NOT_STARTED", "It is too early to start this booking")
-    if new_status in ("completed", "no_show") and now < booking.starts_at:
+    if new_status == "in_progress" and now < booking.starts_at - check_in_lead():
+        raise _err(409, "NOT_STARTED", "It is too early to start this booking", opens_at=slots.to_local_iso(booking.starts_at - check_in_lead(), slots.tz_of(service)))
+    if new_status == "completed" and now < booking.starts_at:
         raise _err(409, "NOT_STARTED", "This booking has not started yet")
+    if new_status == "no_show" and now < booking.ends_at:
+        raise _err(409, "NOT_ENDED", "A no-show can be marked only after the appointment has ended",
+                   opens_at=slots.to_local_iso(booking.ends_at, slots.tz_of(service)))
     if new_status == "cancelled":
         if not reason or len(reason) < 3:
             raise _err(422, "REASON_REQUIRED", "A reason is required to cancel a booking (at least 3 characters)")
@@ -502,6 +547,10 @@ def booking_view(db: Session, booking: ServiceBooking, actor: Actor, *, detail: 
     enterprise = service.enterprise
     decision = cancel_decision(booking, service, now)
     can_join, join_reason = _join_state(booking, service, now)
+    from app.services import service_booking_reschedule as reschedules
+
+    reschedule_ok, reschedule_why = reschedules.eligibility(db, booking, actor, now)
+    active = reschedules.open_for(db, booking.id)
     row = {
         "id": booking.id, "reference": booking.reference or make_reference(booking.id), "status": booking.status, "stage": stage_of(booking), "source": source_of(booking),
         "payment_status": booking.payment_status, "refund_status": booking.refund_status, "service_id": booking.service_id, "service_name": service.service_name,
@@ -510,7 +559,8 @@ def booking_view(db: Session, booking: ServiceBooking, actor: Actor, *, detail: 
         "starts_at": slots.to_local_iso(booking.starts_at, tz), "ends_at": slots.to_local_iso(booking.ends_at, tz), "timezone": booking.time_zone,
         "participants": booking.participants, "amount": booking.amount, "currency": booking.currency,
         "can_cancel": decision["mode"] != "blocked", "cancel_mode": decision["mode"] if decision["mode"] != "blocked" else None,
-        "can_reschedule": False, "can_join": can_join, "can_check_in": False,
+        "can_reschedule": reschedule_ok, "reschedule_blocked_reason": reschedule_why, "reschedule_count": reschedules.accepted_count(db, booking.id),
+        "active_reschedule": reschedules.view(active, tz) if active is not None else None, "can_join": can_join, "can_check_in": False,
         "customer": {"user_id": booking.customer_user_id, "name": booking.customer_name, "email": booking.customer_email, "phone": booking.customer_phone},
         "created_at": slots.to_local_iso(booking.created_at, tz),
     }

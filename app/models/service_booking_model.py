@@ -6,7 +6,7 @@ Payment is a status on the booking only (`payment_status`): there is no link to 
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 
@@ -95,3 +95,37 @@ class ServiceBookingEvent(Base):
     reason = Column(Text)
     detail = Column(JSONB)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ServiceBookingReschedule(Base):
+    """A request (customer) or proposal (Enterprise Admin) to move a confirmed booking to another time of the same service. While `pending` the new slot
+    is held (counted by the slot engine) until `hold_expires_at`, and the booking keeps its original time. At most one pending per booking."""
+
+    __tablename__ = "service_booking_reschedules"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    booking_id = Column(UUID(as_uuid=True), ForeignKey("service_bookings.id", ondelete="CASCADE"), nullable=False, index=True)
+    service_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    provider_user_id = Column(UUID(as_uuid=True), index=True)
+    kind = Column(String(20), nullable=False)                         # customer_request | admin_proposal
+    status = Column(String(12), nullable=False, default="pending", index=True)   # pending | accepted | declined | withdrawn | expired | closed
+    old_starts_at = Column(DateTime, nullable=False)
+    old_ends_at = Column(DateTime, nullable=False)
+    new_starts_at = Column(DateTime, nullable=False)
+    new_ends_at = Column(DateTime, nullable=False)
+    participants = Column(Integer, nullable=False, default=1)
+    reason = Column(Text)
+    decision_reason = Column(Text)
+    requested_by = Column(UUID(as_uuid=True))
+    requested_by_role = Column(String(20))
+    decided_by = Column(UUID(as_uuid=True))
+    decided_by_role = Column(String(20))
+    hold_expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    decided_at = Column(DateTime)
+
+    __table_args__ = (
+        Index("uq_service_booking_reschedules_one_pending", "booking_id", unique=True,
+              postgresql_where=text("status = 'pending'"), sqlite_where=text("status = 'pending'")),
+        Index("ix_service_booking_reschedules_hold", "status", "hold_expires_at"),
+    )

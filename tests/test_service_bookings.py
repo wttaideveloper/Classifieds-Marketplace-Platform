@@ -22,13 +22,13 @@ from app.db.database import Base, get_db
 from app.models.enterprise_model import Enterprise
 from app.models.location_model import EnterpriseLocation
 from app.models.notification_model import Notification, NotificationEventLog, NotificationLog, UserNotification
-from app.models.service_booking_model import ServiceBooking, ServiceBookingEvent
+from app.models.service_booking_model import ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule
 from app.models.service_model import Service
 from app.services import service_booking_notifications as notify
 from app.services import service_booking_slots as slot_rules
 
 TZ = ZoneInfo("Asia/Kolkata")
-TABLES = [Enterprise, EnterpriseLocation, Service, ServiceBooking, ServiceBookingEvent, Notification, UserNotification, NotificationLog, NotificationEventLog]
+TABLES = [Enterprise, EnterpriseLocation, Service, ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule, Notification, UserNotification, NotificationLog, NotificationEventLog]
 WEEK = [{"day": d, "is_available": True, "start_time": "09:00", "end_time": "12:00", "slot_length": "60"}
         for d in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")]
 
@@ -210,7 +210,7 @@ def test_a_free_service_is_confirmed_at_once_with_the_full_detail(w):
     assert b["service_name"] == "Kids Fitness Program" and b["provider_name"] == "Coach Alex" and b["enterprise_name"] == "Spin Health"
     assert b["venue"] == {"name": "Spin Health Clinic", "line1": "12 Road No 1", "line2": None, "city": "Hyderabad", "state": None, "postal_code": None, "country": None,
                           "lat": 17.38, "lng": 78.48, "phone": None, "instructions": "Reception, 1st floor"}
-    assert b["meeting"] is None and b["can_cancel"] is True and b["cancel_mode"] == "instant" and b["can_reschedule"] is False and b["can_join"] is False
+    assert b["meeting"] is None and b["can_cancel"] is True and b["cancel_mode"] == "instant" and b["can_reschedule"] is True and b["can_join"] is False
     assert b["can_check_in"] is False and b["payment_id"] is None and b["qr_payload"] is None and "Free cancellation until 24 hours" in b["cancellation_policy_summary"]
     assert [h["action"] for h in b["history"]] == ["created"] and b["history"][0]["actor_role"] == "customer" and b["history"][0]["actor_name"] is None
     [note] = [n for n in w.sent if n["category"] == "service_booking_confirmed"]
@@ -604,12 +604,13 @@ def test_staff_move_a_booking_through_its_statuses(w):
     invalid = admin.patch(f"{API}/{b['id']}/status", json={"status": "confirmed"}).json()["detail"]
     assert invalid["code"] == "INVALID_TRANSITION" and invalid["allowed"] == ["in_progress", "completed", "no_show", "cancelled"]
     detail = admin.get(f"{API}/{b['id']}").json()
-    assert detail["allowed_statuses"] == ["in_progress", "completed", "no_show", "cancelled"]
+    assert detail["allowed_statuses"] == ["cancelled"]                       # days ahead: only cancelling is possible right now
 
     row = booking_row(w, b["id"])
     row.starts_at, row.ends_at = datetime.utcnow() - timedelta(minutes=10), datetime.utcnow() + timedelta(minutes=50)
     w.db.commit()
     w.sent.clear()
+    assert admin.get(f"{API}/{b['id']}").json()["allowed_statuses"] == ["in_progress", "completed", "cancelled"]      # started, not ended: no no-show yet
     started = admin.patch(f"{API}/{b['id']}/status", json={"status": "in_progress"}).json()
     done = admin.patch(f"{API}/{b['id']}/status", json={"status": "completed"}).json()
     assert started["status"] == "in_progress" and done["status"] == "completed" and done["can_cancel"] is False
@@ -626,6 +627,11 @@ def test_no_show_and_the_cancel_reason_rules(w):
     w.db.commit()
     admin = w.as_user(w.people.admin)
 
+    running = admin.patch(f"{API}/{a['id']}/status", json={"status": "no_show"})
+    assert running.status_code == 409 and running.json()["detail"]["code"] == "NOT_ENDED" and running.json()["detail"]["opens_at"]     # not before the end
+    row = booking_row(w, a["id"])
+    row.starts_at, row.ends_at = datetime.utcnow() - timedelta(minutes=70), datetime.utcnow() - timedelta(minutes=10)
+    w.db.commit()
     missed = admin.patch(f"{API}/{a['id']}/status", json={"status": "no_show"}).json()
     assert missed["status"] == "no_show" and "service_booking_no_show" in categories(w)
     assert w.as_user(w.people.priya).get(f"{API}/{a['id']}").json()["status"] == "no_show"                       # the customer sees it

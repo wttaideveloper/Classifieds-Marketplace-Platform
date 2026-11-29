@@ -32,7 +32,7 @@ def run_jobs(db: Session, which: tuple[str, ...] = JOBS, *, access_token: str | 
     for job in which:
         try:
             if job == "rates":
-                out[job] = currency_service.refresh_rates(db)
+                out[job] = currency_service.refresh_rates(db, scheduled=True)
             elif job == "payments":
                 out[job] = payment_service.reconcile_pending(db, access_token=access_token)
             elif job == "refunds":

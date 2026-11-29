@@ -87,6 +87,7 @@ _safe_include("app.api.v1.endpoints.meeting", prefix="/meetings", tags=["Virtual
 _safe_include("app.api.v1.endpoints.currency", prefix="/currencies", tags=["Currency"])
 _safe_include("app.api.v1.endpoints.tax", prefix="/tax", tags=["Tax"])
 _safe_include("app.api.v1.endpoints.payment", prefix="/payments", tags=["Payments"])
+_safe_include("app.api.v1.endpoints.coupon", prefix="/coupons", tags=["Coupons"])
 _safe_include("app.api.v1.endpoints.payment_method", prefix="/payment-methods", tags=["Payments"])
 _safe_include("app.api.v1.endpoints.invoice", prefix="/invoices", tags=["Invoices"])
 _safe_include("app.api.v1.endpoints.refund", prefix="/refunds", tags=["Refunds"])

@@ -86,9 +86,12 @@ class BookingListItem(BaseModel):
     currency: str | None = None
     can_cancel: bool
     cancel_mode: Literal["instant", "request"] | None = Field(None, description="What cancelling does now: cancel at once, or send a request the clinic decides.")
-    can_reschedule: bool = Field(False, description="Always false until rescheduling is released.")
+    can_reschedule: bool = Field(False, description="The caller may start a reschedule now: the customer a request, the Enterprise Admin a proposal.")
+    reschedule_blocked_reason: str | None = Field(None, description="Why not, when the caller could otherwise reschedule (too late, limit reached, one already open, not confirmed)")
+    reschedule_count: int = Field(0, description="Accepted reschedules so far (limit SERVICE_BOOKING_RESCHEDULE_MAX_ACCEPTED)")
+    active_reschedule: dict | None = Field(None, description="The pending request / proposal (see GET /{id}/reschedules for its fields), else null")
     can_join: bool
-    can_check_in: bool = Field(False, description="Always false in this release: the clinic marks attendance.")
+    can_check_in: bool = Field(False, description="Not used: attendance actions are in `allowed_statuses`.")
     customer: CustomerInfo
     created_at: str | None = None
 
@@ -124,7 +127,8 @@ class BookingDetail(BookingListItem):
     qr_payload: str | None = None
     notes: str | None = None
     history: list[HistoryItem] = Field(default_factory=list)
-    allowed_statuses: list[str] | None = Field(None, description="Staff only: the statuses this booking can be moved to.")
+    allowed_statuses: list[str] | None = Field(None, description="Staff only, authoritative: what the caller may move it to RIGHT NOW (role, status, clock "
+                                                                "and payment). Empty for a Super Admin (read only).")
     created_by_role: str | None = None
 
 
@@ -250,3 +254,31 @@ class ServiceCount(BaseModel):
 
 class ServiceCountList(BaseModel):
     items: list[ServiceCount]
+
+
+
+class RescheduleCreate(BaseModel):
+    new_starts_at: str = Field(..., description="ISO-8601 with a UTC offset: the `starts_at` of a free slot of the same service (from available-slots)")
+    reason: str | None = Field(None, max_length=500, description="Required (3+ characters) for an Enterprise Admin proposal")
+
+
+class RescheduleDecision(BaseModel):
+    reason: str | None = Field(None, max_length=500)
+
+
+class RescheduleOut(BaseModel):
+    id: UUID
+    booking_id: UUID
+    kind: Literal["customer_request", "admin_proposal"]
+    status: Literal["pending", "accepted", "declined", "withdrawn", "expired", "closed"]
+    old_starts_at: str
+    old_ends_at: str
+    new_starts_at: str
+    new_ends_at: str
+    reason: str | None = None
+    decision_reason: str | None = None
+    requested_by_role: str | None = None
+    decided_by_role: str | None = None
+    hold_expires_at: str = Field(..., description="The new slot is held until then: 24 h for a request, 30 min for a proposal, never past the original start")
+    created_at: str
+    decided_at: str | None = None

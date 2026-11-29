@@ -177,8 +177,11 @@ class Slot:
         return self.reason is None
 
 
-def slots_between(db: Session, service, first: date, last: date, now: datetime | None = None) -> list[Slot]:
-    """Every slot of the local days first..last (inclusive) with its remaining seats and, when it cannot be booked, why."""
+def slots_between(db: Session, service, first: date, last: date, now: datetime | None = None, *, exclude_booking_id=None,
+                  exclude_reschedule_id=None) -> list[Slot]:
+    """Every slot of the local days first..last (inclusive) with its remaining seats and, when it cannot be booked, why.
+    Seats are taken by active bookings and by the slots held by pending reschedules. `exclude_booking_id` / `exclude_reschedule_id` leave out the
+    booking being moved (so it does not collide with itself) and the reschedule being accepted (so its own hold does not fill the slot)."""
     now = now or now_utc()
     tz = tz_of(service)
     capacity = capacity_of(service)
@@ -191,7 +194,10 @@ def slots_between(db: Session, service, first: date, last: date, now: datetime |
     who = [ServiceBooking.service_id == service.id]
     if service.provider_user_id:
         who.append(ServiceBooking.provider_user_id == service.provider_user_id)
-    held = db.query(ServiceBooking).filter(holding_clause(now), or_(*who), ServiceBooking.starts_at < high, ServiceBooking.ends_at > low).all()
+    query = db.query(ServiceBooking).filter(holding_clause(now), or_(*who), ServiceBooking.starts_at < high, ServiceBooking.ends_at > low)
+    if exclude_booking_id is not None:
+        query = query.filter(ServiceBooking.id != exclude_booking_id)
+    held = list(query.all()) + reschedule_holds(db, service, low, high, now, exclude_reschedule_id)
 
     out: list[Slot] = []
     for start, end in slots:
@@ -207,10 +213,27 @@ def slots_between(db: Session, service, first: date, last: date, now: datetime |
     return out
 
 
-def find_slot(db: Session, service, starts_at_utc: datetime, now: datetime | None = None) -> Slot | None:
+def reschedule_holds(db: Session, service, low: datetime, high: datetime, now: datetime, exclude_id=None) -> list:
+    """The slots held by pending reschedules of this service or its provider, shaped like bookings for the seat count."""
+    from types import SimpleNamespace
+
+    from app.models.service_booking_model import ServiceBookingReschedule as R
+
+    who = [R.service_id == service.id]
+    if service.provider_user_id:
+        who.append(R.provider_user_id == service.provider_user_id)
+    query = db.query(R).filter(R.status == "pending", R.hold_expires_at > now, or_(*who), R.new_starts_at < high, R.new_ends_at > low)
+    if exclude_id is not None:
+        query = query.filter(R.id != exclude_id)
+    return [SimpleNamespace(service_id=r.service_id, starts_at=r.new_starts_at, ends_at=r.new_ends_at, participants=r.participants,
+                            provider_user_id=r.provider_user_id) for r in query.all()]
+
+
+def find_slot(db: Session, service, starts_at_utc: datetime, now: datetime | None = None, *, exclude_booking_id=None,
+              exclude_reschedule_id=None) -> Slot | None:
     """The slot that starts exactly at `starts_at_utc`, or None when the schedule does not offer one."""
     local_day = starts_at_utc.replace(tzinfo=timezone.utc).astimezone(tz_of(service)).date()
-    for slot in slots_between(db, service, local_day, local_day, now):
+    for slot in slots_between(db, service, local_day, local_day, now, exclude_booking_id=exclude_booking_id, exclude_reschedule_id=exclude_reschedule_id):
         if slot.start.astimezone(timezone.utc).replace(tzinfo=None) == starts_at_utc:
             return slot
     return None

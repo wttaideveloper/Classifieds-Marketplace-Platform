@@ -23,7 +23,7 @@ def test_a_provider_sees_only_their_own_assigned_appointments(w):
     assert ids(coach) == [mine["id"]] and coach.json()["total"] == 1
     item = coach.json()["items"][0]
     assert item["reference"] == mine["reference"] and item["customer"]["name"] == "Priya Sharma" and item["timezone"] == "Asia/Kolkata"
-    assert item["venue"]["name"] == "Spin Health Clinic" and item["duration_minutes"] == 60 and item["allowed_statuses"] == ["in_progress", "completed", "no_show"]
+    assert item["venue"]["name"] == "Spin Health Clinic" and item["duration_minutes"] == 60 and item["allowed_statuses"] == []
     assert elsewhere["id"] not in ids(coach) and nobodys["id"] not in ids(coach)
     assert ids(w.as_user(w.people.other_coach).get(f"{API}/assigned")) == []
     for user in (w.people.admin, w.people.priya, w.people.root):
@@ -54,7 +54,7 @@ def test_a_provider_runs_attendance_but_cannot_cancel_or_touch_payments(w):
     coach = w.as_user(w.people.coach)                                                                  # one shared client: switch back to the Provider
     early = coach.patch(f"{API}/{b['id']}/status", json={"status": "in_progress"})
     assert early.status_code == 409 and early.json()["detail"]["code"] == "NOT_STARTED"                   # too early to start
-    assert coach.patch(f"{API}/{b['id']}/status", json={"status": "no_show"}).json()["detail"]["code"] == "NOT_STARTED"
+    assert coach.patch(f"{API}/{b['id']}/status", json={"status": "no_show"}).json()["detail"]["code"] == "NOT_ENDED"
     refused = coach.patch(f"{API}/{b['id']}/status", json={"status": "cancelled", "reason": "Cannot make it"})
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "INVALID_TRANSITION"           # cancelling is not a Provider action
     row = booking_row(w, b["id"])

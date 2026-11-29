@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.payment_model import Currency, CurrencyPreference, ExchangeRate
-from app.services import finance_audit
+from app.services import finance_audit, platform_settings
 from app.utils.money import default_decimals, quantize, to_decimal
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,8 @@ class RatesUnavailable(HTTPException):
 
 
 def base_currency() -> str:
-    return (settings.PAYMENT_BASE_CURRENCY or "INR").strip().upper()
+    """The platform base currency: the database setting (PUT /currencies/base), else PAYMENT_BASE_CURRENCY."""
+    return platform_settings.base_currency_code()
 
 
 def _iso_name(code: str) -> str | None:
@@ -156,7 +157,7 @@ def _units_per_base(db: Session, code: str, *, enforce_age: bool, now: datetime)
     row = latest_rate_row(db, code)
     if row is None:
         raise RatesUnavailable(f"There is no exchange rate for {code} yet")
-    if enforce_age and not row.pinned and row.created_at < now - timedelta(hours=settings.EXCHANGE_RATE_MAX_AGE_HOURS):
+    if enforce_age and not row.pinned and row.created_at < now - timedelta(hours=platform_settings.rate_provider()["max_age_hours"]):
         raise RatesUnavailable(f"The exchange rate for {code} is out of date. Try again shortly")
     return to_decimal(row.rate), row
 
@@ -209,15 +210,26 @@ def set_manual_rate(db: Session, actor, quote: str, rate: Decimal, *, pinned: bo
 
 def fetch_provider_rates(base: str, quotes: list[str]) -> dict[str, Decimal]:
     """The reference rates from the rate service. Raises on any failure; tests replace this function."""
-    response = requests.get(settings.EXCHANGE_RATE_API_URL, params={"from": base, "to": ",".join(quotes)}, timeout=settings.PAYMENT_GATEWAY_TIMEOUT_SECONDS)
+    response = requests.get(platform_settings.rate_provider()["api_url"], params={"from": base, "to": ",".join(quotes)}, timeout=settings.PAYMENT_GATEWAY_TIMEOUT_SECONDS)
     response.raise_for_status()
     rates = (response.json() or {}).get("rates") or {}
     return {code.upper(): to_decimal(value) for code, value in rates.items() if to_decimal(value, Decimal(0)) > 0}
 
 
-def refresh_rates(db: Session, actor=None) -> dict:
-    """Fetch the latest rates for every active currency and add them. A pinned manual rate is left alone."""
+def refresh_rates(db: Session, actor=None, *, scheduled: bool = False) -> dict:
+    """Fetch the latest rates for every active currency and add them. A pinned manual rate is left alone.
+    The scheduled job skips this when the provider is `manual` or the last automatic refresh is newer than the configured refresh frequency."""
+    platform_settings.sync(db)
+    provider = platform_settings.rate_provider()
     base = base_currency()
+    if provider["provider"] == "manual":
+        if scheduled:
+            return {"base_currency": base, "updated": [], "skipped_pinned": [], "missing": [], "provider": "manual"}
+        raise HTTPException(status_code=409, detail={"message": "The exchange-rate provider is set to manual: set rates with POST /currencies/rates", "code": "MANUAL_RATES"})
+    if scheduled:
+        last = db.query(func.max(ExchangeRate.created_at)).filter(ExchangeRate.base_currency == base, ExchangeRate.source == "auto").scalar()
+        if last is not None and last > datetime.utcnow() - timedelta(minutes=provider["refresh_minutes"]):
+            return {"base_currency": base, "updated": [], "skipped_pinned": [], "missing": [], "provider": provider["provider"], "skipped": "not due"}
     quotes = [c.code for c in list_currencies(db) if c.code != base]
     if not quotes:
         return {"base_currency": base, "updated": [], "skipped_pinned": [], "missing": [], "provider": "none"}
@@ -275,3 +287,150 @@ def set_preference(db: Session, user_id: UUID, code: str) -> str:
         row.currency = code.upper()
     db.commit()
     return code.upper()
+
+
+
+# ---------------------------------------------------------------- platform settings: base currency, rate provider
+
+def _err(status: int, message: str, code: str, **extra) -> HTTPException:
+    return HTTPException(status_code=status, detail={"message": message, "code": code, **extra})
+
+
+def set_base_currency(db: Session, actor, code: str) -> dict:
+    """Change the platform base currency for everything from now on. Past payments, invoices, refunds and settlements keep the base amounts they were
+    recorded with. Rates against the new base are fetched from the provider, or worked out from the current rates when the provider is manual or does
+    not answer; if neither works nothing is changed (503 RATES_UNAVAILABLE)."""
+    platform_settings.sync(db, force=True)
+    code = (code or "").strip().upper()
+    require_active_currency(db, code)
+    old = base_currency()
+    if code == old:
+        return {"base_currency": code, "previous_base_currency": old, "changed": False, "rates_added": 0, "method": None, "pinned_rates_not_carried": []}
+    quotes = [c.code for c in list_currencies(db) if c.code != code]
+    fresh: dict[str, Decimal] = {}
+    method = "derived"
+    if platform_settings.rate_provider()["provider"] != "manual" and quotes:
+        try:
+            fresh = fetch_provider_rates(code, quotes)
+            method = "provider"
+        except Exception:
+            logger.warning("rate provider did not answer while changing the base currency; deriving the rates from the current ones", exc_info=True)
+            fresh = {}
+    missing = []
+    for quote in quotes:
+        if quote in fresh:
+            continue
+        try:
+            fresh[quote], _snap = rate_between(db, code, quote, enforce_age=True)
+        except HTTPException:
+            missing.append(quote)
+    if missing:
+        raise _err(503, f"No current exchange rate from {code} to {', '.join(missing)}: refresh or set the rates first", "RATES_UNAVAILABLE", missing=missing)
+    pinned = [r.quote_currency for r in current_rates(db) if r.pinned]
+    for quote, rate in fresh.items():
+        if quote in quotes:
+            db.add(ExchangeRate(base_currency=code, quote_currency=quote, rate=to_decimal(rate).quantize(RATE_PRECISION), source="auto",
+                                provider="frankfurter" if method == "provider" else "derived", created_by=getattr(actor, "id", None),
+                                note=f"Base currency changed from {old}"))
+    try:
+        platform_settings.put(db, "base_currency", {"code": code}, getattr(actor, "id", None))
+        finance_audit.record(db, actor, "base_currency_changed", "platform_setting", "base_currency", before={"code": old}, after={"code": code, "method": method})
+        db.commit()
+    except Exception:
+        db.rollback()
+        platform_settings.forget("base_currency")
+        raise
+    return {"base_currency": code, "previous_base_currency": old, "changed": True, "rates_added": len(quotes), "method": method, "pinned_rates_not_carried": pinned}
+
+
+def get_rate_provider(db: Session) -> dict:
+    platform_settings.sync(db)
+    return platform_settings.rate_provider()
+
+
+def set_rate_provider(db: Session, actor, payload) -> dict:
+    platform_settings.sync(db, force=True)
+    before = platform_settings.rate_provider()
+    value = {k: v for k, v in before.items() if k != "source"}
+    value.update({k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None})
+    if value["provider"] not in platform_settings.RATE_PROVIDERS:
+        raise _err(422, f"provider must be one of {', '.join(platform_settings.RATE_PROVIDERS)}", "INVALID_PROVIDER")
+    try:
+        platform_settings.put(db, "rate_provider", value, getattr(actor, "id", None))
+        finance_audit.record(db, actor, "rate_provider_changed", "platform_setting", "rate_provider", before=before, after=value)
+        db.commit()
+    except Exception:
+        db.rollback()
+        platform_settings.forget("rate_provider")
+        raise
+    return platform_settings.rate_provider()
+
+
+# ---------------------------------------------------------------- per business: the currencies customers may pay in, the settlement currency
+
+def _enterprise_for(db: Session, actor, enterprise_id: UUID):
+    from app.models.enterprise_model import Enterprise
+
+    enterprise = db.get(Enterprise, enterprise_id)
+    if enterprise is None or getattr(enterprise, "is_deleted", False) or enterprise.tenant_id is None:
+        raise _err(404, "Enterprise not found", "ENTERPRISE_NOT_FOUND")
+    if not actor.is_super_admin and not (actor.role == "merchant" and actor.tenant_id == enterprise.tenant_id):
+        raise _err(404, "Enterprise not found", "ENTERPRISE_NOT_FOUND")
+    return enterprise
+
+
+def allowed_currencies(db: Session, tenant_id) -> list[str] | None:
+    """The currencies this business's customers may pay in, or None for every active currency."""
+    from app.models.commerce_config_model import MerchantCurrency
+
+    if tenant_id is None:
+        return None
+    try:
+        with db.begin_nested():
+            row = db.get(MerchantCurrency, tenant_id)
+    except Exception:
+        return None
+    return list(row.allowed_currencies) if row is not None and row.allowed_currencies else None
+
+
+def check_allowed(db: Session, tenant_id, charge_currency: str) -> None:
+    allowed = allowed_currencies(db, tenant_id)
+    if allowed and charge_currency.upper() not in allowed:
+        raise _err(422, f"This business does not accept payments in {charge_currency.upper()}", "CURRENCY_NOT_ALLOWED", allowed_currencies=allowed)
+
+
+def merchant_currencies(db: Session, actor, enterprise_id: UUID) -> dict:
+    from app.services import settlement_service
+
+    enterprise = _enterprise_for(db, actor, enterprise_id)
+    config = settlement_service.get_config(db, enterprise.tenant_id, create=False)
+    return {"enterprise_id": enterprise.id, "tenant_id": enterprise.tenant_id, "allowed_currencies": allowed_currencies(db, enterprise.tenant_id),
+            "settlement_currency": config.currency if config is not None else base_currency(), "base_currency": base_currency()}
+
+
+def set_merchant_currencies(db: Session, actor, enterprise_id: UUID, payload) -> dict:
+    from app.models.commerce_config_model import MerchantCurrency
+    from app.services import settlement_service
+
+    enterprise = _enterprise_for(db, actor, enterprise_id)
+    changes = payload.model_dump(exclude_unset=True)
+    before = merchant_currencies(db, actor, enterprise_id)
+    if "allowed_currencies" in changes:
+        codes = [c.strip().upper() for c in (changes["allowed_currencies"] or []) if c and c.strip()]
+        for c in codes:
+            require_active_currency(db, c)
+        row = db.get(MerchantCurrency, enterprise.tenant_id)
+        if row is None:
+            db.add(MerchantCurrency(tenant_id=enterprise.tenant_id, allowed_currencies=list(dict.fromkeys(codes)) or None, updated_by=actor.id))
+        else:
+            row.allowed_currencies, row.updated_by = list(dict.fromkeys(codes)) or None, actor.id
+    if changes.get("settlement_currency"):
+        code = changes["settlement_currency"].strip().upper()
+        require_active_currency(db, code)
+        config = settlement_service.get_config(db, enterprise.tenant_id, create=True)
+        config.currency, config.updated_by = code, actor.id
+    db.flush()
+    finance_audit.record(db, actor, "merchant_currencies_changed", "enterprise", enterprise.id, before=finance_audit.jsonable(before),
+                         after=finance_audit.jsonable(changes))
+    db.commit()
+    return merchant_currencies(db, actor, enterprise_id)

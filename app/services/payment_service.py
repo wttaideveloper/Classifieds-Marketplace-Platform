@@ -73,17 +73,28 @@ class Pricing:
     breakdown: list[dict]
     decimals: int
     warnings: list[str] = field(default_factory=list)
+    discount: Decimal = Decimal(0)              # coupon, item currency, before tax
+    charge_discount: Decimal = Decimal(0)       # the same in the currency the customer pays in
+    coupon: object | None = None                # coupon_service.Applied
 
 
-def build_pricing(db: Session, payable, billing: dict, charge_currency: str, payer_user_id: UUID | None, *, enforce_age: bool = True) -> Pricing:
-    """Tax in the item currency, then each amount converted once to the currency the customer pays in and rounded there."""
+def build_pricing(db: Session, payable, billing: dict, charge_currency: str, payer_user_id: UUID | None, *, enforce_age: bool = True,
+                  coupon=None) -> Pricing:
+    """Tax in the item currency, then each amount converted once to the currency the customer pays in and rounded there.
+    A coupon (coupon_service.Applied) lowers every line's price by the same share before the tax is worked out."""
+    from app.services import platform_settings
+
+    platform_settings.sync(db)
     item_currency = payable.currency
     currency_service.require_active_currency(db, item_currency)
     currency_service.require_active_currency(db, charge_currency)
+    currency_service.check_allowed(db, payable.tenant_id, charge_currency)
     country = (billing.get("country") or payable.country or "").upper()
     if not country:
         raise _err(422, "billing.country is required to work out the tax")
-    items = [tax_service.TaxItemIn(unit_amount=l.unit_amount, quantity=l.quantity, category=l.category, description=l.description, ref=f"line-{i + 1}", tax_class=l.tax_class)
+    factor = coupon.factor if coupon is not None else Decimal(1)
+    items = [tax_service.TaxItemIn(unit_amount=(Decimal(str(l.unit_amount)) * factor).quantize(Decimal("0.0001")) if coupon is not None else l.unit_amount,
+                                   quantity=l.quantity, category=l.category, description=l.description, ref=f"line-{i + 1}", tax_class=l.tax_class)
              for i, l in enumerate(payable.lines)]
     ctx = tax_service.build_context(
         db, currency=item_currency, customer_country=country, customer_state=billing.get("state") or payable.state, customer_tax_id=billing.get("tax_id"),
@@ -117,11 +128,25 @@ def build_pricing(db: Session, payable, billing: dict, charge_currency: str, pay
     base = currency_service.base_currency()
     base_rate, _ = currency_service.rate_between(db, charge_currency, base, enforce_age=enforce_age)
     total = subtotal + tax
+    discount = Decimal(0)
+    if coupon is not None:
+        before = sum((Decimal(str(l.unit_amount)) * l.quantity for l in payable.lines), Decimal(0))
+        discount = before - sum((Decimal(str(i.unit_amount)) * i.quantity for i in items), Decimal(0))
     return Pricing(
         calc=calc, charge_currency=charge_currency, rate=rate, rate_snapshot=snapshot, base_rate=base_rate, base_currency=base, subtotal=subtotal, tax=tax,
         total=total, base_total=quantize(total * base_rate, currency_service.decimals_for(db, base)), lines=lines,
         breakdown=list(breakdown_map.values()), decimals=decimals, warnings=calc.get("warnings", []),
+        discount=discount, charge_discount=quantize(discount * rate, decimals) if coupon is not None else Decimal(0), coupon=coupon,
     )
+
+
+def _coupon_for(db: Session, body, payable, payer, *, lock: bool = False):
+    code = (getattr(body, "coupon_code", None) or "").strip()
+    if not code:
+        return None
+    from app.services import coupon_service
+
+    return coupon_service.evaluate(db, code, payable, payer, lock=lock)
 
 
 def _billing(actor, payable, supplied) -> dict:
@@ -140,7 +165,7 @@ def quote(db: Session, actor, body) -> tuple[Pricing, "payment_payables.Payable"
     payable = payment_payables.resolve(db, actor, body)
     charge_currency = (body.currency or payable.currency).upper()
     payer = payable.payer_user_id or actor.user_uuid
-    pricing = build_pricing(db, payable, _billing(actor, payable, body.billing), charge_currency, payer)
+    pricing = build_pricing(db, payable, _billing(actor, payable, body.billing), charge_currency, payer, coupon=_coupon_for(db, body, payable, payer))
     _check_payable_amount(db, pricing)
     return pricing, payable
 
@@ -268,7 +293,8 @@ def _create(db: Session, actor, payable, body, *, key: str | None, attempt_no: i
     billing = _billing(actor, payable, body.billing)
     charge_currency = (body.currency or payable.currency).upper()
     payer = payable.payer_user_id or actor.user_uuid
-    pricing = build_pricing(db, payable, billing, charge_currency, payer)
+    applied = _coupon_for(db, body, payable, payer, lock=True)          # locks the coupon row until this payment is saved: its last use goes to one customer
+    pricing = build_pricing(db, payable, billing, charge_currency, payer, coupon=applied)
     _check_payable_amount(db, pricing)
     saved = _saved_method(db, actor, getattr(body, "saved_method_id", None))
     risk = payment_risk.assess(db, user_id=payer, email=payable.payer_email, base_amount=pricing.base_total, charge_currency=charge_currency, billing=billing)
@@ -284,7 +310,10 @@ def _create(db: Session, actor, payable, body, *, key: str | None, attempt_no: i
         tax_details=finance_audit.jsonable({"calc": pricing.calc, "breakdown": pricing.breakdown, "reverse_charge": pricing.calc["reverse_charge"],
                                             "is_exempt": pricing.calc["is_exempt"], "note": pricing.calc["note"], "warnings": pricing.warnings}),
         risk_score=risk.score, risk_decision=risk.decision, risk_reasons=risk.reasons, expires_at=_now() + PAYABLE_LINK_LIFETIME,
-        extra={"description": payable.description, "payable": payment_payables.to_stored(payable), "created_by": actor.id},
+        extra={"description": payable.description, "payable": payment_payables.to_stored(payable), "created_by": actor.id,
+               **({"coupon": {"code": applied.coupon.code, "coupon_id": str(applied.coupon.id), "discount_type": applied.coupon.discount_type,
+                              "value": format(applied.coupon.value, "f"), "discount_amount": format(pricing.discount, "f"),
+                              "charge_discount": format(pricing.charge_discount, "f")}} if applied is not None else {})},
         saved_method_id=saved.id if saved else None, method_brand=saved.brand if saved else None, method_last4=saved.last4 if saved else None,
     )
     db.add(payment)
@@ -293,6 +322,10 @@ def _create(db: Session, actor, payable, body, *, key: str | None, attempt_no: i
     except IntegrityError:
         db.rollback()
         raise _err(409, "This Idempotency-Key was already used. Send the request again to get the earlier payment")
+    if applied is not None:
+        from app.services import coupon_service
+
+        coupon_service.reserve(db, applied, payment, pricing.charge_discount)
 
     if risk.decision == "deny":
         payment.status, payment.failed_at, payment.failure_code, payment.failure_message = "failed", _now(), "risk_denied", "This payment was declined by our security check"
@@ -406,6 +439,10 @@ def finalize_success(db: Session, payment: Payment) -> None:
     tax_service.record_transactions(db, payment, calc, charge_per_item=to_decimal(payment.exchange_rate))
     invoice_service.issue_for_payment(db, payment)
     payment_payables.on_paid(db, payment)
+    if (payment.extra or {}).get("coupon"):
+        from app.services import coupon_service
+
+        coupon_service.redeem(db, payment)
 
 
 def _after_commit(payment: Payment, access_token: str | None) -> None:
@@ -515,7 +552,7 @@ def retry_payment(db: Session, actor, payment_id: UUID, body, *, access_token: s
 
     request = PaymentRequest(
         purchase_type=old.purchase_type, purchase_id=old.purchase_id, currency=body.currency or old.charge_currency, saved_method_id=body.saved_method_id,
-        return_url=body.return_url, capture_method=old.capture_method,
+        return_url=body.return_url, capture_method=old.capture_method, coupon_code=((old.extra or {}).get("coupon") or {}).get("code"),
         billing=body.billing or Billing(**{k: v for k, v in (old.billing or {}).items() if k in Billing.model_fields}),
     )
     payable = payment_payables.from_stored(old) if old.purchase_type == "custom" else payment_payables.resolve(db, actor, request)
