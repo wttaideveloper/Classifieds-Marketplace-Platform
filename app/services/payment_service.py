@@ -410,12 +410,12 @@ def apply_result(db: Session, payment: Payment, result: gw.GatewayResult, source
             db.flush()
             payment_notifications.notify_payment_review(payment.id, access_token=access_token)
             return payment
+        payment.needs_reconciliation, payment.failure_code, payment.failure_message = False, None, None
         if status == gw.AUTHORIZED:
             payment.status, payment.authorized_at, payment.next_action = "authorized", payment.authorized_at or _now(), None
         else:
             payment.status, payment.next_action = "succeeded", None
-            finalize_success(db, payment)
-        payment.needs_reconciliation, payment.failure_code, payment.failure_message = False, None, None
+            finalize_success(db, payment)          # may flag the payment (needs_reconciliation) when the order could not be fulfilled
     elif status == gw.REQUIRES_ACTION:
         payment.status, payment.next_action = "requires_action", result.next_action
     elif status == gw.PROCESSING:
@@ -448,6 +448,7 @@ def finalize_success(db: Session, payment: Payment) -> None:
 def _after_commit(payment: Payment, access_token: str | None) -> None:
     if payment.status in ("succeeded", "failed"):
         payment_notifications.notify_payment_result(payment.id, access_token=access_token)
+    payment_payables.after_paid(payment)            # service / training: the business hears about the new booking or enrolment
     if payment.status == "succeeded" and payment.invoice_id:
         payment_notifications.notify_invoice(payment.invoice_id, email=True, access_token=access_token)
     if payment.status == "review":

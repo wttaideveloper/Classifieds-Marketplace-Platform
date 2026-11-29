@@ -39,7 +39,7 @@ ACTIVE_ENROLMENT_STATUSES = frozenset({"enrolled", "active", "completed", "appro
 CHECKIN_ELIGIBLE_STATUSES = frozenset({"enrolled", "active", "approved"})
 # Statuses that occupy a capacity slot — used both when enrolling and when
 # promoting from the waitlist so the two stay in agreement.
-ENROLMENT_CAPACITY_STATUSES = frozenset({"enrolled", "pending_approval", "active", "attended"})
+ENROLMENT_CAPACITY_STATUSES = frozenset({"enrolled", "pending_approval", "pending_payment", "active", "attended"})
 
 
 def _is_active_enrolment(enrolment) -> bool:
@@ -2813,9 +2813,14 @@ def create_training_checkout_service(db: Session, tid: UUID, payload, current_us
         quantity = data.get("quantity") or 1
         from decimal import Decimal
         amount = str(Decimal(str(price)) * int(quantity))
+        from app.core.config import settings as _settings
+        pay_online = bool(_settings.TRAINING_CHECKOUT_REQUIRES_PAYMENT) and Decimal(amount) > 0
         order = TrainingOrder(training_id=tid, participant_name=enrol.participant_name,
             participant_email=enrol.participant_email, quantity=str(quantity), amount=amount,
-            currency=t.currency or "INR", payment_status="confirmed", status="confirmed", coupon_code=coupon)
+            currency=t.currency or "INR", payment_status="pending" if pay_online else "confirmed",
+            status="pending" if pay_online else "confirmed", coupon_code=coupon)
+        if pay_online and enrol.status == "enrolled":
+            enrol.status = "pending_payment"          # holds the seat, no access until POST /payments (training_order) succeeds
         db.add(order)
         db.commit()
         db.refresh(order)

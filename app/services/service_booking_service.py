@@ -831,3 +831,23 @@ def service_counts(db: Session, actor: Actor, service_ids: list[UUID]) -> dict:
             entry["by_stage"][key] = entry["by_stage"].get(key, 0) + n
             entry["total"] += n
     return {"items": list(out.values())}
+
+
+
+# ---------------------------------------------------------------- paid online through the payments module (purchase_type service_order)
+
+def confirm_online_payment(db: Session, booking_id: UUID, payment) -> str | None:
+    """The gateway confirmed the payment of this booking: paid and confirmed (no approval step). Returns why it could not be fulfilled, else None.
+    Runs inside the payment's transaction; the caller commits."""
+    booking = db.get(ServiceBooking, booking_id)
+    if booking is None:
+        return "the booking no longer exists"
+    if booking.payment_status == "paid":
+        return None
+    if booking.status != "pending":
+        return f"the booking is {booking.status}"                 # e.g. its hold expired before the money arrived: the payment is flagged for recovery
+    now = slots.now_utc()
+    booking.payment_status, booking.paid_at, booking.hold_expires_at = "paid", now, None
+    _log(db, booking, "paid", None, detail={"amount": booking.amount, "payment_id": str(payment.id), "online": True})
+    _move(db, booking, "confirmed", None, "confirmed", "Paid online")
+    return None

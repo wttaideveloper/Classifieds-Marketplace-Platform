@@ -28,7 +28,7 @@ _cache: dict[str, tuple[float, dict | None]] = {}
 _lock = threading.Lock()
 
 
-KEYS = ("base_currency", "rate_provider")
+KEYS = ("base_currency", "rate_provider", "gateway_health")
 
 
 def _read(db: Session, key: str) -> dict | None:

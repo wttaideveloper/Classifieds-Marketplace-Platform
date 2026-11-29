@@ -38,6 +38,9 @@ class RazorpayGateway(PaymentGateway):
         self.webhook_secret = webhook_secret if webhook_secret is not None else settings.RAZORPAY_WEBHOOK_SECRET
         self.session = session or requests
 
+    def health_check(self) -> None:
+        self._call("GET", "/payments", {"count": 1})
+
     # --- plumbing
     def _call(self, method: str, path: str, payload: dict | None = None, idempotency_key: str | None = None) -> dict:
         if not self.key_id or not self.key_secret:

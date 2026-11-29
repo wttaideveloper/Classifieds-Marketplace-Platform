@@ -108,6 +108,9 @@ class Settings(BaseSettings):
     # Training day-before / final-day reminders run on an in-process thread (no Celery worker or
     # beat is deployed). Unset = on in production, off in development; set explicitly to override.
     TRAINING_REMINDERS_ENABLED: bool | None = None
+    # Paid training checkout leaves the order unpaid (payment_status pending, enrolment pending_payment) to be paid with POST /payments
+    # (purchase_type training_order). Off: the existing behaviour (the order is recorded as confirmed at once, no payment taken).
+    TRAINING_CHECKOUT_REQUIRES_PAYMENT: bool = False
     TRAINING_REMINDER_INTERVAL_SECONDS: int = 900
     # "Complete your training before the deadline" reminders go to learners who have not finished, this many days before their
     # deadline (the training's end date, or the end of their access if that comes first). Comma separated; empty switches them off.

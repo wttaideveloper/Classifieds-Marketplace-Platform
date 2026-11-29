@@ -4,7 +4,10 @@
     payment_received          -> the merchant's admins          a customer paid
     payment_failed            -> the payer                      with how to try again
     payment_retry_reminder    -> the payer                      a failed payment was not retried
-    payment_review_required   -> the Super Admins               a payment is held for a person (risk or gateway timeout)
+    payment_review_required   -> the Super Admins and the merchant's admins   a payment is held for a person (risk or gateway timeout);
+                                                                               metadata.audience = super_admin | enterprise_admin
+    payment_under_review      -> the payer                      their payment is held for checking ("do not pay again"; no risk details)
+    payment_gateway_connection_failed / payment_gateway_disconnected / payment_gateway_restored -> the Super Admins   (payment_gateway_health)
     invoice_generated         -> the payer                      (and the invoice by e-mail, when asked)
     refund_requested          -> the merchant's admins          a customer asked for a refund
     refund_approved / refund_rejected / refund_completed -> the payer
@@ -154,11 +157,26 @@ def _deliver_payment_review(payment_id: str, access_token: str | None):
         if payment is None:
             return None
         reasons = ", ".join(payment.risk_reasons or []) or "the gateway did not answer in time"
-        return _deliver(
+        amount = _amount(db, payment.charge_total, payment.charge_currency)
+        _deliver(
             db, recipients=_platform_admins(access_token), category="payment_review_required", title="Payment needs a decision",
-            message=f"A payment of {_amount(db, payment.charge_total, payment.charge_currency)} is held: {reasons}.",
-            metadata=_payment_meta(payment, risk_score=payment.risk_score), dedupe_key=f"payment_review:{payment_id}:{payment.status}",
+            message=f"A payment of {amount} is held: {reasons}.",
+            metadata=_payment_meta(payment, risk_score=payment.risk_score, audience="super_admin"), dedupe_key=f"payment_review:{payment_id}:{payment.status}",
         )
+        if payment.tenant_id is not None:            # the business that is paid: told, but the platform decides
+            _deliver(
+                db, recipients=_merchant_admins(db, payment.tenant_id, access_token), category="payment_review_required", title="Payment under review",
+                message=f"A customer's payment of {amount} is being checked by the platform before it completes.",
+                metadata=_payment_meta(payment, risk_score=payment.risk_score, audience="enterprise_admin"), tenant_id=payment.tenant_id,
+                dedupe_key=f"payment_review_merchant:{payment_id}:{payment.status}",
+            )
+        if payment.customer_user_id is not None:     # never the risk score or reasons
+            _deliver(
+                db, recipients=[payment.customer_user_id], category="payment_under_review", title="Payment being verified",
+                message=f"Your payment of {amount} is being verified. Please do not pay again.",
+                metadata=_payment_meta(payment, audience="customer"), dedupe_key=f"payment_under_review:{payment_id}:{payment.status}",
+            )
+        return None
 
 
 def notify_retry_reminder(payment_id) -> None:

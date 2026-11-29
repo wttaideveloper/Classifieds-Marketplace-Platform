@@ -46,11 +46,16 @@ def world(monkeypatch):
     from app.models.product_model import Product
 
     from app.models.commerce_config_model import Coupon, CouponRedemption, MerchantCurrency, PlatformSetting
+    from app.models.location_model import EnterpriseLocation
+    from app.models.service_booking_model import ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule
+    from app.models.service_model import Service
+    from app.models.training_model import Training, TrainingEnrolment, TrainingOrder
     from app.services import platform_settings
 
     platform_settings.forget()                     # the settings cache is per process: start every test from the server settings
     tables = PAY_TABLES + [m.__table__ for m in (Enterprise, NotificationEventLog, Order, OrderItem, Cart, CartItem, Product, Event, EventOrder,
-                                                 PlatformSetting, MerchantCurrency, Coupon, CouponRedemption)]
+                                                 PlatformSetting, MerchantCurrency, Coupon, CouponRedemption, EnterpriseLocation, Service,
+                                                 ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule, Training, TrainingEnrolment, TrainingOrder)]
     Base.metadata.create_all(engine, tables=tables)
     db = sessionmaker(bind=engine)()
 

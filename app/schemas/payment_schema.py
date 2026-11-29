@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.schemas.currency_schema import Money
 from app.schemas.tax_schema import TaxBreakdownRow
 
-PurchaseType = Literal["cart_order", "event_order", "custom"]
+PurchaseType = Literal["cart_order", "event_order", "service_order", "training_order", "custom"]
 
 
 class Billing(BaseModel):
