@@ -63,6 +63,39 @@ def require_active_currency(db: Session, code: str) -> Currency:
     return row
 
 
+def listing_currency(db: Session, code: str | None) -> str:
+    """The currency a product, service, training or event is priced in. Any currency enabled in the catalog can be chosen; none chosen =
+    the platform base currency (never a hard-coded one). A code that is not enabled is refused with the enabled ones listed. Where the
+    catalog is not set up (no rows, or the table is missing), a well-formed code is kept as sent."""
+    if code is None or not str(code).strip():
+        return base_currency()
+    code = str(code).strip().upper()
+    if len(code) != 3 or not code.isalpha():
+        raise HTTPException(status_code=422, detail=f"'{code}' is not a currency code: send a three-letter ISO 4217 code such as INR, USD or EUR")
+    try:
+        with db.begin_nested():
+            catalog = db.query(Currency.code, Currency.is_active).all()
+    except Exception:
+        return code
+    if not catalog:
+        return code
+    enabled = sorted(c for c, active in catalog if active)
+    if code not in enabled:
+        raise HTTPException(status_code=422, detail=f"The currency {code} is not enabled on the platform. Enabled currencies: {', '.join(enabled)}")
+    return code
+
+
+def apply_listing_currency(db: Session, data, *, creating: bool) -> None:
+    """Sets data.currency on a create (the chosen currency, else the base currency); on an update, checks a currency that was sent."""
+    if not hasattr(data, "currency"):
+        return
+    sent = "currency" in getattr(data, "model_fields_set", set())
+    if creating:
+        data.currency = listing_currency(db, data.currency)
+    elif sent and data.currency is not None:
+        data.currency = listing_currency(db, data.currency)
+
+
 def list_currencies(db: Session, *, include_inactive: bool = False) -> list[Currency]:
     query = db.query(Currency)
     if not include_inactive:

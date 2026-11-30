@@ -37,7 +37,7 @@ class ProductCreate(BaseModel):
     description: str | None = Field(None, description="Product description")
     category: str = Field(..., description="Product category")
     price: float = Field(..., description="Base product price")
-    currency: str | None = Field("USD", description="ISO currency code")
+    currency: str | None = Field(None, description="ISO 4217 code of any currency enabled on the platform. Omitted = the platform base currency")
     image_urls: str | list[str] | None = Field(None, description="Product images: a list of URLs (preferred) or one comma-separated string. Upload files with POST /products/upload.")
     status: EntityStatus = Field("draft", description="Product lifecycle status.")
     product_description: str | None = None

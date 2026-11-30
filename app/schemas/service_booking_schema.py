@@ -85,7 +85,8 @@ class BookingListItem(BaseModel):
     amount: float
     currency: str | None = None
     can_cancel: bool
-    cancel_mode: Literal["instant", "request"] | None = Field(None, description="What cancelling does now: cancel at once, or send a request the clinic decides.")
+    cancel_mode: Literal["instant", "request"] | None = Field(None, description="Customer: their own policy (cancel at once, or ask the clinic). Staff: what THEY "
+                                                                              "may do (an Enterprise Admin cancels at once with a reason; providers and Super Admins cannot).")
     can_reschedule: bool = Field(False, description="The caller may start a reschedule now: the customer a request, the Enterprise Admin a proposal.")
     reschedule_blocked_reason: str | None = Field(None, description="Why not, when the caller could otherwise reschedule (too late, limit reached, one already open, not confirmed)")
     reschedule_count: int = Field(0, description="Accepted reschedules so far (limit SERVICE_BOOKING_RESCHEDULE_MAX_ACCEPTED)")
@@ -119,6 +120,7 @@ class BookingDetail(BookingListItem):
     meeting: dict | None = Field(None, description="virtual and hybrid: provider, joins_at, available, and url / passcode / instructions once the link opens (staff always).")
     cancel_blocked_reason: str | None = None
     join_blocked_reason: str | None = None
+    calendar_ics_path: str | None = Field(None, description="GET it for an .ics file (Add to calendar); the same entry is updated on reschedule / cancellation")
     cancellation_policy_summary: str
     cancellation_policy: str | None = None
     hold_expires_at: str | None = Field(None, description="An unpaid booking holds its slot until then.")

@@ -220,3 +220,70 @@ def test_a_signed_in_user_with_a_role_the_catalog_does_not_know_can_still_pay_th
     inactive = {**person("Ina Inactive", "learner"), "status": "inactive"}
     assert w.as_user(inactive).post("/payments/quote", json={"purchase_type": "training_order", "purchase_id": str(order.id), "billing": BILLING}).status_code == 403
     assert w.as_user(learner).get("/payments/gateway/status").status_code == 403          # still only a customer: no admin endpoints
+
+
+# ---------------------------------------------------------------- cancelling a booking paid online starts the gateway refund
+
+def test_cancelling_a_booking_paid_online_refunds_it_through_the_gateway(world):
+    from app.models.payment_model import Refund
+    from app.services import service_booking_service as bookings
+
+    w = world
+    booking = service_booking(w, w.people.priya, amount=800)
+    pay(w, w.people.priya, "service_order", booking.id)
+    admin = bookings.Actor(id=UUID(w.people.asha["id"]), role="admin", tenant_id=TENANT_A, name="Asha")
+
+    bookings.change_status(w.db, admin, booking.id, "cancelled", "The provider is unwell")
+
+    w.db.expire_all()
+    row = w.db.get(ServiceBooking, booking.id)
+    refund = w.db.query(Refund).one()
+    assert refund.requested_by_role == "system" and D(str(refund.amount)) == D("800") and refund.status == "completed"
+    assert (row.status, row.payment_status, row.refund_status) == ("cancelled", "refunded", "completed")      # gateway-confirmed, not just recorded
+    assert "refund_initiated" in [e.action for e in row.history]
+    assert notices_of(w, "refund_approved") and notices_of(w, "refund_completed")                          # initiated, then completed, to the customer
+
+
+def test_a_partial_refund_follows_the_cancellation_policy(world):
+    from app.models.payment_model import Refund
+    from app.services import service_booking_service as bookings
+
+    w = world
+    booking = service_booking(w, w.people.priya, amount=800)
+    pay(w, w.people.priya, "service_order", booking.id)
+    admin = bookings.Actor(id=UUID(w.people.asha["id"]), role="admin", tenant_id=TENANT_A, name="Asha")
+
+    bookings.change_status(w.db, admin, booking.id, "cancelled", "Clinic closed", refund_percent=50)
+
+    w.db.expire_all()
+    row = w.db.get(ServiceBooking, booking.id)
+    assert D(str(w.db.query(Refund).one().amount)) == D("400")
+    assert (row.payment_status, row.refund_status) == ("paid", "completed")                                # half back, confirmed by the gateway
+
+
+# ---------------------------------------------------------------- the tax country when the app sends no billing.country
+
+def test_without_billing_country_the_business_location_then_the_platform_default_is_used(world, monkeypatch):
+    from app.core.config import settings
+    from app.models.location_model import EnterpriseLocation
+
+    w = world
+    order = training_order(w, w.people.priya)
+    body = {"purchase_type": "training_order", "purchase_id": str(order.id)}                           # no billing at all, like the app sent
+
+    monkeypatch.setattr(settings, "PAYMENT_DEFAULT_COUNTRY", "")
+    refused = w.as_user(w.people.priya).post("/payments/quote", json=body)
+    assert refused.status_code == 422 and "billing.country" in refused.json()["detail"]                  # nothing known and no default
+
+    ent = w.db.query(Enterprise).filter(Enterprise.tenant_id == TENANT_A).one()
+    w.db.add(EnterpriseLocation(enterprise_id=ent.id, location_name="Calm Clinic", country="India", state="Karnataka"))
+    w.db.commit()
+    from_business = w.as_user(w.people.priya).post("/payments/quote", json=body)
+    assert from_business.status_code == 200, from_business.text                                         # the business's location country
+
+    monkeypatch.setattr(settings, "PAYMENT_DEFAULT_COUNTRY", "IN")
+    w.db.query(EnterpriseLocation).delete()
+    w.db.commit()
+    assert w.as_user(w.people.priya).post("/payments/quote", json=body).status_code == 200                # the platform default
+    explicit = w.as_user(w.people.priya).post("/payments/quote", json={**body, "billing": {"country": "US"}})
+    assert explicit.status_code == 200                                                                  # the app's own billing.country always wins

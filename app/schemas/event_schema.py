@@ -261,7 +261,7 @@ class EventCreate(BaseModel):
     meeting_provider: MeetingProvider | None = Field(None, description="zoom|google_meet|teams|other")
     pricing_type: str = Field("free", description="free|paid")
     price: str | None = Field(None, description="Price")
-    currency: str | None = Field("INR", description="Currency")
+    currency: str | None = Field(None, description="ISO 4217 code of any currency enabled on the platform. Omitted = the platform base currency")
     ticket_types: list[EventTicketType] | list | None = Field(None, description="Ticket types with price/capacity/early-bird/promo")
     capacity: str | None = Field(None, description="Capacity")
     min_participants: str | None = None

@@ -110,6 +110,11 @@ def config_response(config, db: Session | None = None) -> SettlementConfigRespon
     out.effective_commission_percent = _pct(config.commission_percent if config.commission_percent is not None else Decimal(str(settings.PLATFORM_COMMISSION_PERCENT)))
     if db is not None:
         out.fixed_fee, out.min_payout = _q(db, config.fixed_fee, config.currency), _q(db, config.min_payout, config.currency)
+    from app.services import payment_routing
+
+    out.effective_payment_gateway = config.payment_gateway or settings.PAYMENT_GATEWAY
+    out.payment_gateway_source = payment_routing.SOURCE_ENTERPRISE if config.payment_gateway else payment_routing.SOURCE_PLATFORM
+    out.payment_gateway_configured = payment_routing.is_configured(out.effective_payment_gateway)[0]
     return out
 
 

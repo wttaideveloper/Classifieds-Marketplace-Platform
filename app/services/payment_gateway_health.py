@@ -6,8 +6,9 @@ The last result is kept in pay_platform_settings ("gateway_health"). Only a CHAN
     payment_gateway_disconnected        it refused us or is not configured (keys missing, wrong or revoked)
     payment_gateway_restored            it works again
 
-The gateway is platform-wide today (PAYMENT_GATEWAY), so the businesses are not told one by one; once gateways are assigned per business the
-affected Enterprise Admins can be added here.
+Every gateway in use is checked: the platform default (PAYMENT_GATEWAY) and each gateway the Super Admin assigned to a business
+(payment_routing). The stored value keeps the platform default's result at the top level (as before) and every gateway's under
+"by_provider". An Enterprise Admin sees the status of the gateway their own business uses.
 """
 from __future__ import annotations
 
@@ -24,49 +25,68 @@ logger = logging.getLogger(__name__)
 KEY = "gateway_health"
 
 
-def current(db: Session) -> dict:
+def current(db: Session, provider: str | None = None) -> dict:
     platform_settings.sync(db)
     stored = platform_settings.get(KEY) or {}
-    provider = settings.PAYMENT_GATEWAY
+    provider = provider or settings.PAYMENT_GATEWAY
     if stored.get("provider") != provider:
-        stored = {}
+        stored = (stored.get("by_provider") or {}).get(provider) or {}
     return {"provider": provider, "status": stored.get("status") or "unknown", "checked_at": stored.get("checked_at"), "since": stored.get("since"),
             "message": stored.get("message")}
 
 
 def status_for_admins(db: Session, actor) -> dict:
     """What an admin may see: the gateway's name and whether it works. Never a key, secret or webhook secret."""
-    state = current(db)
+    from app.services import payment_routing
+
+    provider, source = payment_routing.for_tenant(db, actor.tenant_id) if not actor.is_super_admin and getattr(actor, "tenant_id", None) else         (settings.PAYMENT_GATEWAY, payment_routing.SOURCE_PLATFORM)
+    state = current(db, provider)
     label = {"ok": "Active", "connection_failed": "Connection Issue", "disconnected": "Connection Issue", "unknown": "Not checked yet"}[state["status"]]
     out = {"provider": state["provider"], "environment": "test" if state["provider"] == "test" else ("production" if settings.ENVIRONMENT == "production" else "sandbox"),
-           "status": state["status"], "status_label": label, "checked_at": state["checked_at"], "since": state["since"]}
+           "status": state["status"], "status_label": label, "checked_at": state["checked_at"], "since": state["since"], "source": source}
     if actor.is_super_admin:
         out["message"] = state["message"]
+        others = [current(db, name) for name in payment_routing.in_use(db)[1:]]
+        out["assigned_gateways"] = [{"provider": o["provider"], "status": o["status"], "checked_at": o["checked_at"], "since": o["since"], "message": o["message"]}
+                                    for o in others]
     return out
 
 
 def check(db: Session, *, access_token: str | None = None) -> dict:
+    """Checks every gateway in use; returns the platform default's result."""
+    from app.services import payment_routing
+
+    now = datetime.utcnow().replace(microsecond=0).isoformat()
+    checked = {name: _check_one(db, name, now) for name in payment_routing.in_use(db)}
+    results = {name: value for name, (value, _) in checked.items()}
+    default = results[settings.PAYMENT_GATEWAY]
+    platform_settings.put(db, KEY, {**default, "by_provider": results}, None)
+    db.commit()
+    for value, previous in checked.values():                     # told only after the new state is saved
+        if previous is not None:
+            _notify(value, previous, access_token)
+    return default
+
+
+def _check_one(db: Session, provider: str, now: str) -> tuple[dict, str | None]:
+    """(the new state, the previous status when the change should be announced, else None)."""
     from app.services.payment_gateways import get_gateway
     from app.services.payment_gateways.base import GatewayError
 
-    now = datetime.utcnow().replace(microsecond=0).isoformat()
     try:
-        get_gateway().health_check()
+        get_gateway(provider).health_check()
         status, message = "ok", None
     except GatewayError as exc:
         status = "connection_failed" if exc.retryable else "disconnected"
         message = f"{exc.code}: {exc.message}"
     except Exception as exc:                     # an unexpected failure is a connection problem, never an outage of the API itself
         status, message = "connection_failed", type(exc).__name__
-    before = current(db)
+    before = current(db, provider)
     changed = before["status"] != status
-    value = {"provider": settings.PAYMENT_GATEWAY, "status": status, "message": message, "checked_at": now,
+    value = {"provider": provider, "status": status, "message": message, "checked_at": now,
              "since": now if changed or not before.get("since") else before["since"]}
-    platform_settings.put(db, KEY, value, None)
-    db.commit()
-    if changed and not (before["status"] == "unknown" and status == "ok"):
-        _notify(value, before["status"], access_token)
-    return value
+    announce = changed and not (before["status"] == "unknown" and status == "ok")
+    return value, before["status"] if announce else None
 
 
 def _notify(value: dict, previous: str, access_token: str | None) -> None:

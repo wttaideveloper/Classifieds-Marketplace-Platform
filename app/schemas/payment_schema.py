@@ -228,6 +228,9 @@ class SavedMethodCreate(BaseModel):
     token: str = Field(..., min_length=3, max_length=160, description="The token the gateway's SDK returned. Never a card number")
     set_default: bool = False
     holder_name: str | None = Field(None, max_length=120)
+    provider: Literal["stripe", "razorpay", "test"] | None = Field(
+        None, description="The gateway whose SDK issued the token. Omitted = the platform default (PAYMENT_GATEWAY). A saved method can only pay "
+                          "businesses that use the same gateway")
 
     @field_validator("token")
     @classmethod

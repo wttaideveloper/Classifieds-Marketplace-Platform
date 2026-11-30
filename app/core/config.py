@@ -111,6 +111,7 @@ class Settings(BaseSettings):
     # Paid training checkout leaves the order unpaid (payment_status pending, enrolment pending_payment) to be paid with POST /payments
     # (purchase_type training_order). Off: the existing behaviour (the order is recorded as confirmed at once, no payment taken).
     TRAINING_CHECKOUT_REQUIRES_PAYMENT: bool = False
+    TRAINING_PAYMENT_HOLD_MINUTES: int = 30                 # a paid checkout holds the seat this long for the payment (policy value pending client confirmation)
     TRAINING_REMINDER_INTERVAL_SECONDS: int = 900
     # "Complete your training before the deadline" reminders go to learners who have not finished, this many days before their
     # deadline (the training's end date, or the end of their access if that comes first). Comma separated; empty switches them off.
@@ -210,6 +211,9 @@ class Settings(BaseSettings):
     PAYMENT_ALLOW_TEST_GATEWAY: bool = False
     # The currency the books are kept in. Fixed for the organisation: change it only with a finance sign-off.
     PAYMENT_BASE_CURRENCY: str = "INR"
+    # Tax needs the customer's country. When the app sends no billing.country and the order has none, the business's location is used, then this
+    # (ISO code). Empty = refuse with 422 "billing.country is required".
+    PAYMENT_DEFAULT_COUNTRY: str = "IN"
     PAYMENT_GATEWAY_TIMEOUT_SECONDS: int = 20
     # A payment still waiting this long for the gateway is checked against it (and expired when the gateway never saw it).
     PAYMENT_STALE_MINUTES: int = 30

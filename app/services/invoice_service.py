@@ -246,7 +246,7 @@ def pdf_bytes(db: Session, invoice: Invoice) -> bytes:
     parent = db.get(Invoice, invoice.parent_invoice_id) if invoice.parent_invoice_id else None
     context = {
         "doc_type": invoice.doc_type, "number": invoice.number, "issued_at": invoice.issued_at, "currency": invoice.currency, "item_currency": invoice.item_currency,
-        "base_currency": invoice.base_currency, "exchange_rate": float(invoice.exchange_rate), "base_rate": float(invoice.base_rate),
+        "base_currency": invoice.base_currency, "exchange_rate": to_decimal(invoice.exchange_rate), "base_rate": to_decimal(invoice.base_rate),
         "subtotal": invoice.subtotal, "tax_total": invoice.tax_total, "total": invoice.total, "base_total": invoice.base_total, "lines": invoice.lines or [],
         "tax_breakdown": invoice.tax_breakdown or [], "billing": invoice.billing or {}, "supplier": invoice.supplier or {}, "notes": invoice.notes,
         "reason": invoice.reason if invoice.doc_type != "credit_note" else None, "parent_number": parent.number if parent else None,

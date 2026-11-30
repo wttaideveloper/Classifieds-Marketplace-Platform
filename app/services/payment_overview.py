@@ -148,6 +148,14 @@ def _mode(key: str, live_prefixes: tuple[str, ...], test_prefixes: tuple[str, ..
     return "unknown"
 
 
+def _assigned_businesses(db: Session) -> dict[str, int]:
+    from app.models.payment_model import SettlementConfig
+
+    rows = (db.query(SettlementConfig.payment_gateway, func.count(SettlementConfig.tenant_id)).filter(SettlementConfig.payment_gateway.isnot(None))
+            .group_by(SettlementConfig.payment_gateway).all())
+    return {name: int(count) for name, count in rows}
+
+
 def gateway_status(db: Session, request_base: str | None = None) -> dict:
     """Which gateway takes payments, and whether it is set up. Never returns a key, a secret or any part of one."""
     base = (settings.PUBLIC_API_BASE_URL.strip() or (request_base or "")).rstrip("/")
@@ -189,8 +197,8 @@ def gateway_status(db: Session, request_base: str | None = None) -> dict:
     if not rules:
         warnings.append("No tax rules are set up, so every payment is untaxed.")
     return {
-        "editable": False, "edit_note": "The gateway and its keys are set in the server's environment, not through the API. Ask the platform team to change them.",
-        "active_gateway": active, "active_mode": current["mode"], "providers": providers, "base_currency": currency_service.base_currency(),
+        "editable": False, "edit_note": "The gateway keys are set in the server's environment, not through the API. The Super Admin can assign a configured gateway to a business with PUT /settlements/config (payment_gateway).",
+        "active_gateway": active, "active_mode": current["mode"], "providers": providers, "assigned_businesses": _assigned_businesses(db), "base_currency": currency_service.base_currency(),
         "exchange_rates": {"source_url": settings.EXCHANGE_RATE_API_URL, "max_age_hours": settings.EXCHANGE_RATE_MAX_AGE_HOURS, "rates_loaded": int(rates_loaded)},
         "tax": {"active_rules": int(rules)},
         "jobs": {"enabled": bool(settings.payment_jobs_enabled), "interval_seconds": settings.PAYMENT_JOBS_INTERVAL_SECONDS},

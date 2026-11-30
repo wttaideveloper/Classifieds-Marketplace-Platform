@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.payment_model import Payment, PaymentTransaction, SavedPaymentMethod, WebhookEvent
-from app.services import currency_service, finance_audit, payment_notifications, payment_payables, payment_risk, tax_service
+from app.services import currency_service, finance_audit, payment_notifications, payment_payables, payment_risk, payment_routing, tax_service
 from app.services.payment_gateways import get_gateway
 from app.services.payment_gateways import base as gw
 from app.utils.money import from_minor, quantize, to_decimal, to_minor
@@ -89,7 +89,7 @@ def build_pricing(db: Session, payable, billing: dict, charge_currency: str, pay
     currency_service.require_active_currency(db, item_currency)
     currency_service.require_active_currency(db, charge_currency)
     currency_service.check_allowed(db, payable.tenant_id, charge_currency)
-    country = (billing.get("country") or payable.country or "").upper()
+    country = (billing.get("country") or payable.country or settings.PAYMENT_DEFAULT_COUNTRY or "").strip().upper()   # the app's, else the business's, else the platform's
     if not country:
         raise _err(422, "billing.country is required to work out the tax")
     factor = coupon.factor if coupon is not None else Decimal(1)
@@ -240,13 +240,13 @@ def _log(db: Session, payment: Payment, kind: str, *, status: str | None = None,
                               error=(error or None) and error[:255], detail=finance_audit.jsonable(detail) if detail else None))
 
 
-def _saved_method(db: Session, actor, method_id: UUID | None) -> SavedPaymentMethod | None:
+def _saved_method(db: Session, actor, method_id: UUID | None, provider: str | None = None) -> SavedPaymentMethod | None:
     if method_id is None:
         return None
     method = db.get(SavedPaymentMethod, method_id)
     if method is None or not method.is_active or str(method.user_id) != actor.id:
         raise _err(404, "Saved payment method not found")
-    if method.provider != settings.PAYMENT_GATEWAY:
+    if method.provider != (provider or settings.PAYMENT_GATEWAY):
         raise _err(409, "This saved method belongs to another payment gateway. Add a new one")
     return method
 
@@ -274,9 +274,10 @@ def _resume_or_block(db: Session, actor, payable, body) -> Payment | None:
     for payment in existing:
         if payment.status in PAID:
             raise _err(409, "This order is already paid")
+    provider = payment_routing.for_tenant(db, payable.tenant_id)[0]
     for payment in existing:
         charge_currency = (body.currency or payable.currency).upper()
-        if payment.status in ("created", "requires_action") and payment.charge_currency == charge_currency and (payment.expires_at is None or payment.expires_at > _now()) \
+        if payment.status in ("created", "requires_action") and payment.charge_currency == charge_currency and payment.provider == provider and (payment.expires_at is None or payment.expires_at > _now()) \
                 and body.saved_method_id is None and is_payer(actor, payment):
             return payment                                   # the customer comes back to the payment they started
         if payment.status in ("processing", "authorized", "review"):
@@ -290,27 +291,29 @@ def _create(db: Session, actor, payable, body, *, key: str | None, attempt_no: i
             access_token: str | None = None) -> tuple[Payment, dict]:
     if attempt_no > settings.PAYMENT_MAX_ATTEMPTS:
         raise _err(429, f"This order has had {settings.PAYMENT_MAX_ATTEMPTS} payment attempts. Contact support")
+    provider, gateway_source = payment_routing.for_tenant(db, payable.tenant_id)
     billing = _billing(actor, payable, body.billing)
     charge_currency = (body.currency or payable.currency).upper()
     payer = payable.payer_user_id or actor.user_uuid
     applied = _coupon_for(db, body, payable, payer, lock=True)          # locks the coupon row until this payment is saved: its last use goes to one customer
     pricing = build_pricing(db, payable, billing, charge_currency, payer, coupon=applied)
     _check_payable_amount(db, pricing)
-    saved = _saved_method(db, actor, getattr(body, "saved_method_id", None))
+    saved = _saved_method(db, actor, getattr(body, "saved_method_id", None), provider)
+    payment_routing.require_usable(provider, gateway_source)            # no silent fallback: an unusable gateway refuses the payment
     risk = payment_risk.assess(db, user_id=payer, email=payable.payer_email, base_amount=pricing.base_total, charge_currency=charge_currency, billing=billing)
 
     payment = Payment(
         tenant_id=payable.tenant_id, customer_user_id=payer, customer_email=(payable.payer_email or actor.email), purchase_type=payable.purchase_type,
         purchase_id=payable.purchase_id, attempt_no=attempt_no, retry_of_id=retry_of.id if retry_of else None, idempotency_key=key, status="created",
         capture_method=getattr(body, "capture_method", "automatic") if payable.purchase_type == "custom" else "automatic",
-        provider=settings.PAYMENT_GATEWAY, item_currency=payable.currency, subtotal_amount=pricing.calc["subtotal"], tax_amount=pricing.calc["tax_total"],
+        provider=provider, item_currency=payable.currency, subtotal_amount=pricing.calc["subtotal"], tax_amount=pricing.calc["tax_total"],
         total_amount=pricing.calc["total"], charge_currency=charge_currency, charge_subtotal=pricing.subtotal, charge_tax=pricing.tax, charge_total=pricing.total,
         exchange_rate=pricing.rate, base_currency=pricing.base_currency, base_total=pricing.base_total, base_rate=pricing.base_rate,
         rate_snapshot=finance_audit.jsonable(pricing.rate_snapshot), billing=billing, lines=finance_audit.jsonable(pricing.lines),
         tax_details=finance_audit.jsonable({"calc": pricing.calc, "breakdown": pricing.breakdown, "reverse_charge": pricing.calc["reverse_charge"],
                                             "is_exempt": pricing.calc["is_exempt"], "note": pricing.calc["note"], "warnings": pricing.warnings}),
         risk_score=risk.score, risk_decision=risk.decision, risk_reasons=risk.reasons, expires_at=_now() + PAYABLE_LINK_LIFETIME,
-        extra={"description": payable.description, "payable": payment_payables.to_stored(payable), "created_by": actor.id,
+        extra={"description": payable.description, "payable": payment_payables.to_stored(payable), "created_by": actor.id, "gateway_source": gateway_source,
                **({"coupon": {"code": applied.coupon.code, "coupon_id": str(applied.coupon.id), "discount_type": applied.coupon.discount_type,
                               "value": format(applied.coupon.value, "f"), "discount_amount": format(pricing.discount, "f"),
                               "charge_discount": format(pricing.charge_discount, "f")}} if applied is not None else {})},
@@ -641,7 +644,7 @@ def handle_webhook(db: Session, provider: str, headers: dict, raw_body: bytes) -
     """Receives the gateway's asynchronous news. The signature is checked before anything is read; each event is handled once."""
     from app.services import refund_service
 
-    if provider != settings.PAYMENT_GATEWAY:
+    if not payment_routing.accepts_webhooks(db, provider):
         raise _err(404, "That gateway is not in use")
     try:
         events = get_gateway(provider).parse_webhook(headers, raw_body)

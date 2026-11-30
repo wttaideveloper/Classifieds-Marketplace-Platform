@@ -207,8 +207,14 @@ def summarize_meals(db: Session, event) -> list[DashboardMeal]:
         remaining = None if capacity is None else max(0, int(capacity) - taken)
         result.append(DashboardMeal(
             meal_id=option["id"], name=option["name"], selected_count=taken, active=option["active"],
-            price=float(option_price(option)), currency=option.get("currency") or (event.currency or "INR"),
+            price=float(option_price(option)), currency=option.get("currency") or (event.currency or _base_currency()),
             capacity=capacity, reserved_count=taken, remaining_capacity=remaining,
             sold_out=remaining is not None and remaining <= 0,
         ))
     return result
+
+
+def _base_currency() -> str:
+    """The platform base currency: what a listing or order without its own currency is priced in (never a hard-coded one)."""
+    from app.services.currency_service import base_currency
+    return base_currency()

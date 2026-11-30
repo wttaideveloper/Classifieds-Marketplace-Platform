@@ -385,6 +385,15 @@ def r_service(db: Session, r):
     return db.get(Service, r.service_id)
 
 
+@router.get("/{booking_id}/calendar.ics", summary="Add to calendar (.ics)", response_class=Response,
+            responses={200: {"content": {"text/calendar": {}}}},
+            description="Anyone who can see the booking. The UID is stable and SEQUENCE grows with each reschedule, so importing it again updates the same "
+                        "calendar entry; a cancelled booking is exported as cancelled. The meeting link is not in the file. Mobile: download and open it.")
+def booking_calendar_ics(request: Request, booking_id: UUID, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    body, filename = svc.booking_ics(db, _actor(request, db, user), booking_id)
+    return Response(content=body, media_type="text/calendar; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
 @router.get("/{booking_id}/history", response_model=list[HistoryItem], summary="The booking's history",
             description="Every change in order: who (role; staff also see the name), what, from which status to which, why, and when.")
 def booking_history(request: Request, booking_id: UUID, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):

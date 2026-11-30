@@ -572,7 +572,10 @@ def remove_wishlist(training_id: UUID, db: Session = Depends(get_db), current_us
 @router.get("/{training_id}/enrolments")
 def list_enrolments(training_id: UUID, db: Session=Depends(get_db), current_user: dict = Depends(require_training_manager)):
     from app.models.training_model import TrainingEnrolment
+    from app.services import training_holds
+    training_holds.expire_stale(db, training_id)
     rows = db.query(TrainingEnrolment).filter(TrainingEnrolment.training_id==training_id).all()
+    extras = training_holds.enrolment_extras(db, training_id, rows)
     return [
         {
             "id": str(r.id),
@@ -587,6 +590,7 @@ def list_enrolments(training_id: UUID, db: Session=Depends(get_db), current_user
             "checked_in_at": r.checked_in_at.isoformat() if r.checked_in_at else None,
             "checked_out_at": r.checked_out_at.isoformat() if r.checked_out_at else None,
             "created_at": r.created_at.isoformat(),
+            **extras[r.id],
         }
         for r in rows
     ]

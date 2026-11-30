@@ -5,7 +5,8 @@
     refunds       send refunds stuck at the gateway again; escalate the ones past their target time
     settlements   settle every business whose turn it is
     reminders     one reminder for each payment that failed and was not retried
-    gateway       check the payment gateway still works; tell the Super Admins when that changes
+    gateway       check every payment gateway in use still works; tell the Super Admins when that changes
+    holds         free the seats of paid training checkouts whose payment hold ran out (training_holds)
 
 They run on an in-process thread (like the training reminders: no Celery worker or beat is deployed) every
 PAYMENT_JOBS_INTERVAL_SECONDS, and a Super Admin can run them by hand with POST /finance/jobs/run. With several workers, a
@@ -22,7 +23,7 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-JOBS = ("rates", "payments", "refunds", "settlements", "reminders", "gateway")
+JOBS = ("rates", "payments", "refunds", "settlements", "reminders", "gateway", "holds")
 LOCK_KEY = 7_204_001
 
 
@@ -46,6 +47,10 @@ def run_jobs(db: Session, which: tuple[str, ...] = JOBS, *, access_token: str | 
                 from app.services import payment_gateway_health
 
                 out[job] = payment_gateway_health.check(db, access_token=access_token)
+            elif job == "holds":
+                from app.services import training_holds
+
+                out[job] = {"training_orders_expired": training_holds.expire_stale(db, access_token=access_token)}
             else:
                 out[job] = {"error": "unknown job"}
         except Exception as exc:

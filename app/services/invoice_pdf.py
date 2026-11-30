@@ -110,10 +110,10 @@ def render(invoice: dict, template: dict, decimals: int, base_decimals: int) -> 
     notes = []
     if template.get("show_exchange_rate", True) and invoice["item_currency"] != invoice["currency"]:
         notes.append(f"Prices are in {invoice['item_currency']}. Charged in {invoice['currency']} at 1 {invoice['item_currency']} = "
-                     f"{invoice['exchange_rate']:.6f} {invoice['currency']}.")
+                     f"{_rate(invoice['exchange_rate'])} {invoice['currency']}.")
     if invoice["base_currency"] != invoice["currency"]:
         notes.append(f"Accounting value: {invoice['base_currency']} {group_number(invoice['base_total'], base_decimals, locale)} "
-                     f"(1 {invoice['currency']} = {invoice['base_rate']:.6f} {invoice['base_currency']}).")
+                     f"(1 {invoice['currency']} = {_rate(invoice['base_rate'])} {invoice['base_currency']}).")
     if invoice.get("notes"):
         notes.append(invoice["notes"])
     if invoice.get("reason"):
@@ -126,3 +126,13 @@ def render(invoice: dict, template: dict, decimals: int, base_decimals: int) -> 
         story += [Spacer(1, 4 * mm), Paragraph(safe(template["footer_text"]), ParagraphStyle("foot", parent=small, alignment=1))]
     doc.build(story)
     return out.getvalue()
+
+
+def _rate(value) -> str:
+    """The stored exchange rate exactly as kept (Decimal, never through a float): at least 6 decimals as before, more when the rate has them."""
+    from decimal import Decimal
+
+    rate = value if isinstance(value, Decimal) else Decimal(str(value))
+    text = format(rate.normalize(), "f")
+    whole, _, frac = text.partition(".")
+    return f"{whole}.{frac.ljust(6, '0')}"

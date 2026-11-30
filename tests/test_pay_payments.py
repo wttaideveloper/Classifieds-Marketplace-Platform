@@ -51,11 +51,16 @@ def test_the_quote_shows_items_tax_exchange_rate_and_the_final_amount(world):
     assert world.db.query(Payment).count() == 0                         # nothing is saved by a quote
 
 
-def test_a_quote_needs_a_country_and_a_supported_currency(world):
+def test_a_quote_needs_a_country_and_a_supported_currency(world, monkeypatch):
+    from app.core.config import settings
+
     order = cart_order(world, world.people.priya, country="")
     body = {"purchase_type": "cart_order", "purchase_id": str(order.id)}
 
-    assert world.as_user(world.people.priya).post(f"{API}/quote", json=body).status_code == 422
+    monkeypatch.setattr(settings, "PAYMENT_DEFAULT_COUNTRY", "")
+    assert world.as_user(world.people.priya).post(f"{API}/quote", json=body).status_code == 422          # no country anywhere and no platform default
+    monkeypatch.setattr(settings, "PAYMENT_DEFAULT_COUNTRY", "IN")
+    assert world.as_user(world.people.priya).post(f"{API}/quote", json=body).status_code == 200          # the platform default
     assert world.as_user(world.people.priya).post(f"{API}/quote", json={**body, "billing": {"country": "IN"}, "currency": "GBP"}).status_code == 422
     assert world.as_user(world.people.priya).post(f"{API}/quote", json={**body, "billing": {"country": "India"}}).status_code == 422
 

@@ -354,6 +354,8 @@ class GatewayStatus(BaseModel):
     editable: bool = Field(..., description="Always false: the gateway is chosen and keyed in the server's environment")
     edit_note: str
     active_gateway: Literal["test", "razorpay", "stripe"]
+    assigned_businesses: dict[str, int] = Field(default_factory=dict, description="Businesses the Super Admin assigned to each gateway "
+                                                "(PUT /settlements/config payment_gateway); every other business uses active_gateway")
     active_mode: Literal["test", "live", "unknown"] | None = None
     providers: list[GatewayProviderStatus]
     base_currency: str

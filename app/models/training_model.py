@@ -238,6 +238,8 @@ class TrainingOrder(Base):
     status = Column(String(20), default="confirmed", index=True)
     coupon_code = Column(String(50))
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    enrolment_id = Column(UUID(as_uuid=True), nullable=True, index=True)       # the enrolment this order pays for (null on older orders)
+    hold_expires_at = Column(DateTime, nullable=True, index=True)              # UTC; a pending paid checkout holds the seat until then
 
 
 class TrainingLiveSession(Base):

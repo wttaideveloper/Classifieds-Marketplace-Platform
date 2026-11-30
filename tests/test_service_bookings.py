@@ -22,13 +22,14 @@ from app.db.database import Base, get_db
 from app.models.enterprise_model import Enterprise
 from app.models.location_model import EnterpriseLocation
 from app.models.notification_model import Notification, NotificationEventLog, NotificationLog, UserNotification
+from app.models.payment_model import Payment, Refund
 from app.models.service_booking_model import ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule
 from app.models.service_model import Service
 from app.services import service_booking_notifications as notify
 from app.services import service_booking_slots as slot_rules
 
 TZ = ZoneInfo("Asia/Kolkata")
-TABLES = [Enterprise, EnterpriseLocation, Service, ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule, Notification, UserNotification, NotificationLog, NotificationEventLog]
+TABLES = [Enterprise, EnterpriseLocation, Service, ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule, Payment, Refund, Notification, UserNotification, NotificationLog, NotificationEventLog]
 WEEK = [{"day": d, "is_available": True, "start_time": "09:00", "end_time": "12:00", "slot_length": "60"}
         for d in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")]
 
@@ -312,13 +313,13 @@ def test_a_paid_booking_holds_the_slot_until_it_is_paid(w):
 
     b = held.json()
     assert held.status_code == 201 and b["status"] == "pending" and b["payment_status"] == "unpaid" and b["amount"] == 500 and b["currency"] == "INR" and b["hold_expires_at"]
-    assert categories(w) == []                                                       # nothing to say until it is paid
+    assert categories(w) == ["service_booking_payment_due"]                         # only the payment deadline until it is paid
     assert book(w, w.people.ravi, service).json()["detail"]["code"] == "SLOT_FULL"    # the hold keeps the place
 
     paid = w.as_user(w.people.priya).post(f"{API}/{b['id']}/pay")
     assert paid.status_code == 200 and paid.json()["status"] == "confirmed" and paid.json()["payment_status"] == "paid" and paid.json()["hold_expires_at"] is None
     assert [h["action"] for h in paid.json()["history"]] == ["created", "paid", "confirmed"]
-    assert categories(w) == ["service_booking_confirmed", "service_booking_new"]              # the customer, then the clinic
+    assert categories(w) == ["service_booking_payment_due", "service_booking_confirmed", "service_booking_new"]     # deadline, then the confirmation
     assert w.as_user(w.people.priya).post(f"{API}/{b['id']}/pay").json()["detail"]["code"] == "NOTHING_TO_PAY"
 
 
@@ -370,7 +371,7 @@ def test_a_paid_booking_is_confirmed_by_its_payment_even_with_the_old_approval_s
 
     paid = w.as_user(w.people.priya).post(f"{API}/{b['id']}/pay").json()
 
-    assert paid["status"] == "confirmed" and paid["payment_status"] == "paid" and categories(w) == ["service_booking_confirmed", "service_booking_new"]
+    assert paid["status"] == "confirmed" and paid["payment_status"] == "paid" and categories(w)[-2:] == ["service_booking_confirmed", "service_booking_new"]
 
 
 def test_approval_bookings_from_before_are_listed_and_never_changed_automatically(w):
@@ -759,13 +760,15 @@ def test_a_reminder_goes_out_once_per_step_and_only_for_confirmed_bookings(w):
     again = notify.send_due_reminders(w.db)
 
     assert first == 1 and again == 0 and pending["status"] == "pending"
-    [note] = w.sent
+    [note] = [n for n in w.sent if n["category"] == "service_booking_reminder"]
+    [to_provider] = [n for n in w.sent if n["category"] == "service_booking_provider_reminder"]           # the assigned provider gets one too
+    assert {str(u) for u in to_provider["user_ids"]} == {w.people.coach["id"]} and to_provider["metadata"]["kind"] == "24h"
     assert note["category"] == "service_booking_reminder" and note["metadata"]["kind"] == "24h" and note["metadata"]["booking_id"] == b["id"]
     assert note["metadata"]["entity_type"] == "service_booking" and all(isinstance(v, str) for v in note["metadata"].values())
     row = booking_row(w, b["id"])
     row.starts_at, row.ends_at = datetime.utcnow() + timedelta(minutes=40), datetime.utcnow() + timedelta(minutes=100)
     w.db.commit()
-    assert notify.send_due_reminders(w.db) == 1 and w.sent[-1]["metadata"]["kind"] == "1h"
+    assert notify.send_due_reminders(w.db) == 1 and [n for n in w.sent if n["category"] == "service_booking_reminder"][-1]["metadata"]["kind"] == "1h"
 
 
 def test_expired_holds_are_swept(w):
