@@ -94,7 +94,7 @@ class ServiceCreate(BaseModel):
     category: str = Field(..., description="Service category")
     duration_minutes: int = Field(..., description="Duration in minutes")
     price: float = Field(..., description="Service price")
-    currency: str | None = Field("USD", description="ISO currency code")
+    currency: str | None = Field(None, description="ISO 4217 code of any currency enabled on the platform. Omitted = the platform base currency")
     availability: list[AvailabilityScheduleEntry] | None = Field(
         default_factory=list,
         description="Weekly availability schedule.",

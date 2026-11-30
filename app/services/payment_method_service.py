@@ -36,16 +36,22 @@ def save_method(db: Session, actor, body) -> SavedPaymentMethod:
     leaked = FORBIDDEN_FIELDS & {k.lower() for k in raw}
     if leaked:
         raise _err(422, "Never send card details. Send only the token the payment gateway's SDK returned")
+    from app.services import payment_routing
+
+    provider = raw.pop("provider", None) or settings.PAYMENT_GATEWAY
+    ok, reason = payment_routing.is_configured(provider)
+    if not ok:
+        raise _err(422, f"{provider} cannot be used: {reason}")
     customer = gw.GatewayCustomer(user_id=actor.id, email=actor.email, name=actor.name,
-                                  gateway_customer_id=_existing_customer(db, actor.user_uuid))
+                                  gateway_customer_id=_existing_customer(db, actor.user_uuid, provider))
     try:
-        info = get_gateway().save_method(customer, raw)
+        info = get_gateway(provider).save_method(customer, raw)
     except gw.GatewayError as exc:
         raise _err(502 if exc.retryable else 422, exc.message)
     if db.query(SavedPaymentMethod).filter(SavedPaymentMethod.user_id == actor.user_uuid, SavedPaymentMethod.token == info.token, SavedPaymentMethod.is_active.is_(True)).first():
         raise _err(409, "This payment method is already saved")
     has_any = bool(list_methods(db, actor.user_uuid))
-    row = SavedPaymentMethod(user_id=actor.user_uuid, provider=settings.PAYMENT_GATEWAY, gateway_customer_id=info.gateway_customer_id, token=info.token, brand=info.brand,
+    row = SavedPaymentMethod(user_id=actor.user_uuid, provider=provider, gateway_customer_id=info.gateway_customer_id, token=info.token, brand=info.brand,
                              last4=info.last4, exp_month=info.exp_month, exp_year=info.exp_year, holder_name=body.holder_name, is_default=body.set_default or not has_any)
     if row.is_default:
         db.query(SavedPaymentMethod).filter(SavedPaymentMethod.user_id == actor.user_uuid).update({SavedPaymentMethod.is_default: False})
@@ -55,8 +61,8 @@ def save_method(db: Session, actor, body) -> SavedPaymentMethod:
     return row
 
 
-def _existing_customer(db: Session, user_id: UUID) -> str | None:
-    row = db.query(SavedPaymentMethod).filter(SavedPaymentMethod.user_id == user_id, SavedPaymentMethod.provider == settings.PAYMENT_GATEWAY,
+def _existing_customer(db: Session, user_id: UUID, provider: str | None = None) -> str | None:
+    row = db.query(SavedPaymentMethod).filter(SavedPaymentMethod.user_id == user_id, SavedPaymentMethod.provider == (provider or settings.PAYMENT_GATEWAY),
                                               SavedPaymentMethod.gateway_customer_id.isnot(None)).first()
     return row.gateway_customer_id if row else None
 

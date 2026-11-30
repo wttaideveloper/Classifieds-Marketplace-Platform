@@ -32,6 +32,25 @@ def create_payment(request: Request, payload: PaymentRequest = Body(...), idempo
     return CheckoutResponse(payment=payment_view.payment_response(db, payment, actor), checkout=checkout)
 
 
+@router.get("/gateway/status", summary="The payment gateway and whether it works (Super Admin, Enterprise Admin)",
+            description="`{provider, environment, status, status_label, checked_at, since}`; status is ok (Active), connection_failed / disconnected "
+                        "(Connection Issue) or unknown (not checked yet). Never a key or secret. A Super Admin also gets `message` (why it failed).")
+def gateway_status(db: Session = Depends(get_db), actor: PayActor = Depends(require_merchant_or_admin)):
+    from app.services import payment_gateway_health
+
+    return payment_gateway_health.status_for_admins(db, actor)
+
+
+@router.post("/gateway/health-check", summary="Check the payment gateway now (Super Admin)",
+             description="A cheap authenticated call to the gateway. A change of state notifies the Super Admins: payment_gateway_connection_failed, "
+                         "payment_gateway_disconnected or payment_gateway_restored. The finance jobs run the same check on their schedule.")
+def gateway_health_check(db: Session = Depends(get_db), actor: PayActor = Depends(require_super_admin)):
+    from app.services import payment_gateway_health
+
+    payment_gateway_health.check(db, access_token=actor.token)
+    return payment_gateway_health.status_for_admins(db, actor)
+
+
 @router.post("/webhook/{provider}", response_model=WebhookAck, summary="Gateway callback (webhook)",
              description="FR-PAY-13 and the Payment Webhook API. Called by the payment gateway, not by apps. The signature is checked before anything is read, "
                          "and each event id is handled once. Unknown payments are acknowledged so the gateway stops retrying.")

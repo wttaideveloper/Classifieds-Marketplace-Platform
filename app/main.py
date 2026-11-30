@@ -173,6 +173,9 @@ async def startup():
     from app.realtime.loop_bridge import set_main_loop
 
     set_main_loop(asyncio.get_running_loop())
+    from app.services import platform_settings
+
+    platform_settings.load_at_startup()          # base currency and rate provider saved by a Super Admin (else the server settings)
     from app.realtime.room_sync import start_listener
 
     start_listener()          # applies group room joins / leaves published by other processes (no-op without SOCKETIO_REDIS_URL)

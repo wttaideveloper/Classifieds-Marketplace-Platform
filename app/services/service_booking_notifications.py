@@ -9,6 +9,10 @@ Customer categories (docs/service-bookings.md has the payloads):
     service_booking_completed              marked completed
     service_booking_no_show                marked no-show
     service_booking_expired                the payment hold ran out
+    service_booking_payment_due            a paid booking was made: pay before hold_expires_at
+    service_booking_meeting_available      the joining window opened (customer and provider; the link is in the booking, not the push)
+    service_booking_meeting_updated        the service's meeting details changed (customer and provider of upcoming online bookings)
+    service_booking_provider_reminder      the provider's 24 h / 1 h reminder
 Staff (the service's provider and the enterprise's admins; web / admin app):
     service_booking_new                    a new confirmed appointment (provider and admins; a manual booking: the provider only)
     service_booking_cancellation_requested a customer asked to cancel
@@ -88,10 +92,10 @@ def to_customer(db: Session, booking, service, category: str, title: str, body: 
 
 
 def to_staff(db: Session, booking, service, category: str, title: str, body: str, *, reason: str | None = None, access_token: str | None = None,
-             admins: bool = True) -> bool:
+             admins: bool = True, provider: bool = True) -> bool:
     """The service's provider and (unless admins=False) the enterprise's admins. Finding the admins is an identity-service lookup that needs the caller's bearer
     token (the customer who booked or cancelled): without it the lookup fails and only the provider is told, so every caller passes the token it has."""
-    users = [booking.provider_user_id] if booking.provider_user_id else []
+    users = [booking.provider_user_id] if booking.provider_user_id and provider else []
     if not admins:
         if not users:
             return False
@@ -130,6 +134,8 @@ def booking_created(db: Session, booking, service, access_token: str | None = No
             to_customer(db, booking, service, "service_booking_confirmed", "Booking confirmed", f"Your booking for {name} is confirmed for {_when(booking, service)}.")
             to_staff(db, booking, service, "service_booking_new", "New appointment", f"A new appointment has been booked for {name} on {_when(booking, service)}.",
                      access_token=access_token)
+    elif booking.status == "pending" and booking.payment_status == "unpaid" and booking.hold_expires_at is not None:
+        payment_due(db, booking, service)
     elif booking.status == "pending" and booking.payment_status != "unpaid":
         to_customer(db, booking, service, "service_booking_pending_approval", "Booking received", f"Your booking for {name} on {_when(booking, service)} is waiting for approval.")
         to_staff(db, booking, service, "service_booking_new", "New service booking", f"A booking for {name} on {_when(booking, service)} needs your approval.",
@@ -221,6 +227,11 @@ def send_due_reminders(db: Session, now: datetime | None = None) -> int:
                     body=f"{service.service_name} starts at {_when(booking, service)}.", data=data, tenant_id=booking.tenant_id,
                     key=f"service_booking_reminder:{booking.id}:{step}h:{booking.starts_at.isoformat()}"):
             sent += 1
+        if booking.provider_user_id:            # the assigned provider gets the same reminders for their appointments
+            _deliver(db, users=[booking.provider_user_id], category="service_booking_provider_reminder", title="Upcoming appointment",
+                     body=f"Your next appointment, {service.service_name}, starts at {_when(booking, service)}.",
+                     data=payload(booking, service, "service_booking_provider_reminder", kind=f"{step}h"), tenant_id=booking.tenant_id,
+                     key=f"service_booking_provider_reminder:{booking.id}:{step}h:{booking.starts_at.isoformat()}")
     return sent
 
 
@@ -233,6 +244,7 @@ def _loop(interval: int) -> None:
             with SessionLocal() as db:
                 bookings.expire_stale_holds(db)
                 count = send_due_reminders(db)
+                count += send_meeting_available(db)
             if count:
                 logger.info("service booking reminders sent: %s", count)
         except Exception:
@@ -248,3 +260,82 @@ def start_scheduler() -> threading.Thread | None:
     thread.start()
     logger.info("Service booking scheduler started (every %ss)", settings.SERVICE_BOOKING_REMINDER_INTERVAL_SECONDS)
     return thread
+
+
+
+def reschedule_event(db: Session, booking, service, r, event: str, access_token: str | None = None) -> None:
+    """requested (customer -> admins), proposed (admin -> customer), accepted (both sides and the provider), declined / withdrawn / expired (the other side)."""
+    name, tz = service.service_name, slots.tz_of(service)
+    new_when = r.new_starts_at.replace(tzinfo=timezone.utc).astimezone(tz).strftime("%a %d %b, %H:%M")
+    customer_side = r.kind == "customer_request"
+    if event == "requested":
+        to_staff(db, booking, service, "service_booking_reschedule_requested", "Reschedule requested",
+                 f"A customer asked to move {name} on {_when(booking, service)} to {new_when}.", reason=r.reason, access_token=access_token, provider=False)
+    elif event == "proposed":
+        to_customer(db, booking, service, "service_booking_reschedule_proposed", "New time proposed",
+                    f"The clinic proposed a new time for {name}: {new_when}. Please accept or decline.", reason=r.reason)
+    elif event == "accepted":
+        to_customer(db, booking, service, "service_booking_rescheduled", "Appointment rescheduled", f"Your appointment for {name} is now on {new_when}.")
+        to_staff(db, booking, service, "service_booking_rescheduled", "Appointment rescheduled", f"The appointment for {name} is now on {new_when}.",
+                 access_token=access_token, admins=not customer_side)     # the customer accepted an admin's proposal: the admins are told too
+    elif event in ("declined", "withdrawn", "expired"):
+        title = {"declined": "Reschedule declined", "withdrawn": "Reschedule withdrawn", "expired": "Reschedule expired"}[event]
+        text = f"The request to move {name} to {new_when} is closed. The original appointment on {_when(booking, service)} stays as it is."
+        tell_customer = (customer_side and event in ("declined", "expired")) or (not customer_side and event in ("withdrawn", "expired"))
+        if tell_customer:
+            to_customer(db, booking, service, f"service_booking_reschedule_{event}", title, text, reason=r.decision_reason)
+        else:
+            to_staff(db, booking, service, f"service_booking_reschedule_{event}", title, text, reason=r.decision_reason, access_token=access_token, provider=False)
+
+
+
+# ---- payment deadline, meeting links -----------------------------------------------------------------------------------------------------
+
+def payment_due(db: Session, booking, service) -> None:
+    """A paid booking holds its slot until hold_expires_at: tell the customer the deadline (sent once, when the booking is made)."""
+    deadline = booking.hold_expires_at.replace(tzinfo=timezone.utc).astimezone(slots.tz_of(service)).strftime("%H:%M")
+    _deliver(db, users=[booking.customer_user_id] if booking.customer_user_id else [], category="service_booking_payment_due", title="Complete your payment",
+             body=f"Complete payment before {deadline} to confirm your booking for {service.service_name}.",
+             data=payload(booking, service, "service_booking_payment_due", hold_expires_at=slots.to_local_iso(booking.hold_expires_at, slots.tz_of(service))),
+             tenant_id=booking.tenant_id, key=f"service_booking_payment_due:{booking.id}:{booking.hold_expires_at.isoformat()}")
+
+
+def send_meeting_available(db: Session, now: datetime | None = None) -> int:
+    """When the joining window of a confirmed online appointment opens (SERVICE_BOOKING_JOIN_MINUTES_BEFORE), tell the customer and the provider once.
+    The link itself is never in the notification: it opens in the booking detail."""
+    from app.models.service_booking_model import ServiceBooking
+
+    now = now or slots.now_utc()
+    window = timedelta(minutes=settings.SERVICE_BOOKING_JOIN_MINUTES_BEFORE)
+    rows = db.query(ServiceBooking).filter(ServiceBooking.status.in_(("confirmed", "in_progress")), ServiceBooking.delivery_mode.in_(("virtual", "hybrid")),
+                                           ServiceBooking.starts_at <= now + window, ServiceBooking.ends_at > now).all()
+    sent = 0
+    for booking in rows:
+        service = booking.service
+        if not getattr(service, "meeting_url", None):
+            continue
+        users = [u for u in (booking.customer_user_id, booking.provider_user_id) if u]
+        if users and _deliver(db, users=users, category="service_booking_meeting_available", title="Your session is ready to join",
+                              body=f"You can now join {service.service_name}. Open the booking to join.",
+                              data=payload(booking, service, "service_booking_meeting_available"), tenant_id=booking.tenant_id,
+                              key=f"service_booking_meeting_available:{booking.id}:{booking.starts_at.isoformat()}"):
+            sent += 1
+    return sent
+
+
+def meeting_updated(db: Session, service) -> int:
+    """A service's meeting link, passcode or instructions changed: tell the customers (and the provider) of its upcoming online appointments."""
+    from app.models.service_booking_model import ServiceBooking
+
+    now = slots.now_utc()
+    rows = db.query(ServiceBooking).filter(ServiceBooking.service_id == service.id, ServiceBooking.status.in_(("confirmed", "in_progress")),
+                                           ServiceBooking.delivery_mode.in_(("virtual", "hybrid")), ServiceBooking.ends_at > now).all()
+    stamp = now.replace(microsecond=0).isoformat()
+    for booking in rows:
+        users = [u for u in (booking.customer_user_id, booking.provider_user_id) if u]
+        if users:
+            _deliver(db, users=users, category="service_booking_meeting_updated", title="Online session details updated",
+                     body=f"The joining details of {service.service_name} on {_when(booking, service)} have changed. Open the booking to see them.",
+                     data=payload(booking, service, "service_booking_meeting_updated"), tenant_id=booking.tenant_id,
+                     key=f"service_booking_meeting_updated:{booking.id}:{stamp}")
+    return len(rows)

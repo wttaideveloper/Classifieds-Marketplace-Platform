@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.models.enterprise_model import Enterprise
 from app.models.location_model import EnterpriseLocation
 from app.repository.query_utils import build_pagination_meta
-from app.services import catalog_reviews
+from app.services import catalog_reviews, currency_service
 from app.repository.service_repo import (
     create_service,
     delete_service,
@@ -62,6 +62,7 @@ def _validate_references(db: Session, enterprise_id: UUID, location_id: UUID | N
 
 def create_service_service(db: Session, service_data, *, access=None):
     validate_catalog_write(db, service_data.enterprise_id, service_data.tenant_id, access)
+    currency_service.apply_listing_currency(db, service_data, creating=True)
     _validate_references(db, service_data.enterprise_id, service_data.location_id)
     return ServiceResponse.model_validate(
         map_service_write(create_service(db, service_data))
@@ -129,13 +130,24 @@ def update_service_service(db: Session, service_id: UUID, update_data, *, access
         )
 
     validate_catalog_write(db, service.enterprise_id, update_data.tenant_id, access)
+    currency_service.apply_listing_currency(db, update_data, creating=False)
     location_id = update_data.location_id if update_data.location_id is not None else service.location_id
     _validate_references(db, service.enterprise_id, location_id)
     _check_capacity_not_below_bookings(db, service, update_data)
+    meeting_fields = ("meeting_url", "meeting_provider", "meeting_passcode", "meeting_instructions")
+    before = {f: getattr(service, f, None) for f in meeting_fields}
 
-    return ServiceResponse.model_validate(
-        map_service_write(update_service(db, service, update_data))
-    )
+    updated = update_service(db, service, update_data)
+    if any(getattr(updated, f, None) != before[f] for f in meeting_fields) and before["meeting_url"]:
+        try:
+            from app.services import service_booking_notifications
+
+            service_booking_notifications.meeting_updated(db, updated)
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception("meeting update notifications failed for service %s", service_id)
+    return ServiceResponse.model_validate(map_service_write(updated))
 
 
 def _check_capacity_not_below_bookings(db: Session, service, update_data) -> None:

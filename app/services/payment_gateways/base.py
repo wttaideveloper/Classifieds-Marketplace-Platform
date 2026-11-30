@@ -112,6 +112,11 @@ class WebhookSignatureError(Exception):
 class PaymentGateway(ABC):
     name = "base"
 
+    def health_check(self) -> None:
+        """A cheap authenticated call: returns when the gateway can be used, raises GatewayError when it cannot (retryable = could not reach it,
+        not retryable = it refused us or is not configured)."""
+        return None
+
     @abstractmethod
     def create(self, request: GatewayRequest) -> GatewayResult:
         """Starts the payment at the gateway. With a saved token it may charge straight away."""

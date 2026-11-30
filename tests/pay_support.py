@@ -29,7 +29,7 @@ TENANT_A, TENANT_B = uuid4(), uuid4()
 ROUTERS = [
     ("currency", "/currencies"), ("tax", "/tax"), ("payment", "/payments"), ("payment_method", "/payment-methods"),
     ("invoice", "/invoices"), ("refund", "/refunds"), ("settlement", "/settlements"), ("payment_report", "/payment-reports"),
-    ("finance", "/finance"),
+    ("finance", "/finance"), ("coupon", "/coupons"),
 ]
 PAY_TABLES = [m.__table__ for m in vars(payment_model).values() if isinstance(m, type) and issubclass(m, Base) and m is not Base]
 
@@ -45,7 +45,17 @@ def world(monkeypatch):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     from app.models.product_model import Product
 
-    tables = PAY_TABLES + [m.__table__ for m in (Enterprise, NotificationEventLog, Order, OrderItem, Cart, CartItem, Product, Event, EventOrder)]
+    from app.models.commerce_config_model import Coupon, CouponRedemption, MerchantCurrency, PlatformSetting
+    from app.models.location_model import EnterpriseLocation
+    from app.models.service_booking_model import ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule
+    from app.models.service_model import Service
+    from app.models.training_model import Training, TrainingEnrolment, TrainingOrder
+    from app.services import platform_settings
+
+    platform_settings.forget()                     # the settings cache is per process: start every test from the server settings
+    tables = PAY_TABLES + [m.__table__ for m in (Enterprise, NotificationEventLog, Order, OrderItem, Cart, CartItem, Product, Event, EventOrder,
+                                                 PlatformSetting, MerchantCurrency, Coupon, CouponRedemption, EnterpriseLocation, Service,
+                                                 ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule, Training, TrainingEnrolment, TrainingOrder)]
     Base.metadata.create_all(engine, tables=tables)
     db = sessionmaker(bind=engine)()
 
@@ -113,6 +123,9 @@ def world(monkeypatch):
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[get_optional_catalog_user] = lambda: state["user"]
     app.dependency_overrides[get_catalog_access] = access
+    from app.core.payment_access import get_pay_access
+
+    app.dependency_overrides[get_pay_access] = access
     client = TestClient(app, raise_server_exceptions=False)
 
     def as_user(user):
@@ -121,6 +134,7 @@ def world(monkeypatch):
 
     w = SimpleNamespace(db=db, client=client, as_user=as_user, people=people, notices=notices, app=app)
     yield w
+    platform_settings.forget()
     db.close()
     engine.dispose()
 

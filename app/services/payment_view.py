@@ -39,7 +39,7 @@ def payment_response(db: Session, payment: Payment, actor) -> PaymentResponse:
         billing=payment.billing, risk=RiskOut(score=payment.risk_score, decision=payment.risk_decision, reasons=payment.risk_reasons or []) if manager else None,
         needs_reconciliation=bool(payment.needs_reconciliation), expires_at=payment.expires_at, authorized_at=payment.authorized_at, captured_at=payment.captured_at,
         failed_at=payment.failed_at, cancelled_at=payment.cancelled_at, created_at=payment.created_at, updated_at=payment.updated_at,
-        actions=payment_service.actions_for(actor, payment),
+        actions=payment_service.actions_for(actor, payment), coupon=(payment.extra or {}).get("coupon"),
     )
 
 
@@ -54,6 +54,9 @@ def quote_response(db: Session, pricing, payable) -> QuoteResponse:
         base_total=pricing.base_total, prices_include_tax=payable.prices_include_tax, is_tax_exempt=calc["is_exempt"], reverse_charge=calc["reverse_charge"],
         note=calc["note"], warnings=pricing.warnings, lines=pricing.lines, tax_breakdown=pricing.breakdown,
         min_amount=row.min_amount if row else None, max_amount=row.max_amount if row else None,
+        discount_amount=pricing.discount if pricing.coupon is not None else None, charge_discount=pricing.charge_discount if pricing.coupon is not None else None,
+        coupon={"code": pricing.coupon.coupon.code, "discount_type": pricing.coupon.coupon.discount_type, "value": format(pricing.coupon.coupon.value, "f")}
+        if pricing.coupon is not None else None,
     )
 
 
@@ -107,6 +110,11 @@ def config_response(config, db: Session | None = None) -> SettlementConfigRespon
     out.effective_commission_percent = _pct(config.commission_percent if config.commission_percent is not None else Decimal(str(settings.PLATFORM_COMMISSION_PERCENT)))
     if db is not None:
         out.fixed_fee, out.min_payout = _q(db, config.fixed_fee, config.currency), _q(db, config.min_payout, config.currency)
+    from app.services import payment_routing
+
+    out.effective_payment_gateway = config.payment_gateway or settings.PAYMENT_GATEWAY
+    out.payment_gateway_source = payment_routing.SOURCE_ENTERPRISE if config.payment_gateway else payment_routing.SOURCE_PLATFORM
+    out.payment_gateway_configured = payment_routing.is_configured(out.effective_payment_gateway)[0]
     return out
 
 

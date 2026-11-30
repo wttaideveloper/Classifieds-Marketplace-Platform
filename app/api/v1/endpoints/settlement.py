@@ -28,7 +28,8 @@ def _tenant(actor: PayActor, tenant_id: UUID | None) -> UUID:
 
 
 @router.get("/config", response_model=SettlementConfigResponse, summary="Settlement schedule and payout currency of a business",
-            description="FR-SET-04, FR-SET-05. When and in which currency a business is paid out, its minimum payout and its commission.")
+            description="FR-SET-04, FR-SET-05. When and in which currency a business is paid out, its minimum payout, its commission and its payment gateway "
+                        "(`payment_gateway` assigned or null, `effective_payment_gateway` and `payment_gateway_source`: enterprise | platform_default).")
 def get_config(tenant_id: UUID | None = Query(None, description="Super Admin only"), db: Session = Depends(get_db), actor: PayActor = Depends(require_merchant_or_admin)):
     config = svc.get_config(db, _tenant(actor, tenant_id))
     db.commit()
@@ -37,7 +38,9 @@ def get_config(tenant_id: UUID | None = Query(None, description="Super Admin onl
 
 @router.put("/config", response_model=SettlementConfigResponse, summary="Change the settlement schedule or payout currency",
             description="A business sets `schedule` (daily, weekly, monthly), `weekday`, `month_day`, `currency`, `min_payout` and a masked `payout_account`. Only the platform can change "
-                        "`commission_percent`, `fixed_fee` and `hold`. Every change is audited.")
+                        "`commission_percent`, `fixed_fee`, `hold` and `payment_gateway` (stripe | razorpay, null = the platform default PAYMENT_GATEWAY; only a gateway "
+                        "whose keys are set on the server can be assigned, else 422). New payments of the business go to its gateway; payments already started finish "
+                        "on the gateway that took them. Every change is audited.")
 def save_config(payload: SettlementConfigBody = Body(...), tenant_id: UUID | None = Query(None, description="Super Admin only"), db: Session = Depends(get_db),
                 actor: PayActor = Depends(require_merchant_or_admin)):
     return payment_view.config_response(svc.save_config(db, actor, _tenant(actor, tenant_id), payload), db)
@@ -59,7 +62,8 @@ def run_settlements(payload: SettlementRunRequest = Body(default_factory=Settlem
             return {"settlement": None, "message": "Nothing to settle"}
         shown = {"currency": plan["currency"], "base_currency": plan["base_currency"], "exchange_rate": format(plan["exchange_rate"], "f"),
                  "period_start": plan["period_start"], "period_end": plan["period_end"], "items_count": len(plan["items"]),
-                 "payments": len(plan["payments"]), "refunds": len(plan["refunds"]), "min_payout": plan["min_payout"]}
+                 "payments": len(plan["payments"]), "refunds": len(plan["refunds"]), "min_payout": plan["min_payout"],
+                 "rates": {code: format(rate, "f") for code, rate in plan["rates"].items()}}
         for name in ("gross_amount", "refund_amount", "commission_amount", "fee_amount", "fixed_fee_amount", "tax_collected", "net_amount", "min_payout"):
             shown[name] = str(payment_view._q(db, plan[name], plan["currency"]))
         return {"settlement": shown, "message": "Dry run: nothing was saved"}

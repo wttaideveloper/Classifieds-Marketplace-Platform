@@ -31,8 +31,8 @@ logger = logging.getLogger(__name__)
 
 PAID_STATES = ("succeeded", "partially_refunded", "refunded")
 MANAGER_FIELDS = {"schedule", "weekday", "month_day", "currency", "min_payout", "payout_account"}
-PLATFORM_FIELDS = {"commission_percent", "fixed_fee", "hold"}
-CONFIG_FIELDS = ("schedule", "weekday", "month_day", "currency", "commission_percent", "fixed_fee", "min_payout", "hold", "payout_account")
+PLATFORM_FIELDS = {"commission_percent", "fixed_fee", "hold", "payment_gateway"}
+CONFIG_FIELDS = ("schedule", "weekday", "month_day", "currency", "commission_percent", "fixed_fee", "min_payout", "hold", "payout_account", "payment_gateway")
 
 
 def _now() -> datetime:
@@ -69,12 +69,18 @@ def save_config(db: Session, actor, tenant_id: UUID, payload) -> SettlementConfi
         raise _err(403, f"Only the platform can change: {', '.join(sorted(forbidden))}")
     if "currency" in data and data["currency"]:
         currency_service.require_active_currency(db, data["currency"])
+    if data.get("payment_gateway"):
+        from app.services import payment_routing
+
+        ok, reason = payment_routing.is_configured(data["payment_gateway"])
+        if not ok:
+            raise _err(422, f"{data['payment_gateway']} cannot be assigned: {reason}")
     row = get_config(db, tenant_id)
     before = finance_audit.snapshot(row, *CONFIG_FIELDS)
     for key, value in data.items():
         if key == "currency" and value:
             value = value.upper()
-        if value is not None or key in ("commission_percent", "payout_account"):
+        if value is not None or key in ("commission_percent", "payout_account", "payment_gateway"):
             setattr(row, key, value)
     row.updated_by = actor.id
     finance_audit.record(db, actor, "settlement_config_saved", "settlement_config", tenant_id, before=before, after=finance_audit.snapshot(row, *CONFIG_FIELDS), tenant_id=tenant_id)
@@ -140,7 +146,8 @@ def build(db: Session, tenant_id: UUID, now: datetime) -> dict | None:
         commission = quantize(pre_tax * pct / 100, decimals)
         fee = quantize(to_decimal(payment.gateway_fee) * rate, decimals) if payment.gateway_fee is not None else quantize(gross * fee_pct / 100, decimals)
         item = {"kind": "payment", "payment_id": payment.id, "refund_id": None, "charge_currency": payment.charge_currency, "charge_amount": to_decimal(payment.charge_total),
-                "gross": gross, "commission": commission, "fee": fee, "fixed_fee": fixed, "net": gross - commission - fee - fixed}
+                "gross": gross, "commission": commission, "fee": fee, "fixed_fee": fixed, "net": gross - commission - fee - fixed, "exchange_rate": rate,
+                "fee_source": "gateway" if payment.gateway_fee is not None else "estimated"}
         items.append(item)
         totals["gross"] += gross
         totals["commission"] += commission
@@ -153,7 +160,8 @@ def build(db: Session, tenant_id: UUID, now: datetime) -> dict | None:
         pre_tax = quantize((to_decimal(refund.amount) - to_decimal(refund.tax_refunded)) * rate, decimals)
         commission = quantize(pre_tax * pct / 100, decimals)
         items.append({"kind": "refund", "payment_id": refund.payment_id, "refund_id": refund.id, "charge_currency": refund.currency, "charge_amount": to_decimal(refund.amount),
-                      "gross": -gross, "commission": -commission, "fee": Decimal(0), "fixed_fee": Decimal(0), "net": -(gross - commission)})
+                      "gross": -gross, "commission": -commission, "fee": Decimal(0), "fixed_fee": Decimal(0), "net": -(gross - commission), "exchange_rate": rate,
+                      "fee_source": None})
         totals["refunds"] += gross
         totals["commission"] -= commission
         totals["tax"] -= quantize(to_decimal(refund.tax_refunded) * rate, decimals)
@@ -161,7 +169,7 @@ def build(db: Session, tenant_id: UUID, now: datetime) -> dict | None:
     net = totals["gross"] - totals["refunds"] - totals["commission"] - totals["fee"] - totals["fixed"]
     base = currency_service.base_currency()
     base_to_payout = currency_service.rate_between(db, base, payout, enforce_age=False)[0]
-    return {"tenant_id": tenant_id, "currency": payout, "base_currency": base, "exchange_rate": base_to_payout, "items": items, "payments": payments, "refunds": refunds,
+    return {"tenant_id": tenant_id, "currency": payout, "base_currency": base, "exchange_rate": base_to_payout, "items": items, "rates": dict(rates.cache), "payments": payments, "refunds": refunds,
             "gross_amount": totals["gross"], "refund_amount": totals["refunds"], "commission_amount": totals["commission"], "fee_amount": totals["fee"],
             "fixed_fee_amount": totals["fixed"], "tax_collected": totals["tax"], "net_amount": net, "min_payout": to_decimal(config.min_payout),
             "period_start": min([p.captured_at for p in payments] + [r.completed_at for r in refunds]), "period_end": now}

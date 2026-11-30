@@ -108,6 +108,10 @@ class Settings(BaseSettings):
     # Training day-before / final-day reminders run on an in-process thread (no Celery worker or
     # beat is deployed). Unset = on in production, off in development; set explicitly to override.
     TRAINING_REMINDERS_ENABLED: bool | None = None
+    # Paid training checkout leaves the order unpaid (payment_status pending, enrolment pending_payment) to be paid with POST /payments
+    # (purchase_type training_order). Off: the existing behaviour (the order is recorded as confirmed at once, no payment taken).
+    TRAINING_CHECKOUT_REQUIRES_PAYMENT: bool = False
+    TRAINING_PAYMENT_HOLD_MINUTES: int = 30                 # a paid checkout holds the seat this long for the payment (policy value pending client confirmation)
     TRAINING_REMINDER_INTERVAL_SECONDS: int = 900
     # "Complete your training before the deadline" reminders go to learners who have not finished, this many days before their
     # deadline (the training's end date, or the end of their access if that comes first). Comma separated; empty switches them off.
@@ -153,6 +157,11 @@ class Settings(BaseSettings):
     SERVICE_BOOKING_MIN_NOTICE_MINUTES: int = 60            # the earliest a slot can be booked, from now
     SERVICE_BOOKING_MAX_ADVANCE_DAYS: int = 60              # the furthest ahead a slot can be booked
     SERVICE_BOOKING_JOIN_MINUTES_BEFORE: int = 10           # a virtual booking shows its meeting link this long before the start
+    SERVICE_BOOKING_CHECK_IN_MINUTES_BEFORE: int = 15       # Start Session (in_progress) opens this long before the start
+    SERVICE_BOOKING_RESCHEDULE_PROPOSAL_HOLD_MINUTES: int = 30    # an Enterprise Admin's proposed slot is held this long for the customer
+    SERVICE_BOOKING_RESCHEDULE_REQUEST_HOLD_MINUTES: int = 1440   # a customer's requested slot is held this long for the Enterprise Admin
+    SERVICE_BOOKING_RESCHEDULE_MIN_NOTICE_MINUTES: int = 120      # a request / proposal needs this much notice before the original start
+    SERVICE_BOOKING_RESCHEDULE_MAX_ACCEPTED: int = 2              # accepted reschedules per booking
     SERVICE_BOOKING_DEMO_PAYMENT: bool | None = None        # lets a customer mark their own booking paid (no gateway yet): on outside production unless set
     SERVICE_BOOKING_REMINDERS_ENABLED: bool | None = None   # on in production, off elsewhere, unless set
     SERVICE_BOOKING_REMINDER_HOURS: str = "24,1"
@@ -202,6 +211,9 @@ class Settings(BaseSettings):
     PAYMENT_ALLOW_TEST_GATEWAY: bool = False
     # The currency the books are kept in. Fixed for the organisation: change it only with a finance sign-off.
     PAYMENT_BASE_CURRENCY: str = "INR"
+    # Tax needs the customer's country. When the app sends no billing.country and the order has none, the business's location is used, then this
+    # (ISO code). Empty = refuse with 422 "billing.country is required".
+    PAYMENT_DEFAULT_COUNTRY: str = "IN"
     PAYMENT_GATEWAY_TIMEOUT_SECONDS: int = 20
     # A payment still waiting this long for the gateway is checked against it (and expired when the gateway never saw it).
     PAYMENT_STALE_MINUTES: int = 30

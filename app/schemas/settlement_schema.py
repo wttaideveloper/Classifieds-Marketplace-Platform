@@ -22,6 +22,14 @@ class SettlementConfigBody(BaseModel):
     commission_percent: Decimal | None = Field(None, ge=0, le=100, description="Platform only. Empty = the platform default")
     fixed_fee: Decimal | None = Field(None, ge=0, description="Platform only. Charged per payment, in the payout currency")
     hold: bool | None = Field(None, description="Platform only. True stops settlements for this business")
+    payment_gateway: Literal["stripe", "razorpay", "test"] | None = Field(
+        None, description="Platform only. The gateway that takes this business's payments; null = the platform default (PAYMENT_GATEWAY). "
+                          "Only a gateway whose keys are set on the server can be assigned; \"test\" is refused in production")
+
+    @field_validator("payment_gateway", mode="before")
+    @classmethod
+    def _gateway(cls, value):
+        return value.strip().lower() or None if isinstance(value, str) else value
 
     @field_validator("currency")
     @classmethod
@@ -54,6 +62,10 @@ class SettlementConfigResponse(BaseModel):
     min_payout: Money
     hold: bool
     payout_account: dict | None = None
+    payment_gateway: str | None = Field(None, description="The gateway assigned to this business; null = none assigned (the platform default is used)")
+    effective_payment_gateway: str | None = Field(None, description="The gateway new payments of this business go to now")
+    payment_gateway_source: Literal["enterprise", "platform_default"] | None = Field(None, description="enterprise = assigned to this business; platform_default = PAYMENT_GATEWAY")
+    payment_gateway_configured: bool | None = Field(None, description="Whether the server has the keys of the effective gateway")
     last_run_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -99,6 +111,8 @@ class SettlementItemResponse(BaseModel):
     fee: Money
     fixed_fee: Money
     net: Money
+    exchange_rate: Money | None = Field(None, description="1 charge currency = this many payout currency, as used for this item (exact, from the rate snapshot)")
+    fee_source: Literal["gateway", "estimated"] | None = Field(None, description="gateway = the fee the gateway reported, converted; estimated = GATEWAY_FEE_PERCENT")
 
 
 class SettlementDetailResponse(SettlementResponse):

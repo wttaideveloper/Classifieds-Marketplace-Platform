@@ -22,13 +22,14 @@ from app.db.database import Base, get_db
 from app.models.enterprise_model import Enterprise
 from app.models.location_model import EnterpriseLocation
 from app.models.notification_model import Notification, NotificationEventLog, NotificationLog, UserNotification
-from app.models.service_booking_model import ServiceBooking, ServiceBookingEvent
+from app.models.payment_model import Payment, Refund
+from app.models.service_booking_model import ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule
 from app.models.service_model import Service
 from app.services import service_booking_notifications as notify
 from app.services import service_booking_slots as slot_rules
 
 TZ = ZoneInfo("Asia/Kolkata")
-TABLES = [Enterprise, EnterpriseLocation, Service, ServiceBooking, ServiceBookingEvent, Notification, UserNotification, NotificationLog, NotificationEventLog]
+TABLES = [Enterprise, EnterpriseLocation, Service, ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule, Payment, Refund, Notification, UserNotification, NotificationLog, NotificationEventLog]
 WEEK = [{"day": d, "is_available": True, "start_time": "09:00", "end_time": "12:00", "slot_length": "60"}
         for d in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")]
 
@@ -210,7 +211,7 @@ def test_a_free_service_is_confirmed_at_once_with_the_full_detail(w):
     assert b["service_name"] == "Kids Fitness Program" and b["provider_name"] == "Coach Alex" and b["enterprise_name"] == "Spin Health"
     assert b["venue"] == {"name": "Spin Health Clinic", "line1": "12 Road No 1", "line2": None, "city": "Hyderabad", "state": None, "postal_code": None, "country": None,
                           "lat": 17.38, "lng": 78.48, "phone": None, "instructions": "Reception, 1st floor"}
-    assert b["meeting"] is None and b["can_cancel"] is True and b["cancel_mode"] == "instant" and b["can_reschedule"] is False and b["can_join"] is False
+    assert b["meeting"] is None and b["can_cancel"] is True and b["cancel_mode"] == "instant" and b["can_reschedule"] is True and b["can_join"] is False
     assert b["can_check_in"] is False and b["payment_id"] is None and b["qr_payload"] is None and "Free cancellation until 24 hours" in b["cancellation_policy_summary"]
     assert [h["action"] for h in b["history"]] == ["created"] and b["history"][0]["actor_role"] == "customer" and b["history"][0]["actor_name"] is None
     [note] = [n for n in w.sent if n["category"] == "service_booking_confirmed"]
@@ -312,13 +313,13 @@ def test_a_paid_booking_holds_the_slot_until_it_is_paid(w):
 
     b = held.json()
     assert held.status_code == 201 and b["status"] == "pending" and b["payment_status"] == "unpaid" and b["amount"] == 500 and b["currency"] == "INR" and b["hold_expires_at"]
-    assert categories(w) == []                                                       # nothing to say until it is paid
+    assert categories(w) == ["service_booking_payment_due"]                         # only the payment deadline until it is paid
     assert book(w, w.people.ravi, service).json()["detail"]["code"] == "SLOT_FULL"    # the hold keeps the place
 
     paid = w.as_user(w.people.priya).post(f"{API}/{b['id']}/pay")
     assert paid.status_code == 200 and paid.json()["status"] == "confirmed" and paid.json()["payment_status"] == "paid" and paid.json()["hold_expires_at"] is None
     assert [h["action"] for h in paid.json()["history"]] == ["created", "paid", "confirmed"]
-    assert categories(w) == ["service_booking_confirmed", "service_booking_new"]              # the customer, then the clinic
+    assert categories(w) == ["service_booking_payment_due", "service_booking_confirmed", "service_booking_new"]     # deadline, then the confirmation
     assert w.as_user(w.people.priya).post(f"{API}/{b['id']}/pay").json()["detail"]["code"] == "NOTHING_TO_PAY"
 
 
@@ -370,7 +371,7 @@ def test_a_paid_booking_is_confirmed_by_its_payment_even_with_the_old_approval_s
 
     paid = w.as_user(w.people.priya).post(f"{API}/{b['id']}/pay").json()
 
-    assert paid["status"] == "confirmed" and paid["payment_status"] == "paid" and categories(w) == ["service_booking_confirmed", "service_booking_new"]
+    assert paid["status"] == "confirmed" and paid["payment_status"] == "paid" and categories(w)[-2:] == ["service_booking_confirmed", "service_booking_new"]
 
 
 def test_approval_bookings_from_before_are_listed_and_never_changed_automatically(w):
@@ -604,12 +605,13 @@ def test_staff_move_a_booking_through_its_statuses(w):
     invalid = admin.patch(f"{API}/{b['id']}/status", json={"status": "confirmed"}).json()["detail"]
     assert invalid["code"] == "INVALID_TRANSITION" and invalid["allowed"] == ["in_progress", "completed", "no_show", "cancelled"]
     detail = admin.get(f"{API}/{b['id']}").json()
-    assert detail["allowed_statuses"] == ["in_progress", "completed", "no_show", "cancelled"]
+    assert detail["allowed_statuses"] == ["cancelled"]                       # days ahead: only cancelling is possible right now
 
     row = booking_row(w, b["id"])
     row.starts_at, row.ends_at = datetime.utcnow() - timedelta(minutes=10), datetime.utcnow() + timedelta(minutes=50)
     w.db.commit()
     w.sent.clear()
+    assert admin.get(f"{API}/{b['id']}").json()["allowed_statuses"] == ["in_progress", "completed", "cancelled"]      # started, not ended: no no-show yet
     started = admin.patch(f"{API}/{b['id']}/status", json={"status": "in_progress"}).json()
     done = admin.patch(f"{API}/{b['id']}/status", json={"status": "completed"}).json()
     assert started["status"] == "in_progress" and done["status"] == "completed" and done["can_cancel"] is False
@@ -626,6 +628,11 @@ def test_no_show_and_the_cancel_reason_rules(w):
     w.db.commit()
     admin = w.as_user(w.people.admin)
 
+    running = admin.patch(f"{API}/{a['id']}/status", json={"status": "no_show"})
+    assert running.status_code == 409 and running.json()["detail"]["code"] == "NOT_ENDED" and running.json()["detail"]["opens_at"]     # not before the end
+    row = booking_row(w, a["id"])
+    row.starts_at, row.ends_at = datetime.utcnow() - timedelta(minutes=70), datetime.utcnow() - timedelta(minutes=10)
+    w.db.commit()
     missed = admin.patch(f"{API}/{a['id']}/status", json={"status": "no_show"}).json()
     assert missed["status"] == "no_show" and "service_booking_no_show" in categories(w)
     assert w.as_user(w.people.priya).get(f"{API}/{a['id']}").json()["status"] == "no_show"                       # the customer sees it
@@ -753,13 +760,15 @@ def test_a_reminder_goes_out_once_per_step_and_only_for_confirmed_bookings(w):
     again = notify.send_due_reminders(w.db)
 
     assert first == 1 and again == 0 and pending["status"] == "pending"
-    [note] = w.sent
+    [note] = [n for n in w.sent if n["category"] == "service_booking_reminder"]
+    [to_provider] = [n for n in w.sent if n["category"] == "service_booking_provider_reminder"]           # the assigned provider gets one too
+    assert {str(u) for u in to_provider["user_ids"]} == {w.people.coach["id"]} and to_provider["metadata"]["kind"] == "24h"
     assert note["category"] == "service_booking_reminder" and note["metadata"]["kind"] == "24h" and note["metadata"]["booking_id"] == b["id"]
     assert note["metadata"]["entity_type"] == "service_booking" and all(isinstance(v, str) for v in note["metadata"].values())
     row = booking_row(w, b["id"])
     row.starts_at, row.ends_at = datetime.utcnow() + timedelta(minutes=40), datetime.utcnow() + timedelta(minutes=100)
     w.db.commit()
-    assert notify.send_due_reminders(w.db) == 1 and w.sent[-1]["metadata"]["kind"] == "1h"
+    assert notify.send_due_reminders(w.db) == 1 and [n for n in w.sent if n["category"] == "service_booking_reminder"][-1]["metadata"]["kind"] == "1h"
 
 
 def test_expired_holds_are_swept(w):

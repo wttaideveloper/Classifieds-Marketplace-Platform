@@ -14,7 +14,7 @@ from app.repository.product_repo import (
     update_product,
 )
 from app.repository.query_utils import build_pagination_meta
-from app.services import catalog_reviews
+from app.services import catalog_reviews, currency_service
 from app.schemas.product_schema import (
     ProductDetailResponse,
     ProductListItemResponse,
@@ -62,6 +62,7 @@ def _validate_references(db: Session, enterprise_id: UUID, location_id: UUID | N
 
 def create_product_service(db: Session, product_data, *, access=None):
     validate_catalog_write(db, product_data.enterprise_id, product_data.tenant_id, access)
+    currency_service.apply_listing_currency(db, product_data, creating=True)
     _validate_references(db, product_data.enterprise_id, product_data.location_id)
     return ProductResponse.model_validate(
         map_product_write(create_product(db, product_data))
@@ -129,6 +130,7 @@ def update_product_service(db: Session, product_id: UUID, update_data, *, access
         )
 
     validate_catalog_write(db, product.enterprise_id, update_data.tenant_id, access)
+    currency_service.apply_listing_currency(db, update_data, creating=False)
     location_id = update_data.location_id if update_data.location_id is not None else product.location_id
     _validate_references(db, product.enterprise_id, location_id)
 

@@ -26,7 +26,7 @@ from app.schemas.cart_schema import (
 
 def _effective_price(product: Product) -> tuple[float, str]:
     price = product.sale_price if product.sale_price is not None else product.product_price
-    currency = product.currency or "USD"
+    currency = product.currency or _base_currency()
     if price is None:
         price = product.product_price or 0
     return float(price), currency
@@ -48,7 +48,7 @@ def _map_cart(cart: Cart | None) -> CartResponse:
         return None  # type: ignore
     items = []
     subtotal = 0.0
-    currency = "USD"
+    currency = _base_currency()
     for it in (cart.items or []):
         prod = it.product
         prod_name = prod.product_name if prod else None
@@ -231,7 +231,7 @@ def checkout_service(db: Session, user_id: UUID, payload: CheckoutRequest) -> Or
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cart is empty")
 
     total = 0.0
-    currency = "USD"
+    currency = _base_currency()
     # re-validate stock + snapshot
     products = {p.id: p for p in db.query(Product).filter(
         Product.id.in_([it.product_id for it in cart.items])
@@ -351,3 +351,9 @@ def get_order_service(db: Session, user_id: UUID, order_id: UUID) -> OrderRespon
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
     from app.services.order_service import order_view
     return order_view(db, order)
+
+
+def _base_currency() -> str:
+    """The platform base currency: what a listing or order without its own currency is priced in (never a hard-coded one)."""
+    from app.services.currency_service import base_currency
+    return base_currency()

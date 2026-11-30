@@ -114,7 +114,7 @@ def _amount_due(event, ticket) -> tuple[Decimal, str]:
     amount = parse_money(_ticket_effective_price(ticket or {}, event))
     if amount is None or amount < 0:
         raise HTTPException(status_code=400, detail="The ticket price is not configured correctly")
-    currency = (ticket or {}).get("currency") or event.currency or "INR"
+    currency = (ticket or {}).get("currency") or event.currency or _base_currency()
     return amount, str(currency).strip().upper()
 
 
@@ -252,7 +252,7 @@ def create_walk_in_service(db: Session, event_id: UUID, payload, current_user: d
     ticket = _resolve_walk_in_ticket(event, payload.ticket_type_id, paid, db)
     answers = _validated_answers(event, payload.custom_fields)
     ticket_amount, ticket_currency = (
-        _amount_due(event, ticket) if paid else (Decimal("0.00"), (ticket or {}).get("currency") or event.currency or "INR")
+        _amount_due(event, ticket) if paid else (Decimal("0.00"), (ticket or {}).get("currency") or event.currency or _base_currency())
     )
     ticket_amount = ticket_amount.quantize(Decimal("0.01"))  # _amount_due's parse_money does not itself quantize
     # Phase 2.8: the SAME pricing/capacity service checkout and online registration use — not a duplicated copy
@@ -398,3 +398,9 @@ def create_walk_in_service(db: Session, event_id: UUID, payload, current_user: d
         check_in=check_in_result,
         session_check_in=session_result,
     )
+
+
+def _base_currency() -> str:
+    """The platform base currency: what a listing or order without its own currency is priced in (never a hard-coded one)."""
+    from app.services.currency_service import base_currency
+    return base_currency()

@@ -490,6 +490,8 @@ def create_event_service(db: Session, event_data, current_user: dict | None = No
     from app.services.event_form_config_service import apply_form_configuration_to_event_data
 
     form_meta = apply_form_configuration_to_event_data(db, event_data, current_user or {})
+    from app.services import currency_service
+    currency_service.apply_listing_currency(db, event_data, creating=True)
     # Resolve enterprise_id from authenticated tenant if not provided
     if not event_data.enterprise_id and current_user:
         tenant_id = current_user.get("tenant_id") or current_user.get("tenant_id_claim")
@@ -723,6 +725,8 @@ def update_event_service(db: Session, event_id: UUID, update_data, current_user:
     # Block status change via PUT — must use PATCH /status with proper guards
     if getattr(update_data, "status", None) is not None:
         raise HTTPException(status_code=400, detail="Status cannot be changed via PUT. Use PATCH /{event_id}/status.")
+    from app.services import currency_service
+    currency_service.apply_listing_currency(db, update_data, creating=False)
 
     fields = update_data.model_fields_set
     _normalize_update_datetimes_to_event_zone(event, update_data)
@@ -1389,7 +1393,7 @@ def create_registration_service(db: Session, event_id: UUID, payload, current_us
             ticket_type_id=payload.ticket_type_id,
             quantity="1",
             amount=str(payable_subtotal.quantize(Decimal("0.01"))),
-            currency=priced_options.currency or event.currency or "INR",
+            currency=priced_options.currency or event.currency or _base_currency(),
             payment_status="confirmed",
             status="confirmed",
             payment_provider="marketplace",
@@ -2563,8 +2567,8 @@ def create_event_checkout_service(db: Session, event_id: UUID, payload, current_
         # free/fallback ticket does not impose a currency on paid add-ons.
         ticket_subtotal_decimal = Decimal("0.00")
     ticket_currency = (
-        ticket.get("currency") or event.currency if isinstance(ticket, dict) else (event.currency or "INR")
-    ) or "INR"
+        ticket.get("currency") or event.currency if isinstance(ticket, dict) else (event.currency or _base_currency())
+    ) or _base_currency()
     ticket_currency = str(ticket_currency).strip().upper()
     priced_options = resolve_priced_selections(
         event,
@@ -2736,8 +2740,8 @@ def get_checkout_quote_service(db: Session, event_id: UUID, payload) -> dict:
         raise HTTPException(status_code=404, detail="Ticket type not found")
 
     ticket_currency = (
-        ticket.get("currency") or event.currency if isinstance(ticket, dict) else (event.currency or "INR")
-    ) or "INR"
+        ticket.get("currency") or event.currency if isinstance(ticket, dict) else (event.currency or _base_currency())
+    ) or _base_currency()
     ticket_currency = str(ticket_currency).strip().upper()
     price = _ticket_effective_price(ticket or {}, event)
     try:
@@ -3948,3 +3952,9 @@ def approve_event_refund_service(db: Session, event_id: UUID, order_id: UUID, pa
     db.commit()
     db.refresh(order)
     return {"id": str(order.id), "status": order.status, "payment_status": order.payment_status, "message": message}
+
+
+def _base_currency() -> str:
+    """The platform base currency: what a listing or order without its own currency is priced in (never a hard-coded one)."""
+    from app.services.currency_service import base_currency
+    return base_currency()

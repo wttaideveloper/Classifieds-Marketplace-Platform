@@ -201,4 +201,5 @@ def test_reminders_are_never_sent_for_cancelled_or_expired_bookings(w):
 
     notify.send_due_reminders(w.db)
 
-    assert [n["metadata"]["booking_id"] for n in w.sent] == [keep["id"]]
+    assert [n["metadata"]["booking_id"] for n in w.sent if n["category"] == "service_booking_reminder"] == [keep["id"]]
+    assert [n["metadata"]["booking_id"] for n in w.sent if n["category"] == "service_booking_provider_reminder"] == [keep["id"]]

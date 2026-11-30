@@ -391,6 +391,7 @@ class SettlementConfig(Base):
     min_payout = Column(MONEY, nullable=False, default=0)
     hold = Column(Boolean, nullable=False, default=False)
     payout_account = Column(JSONB)                                             # masked details only
+    payment_gateway = Column(String(20), nullable=True)                        # stripe | razorpay | test; null = the platform default (PAYMENT_GATEWAY)
     last_run_at = Column(DateTime)
     updated_by = Column(String(100))
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
@@ -438,6 +439,8 @@ class SettlementItem(Base):
     fee = Column(MONEY, nullable=False, default=0)
     fixed_fee = Column(MONEY, nullable=False, default=0)
     net = Column(MONEY, nullable=False)
+    exchange_rate = Column(RATE, nullable=True)                                # 1 charge currency = this many payout currency, as used (null on older items)
+    fee_source = Column(String(10), nullable=True)                             # gateway = the gateway's reported fee | estimated = GATEWAY_FEE_PERCENT
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 

@@ -18,7 +18,7 @@ from app.core.dependencies import extract_access_token, get_current_user
 from app.db.database import get_db
 from app.models.service_model import Service
 from app.schemas.service_booking_schema import (
-    AssignedBookingList, AvailabilityChange, AvailabilityImpact, BookingCreate, BookingDetail, BookingListResponse, BookingSettings, BookingSummary, CancelBody, PlatformSummary, ServiceCountList, DecisionBody, HistoryItem, PaymentBody, SlotsResponse, StatusBody,
+    AssignedBookingList, AvailabilityChange, CalendarFeed, RescheduleCreate, RescheduleDecision, RescheduleOut, AvailabilityImpact, BookingCreate, BookingDetail, BookingListResponse, BookingSettings, BookingSummary, CancelBody, PlatformSummary, ServiceCountList, DecisionBody, HistoryItem, PaymentBody, SlotsResponse, StatusBody,
 )
 from app.services import service_booking_service as svc
 from app.services import service_booking_slots as slots
@@ -179,6 +179,18 @@ def assigned_bookings(
                              date_from=date_from, date_to=date_to, delivery_mode=delivery_mode)
 
 
+@router.get("/assigned/calendar", response_model=CalendarFeed, summary="My schedule for a date range (Provider)",
+            description="Only the calling Provider's own appointments, in their tenant. " + "Every appointment that OVERLAPS the local days `date_from`..`date_to` (both inclusive) in `timezone` (IANA, default Asia/Kolkata), one entry per "
+        "booking, ordered by start then id. Complete and not paged: at most 62 days (422 RANGE_TOO_LONG) and 3000 entries (422 TOO_MANY_ENTRIES), never cut short. "
+        "Cancelled and expired bookings are left out unless `include_cancelled=true` or a `status` filter is sent. Filters: `provider_id`, `service_id`, `status` "
+        "(comma separated). Times are in the requested timezone; `detail_path` is the booking detail.")
+def assigned_calendar(request: Request, date_from: date = Query(...), date_to: date = Query(...), timezone_name: str | None = Query(None, alias="timezone"),
+                      service_id: UUID | None = None, status_filter: str | None = Query(None, alias="status"), include_cancelled: bool = False,
+                      db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return svc.calendar(db, _actor(request, db, user), scope="assigned", enterprise_id=None, date_from=date_from, date_to=date_to, tz_name=timezone_name,
+                        service_id=service_id, status=status_filter, include_cancelled=include_cancelled)
+
+
 @router.get(
     "/admin", response_model=BookingListResponse, summary="Service bookings across all enterprises (Super Admin, read only)",
     description=(
@@ -247,10 +259,12 @@ def cancel_booking(request: Request, booking_id: UUID, payload: CancelBody | Non
 @router.patch(
     "/{booking_id}/status", response_model=BookingDetail, summary="Change a booking's status (staff)",
     description=(
-        "pending -> confirmed | cancelled; confirmed -> in_progress | completed | no_show | cancelled; in_progress -> completed. A paid service cannot be confirmed before the "
-        "payment is recorded (409 PAYMENT_REQUIRED); in_progress opens 15 minutes before the start; completed and no_show only once it has started; cancelled needs a reason. "
-        "A Provider can only start, complete or mark no-show their own bookings. A booking with a cancellation request is decided with approve / reject. "
-        "409 INVALID_TRANSITION lists the `allowed` statuses."
+        "Enterprise Admin: pending -> confirmed | cancelled; confirmed -> in_progress | completed | no_show | cancelled; in_progress -> completed. Assigned Provider: "
+        "in_progress, completed and no_show on their own bookings only (never cancelled, never payments). Super Admin: read only (403 SUPER_ADMIN_READ_ONLY). "
+        "Timing: in_progress from SERVICE_BOOKING_CHECK_IN_MINUTES_BEFORE (15) minutes before the start (409 NOT_STARTED, `opens_at`); completed once it has "
+        "started (409 NOT_STARTED); no_show only after it has ended (409 NOT_ENDED, `opens_at`). A paid booking is confirmed only once paid (409 PAYMENT_REQUIRED); "
+        "cancelled needs a reason. Completed, cancelled, no_show and expired are final. A cancellation request is decided with approve / reject (409 DECIDE_THE_REQUEST). "
+        "409 INVALID_TRANSITION lists the `allowed` statuses. The booking detail's `allowed_statuses` lists what is possible right now. Every change is in the history."
     ),
 )
 def change_status(request: Request, booking_id: UUID, payload: StatusBody, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
@@ -289,6 +303,95 @@ def pay_booking(request: Request, booking_id: UUID, db: Session = Depends(get_db
     if actor.is_staff:
         raise svc._err(403, "NOT_ALLOWED", "Use POST /service-bookings/{id}/payment")
     return svc.booking_view(db, svc.mark_paid(db, actor, booking_id), actor)
+
+
+RESCHEDULE_ERRORS = (" Errors (`detail.code`): 403 NOT_ALLOWED / SUPER_ADMIN_READ_ONLY; 409 RESCHEDULE_NOT_ALLOWED (not confirmed), RESCHEDULE_TOO_LATE "
+                     "(less than 2 h before the original start), RESCHEDULE_LIMIT_REACHED (2 accepted), RESCHEDULE_ALREADY_OPEN, SLOT_FULL, SLOT_BLOCKED, "
+                     "SLOT_NOT_BOOKABLE, PROVIDER_UNAVAILABLE, SLOT_IN_THE_PAST, SERVICE_NOT_BOOKABLE; 422 SLOT_NOT_OFFERED, SAME_TIME, INVALID_STARTS_AT, REASON_REQUIRED.")
+
+
+@router.post(
+    "/{booking_id}/reschedule-requests", response_model=RescheduleOut, status_code=status.HTTP_201_CREATED, summary="Ask for a new time (customer)",
+    description=(
+        "The booking's own customer. The new time must be a free slot of the same service; it is held for 24 h (SERVICE_BOOKING_RESCHEDULE_REQUEST_HOLD_MINUTES), "
+        "never past the original start, while the Enterprise Admin decides. The booking keeps its original time and seat until then. The price does not change." + RESCHEDULE_ERRORS
+    ),
+)
+def request_reschedule(request: Request, booking_id: UUID, payload: RescheduleCreate, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    from app.services import service_booking_reschedule as reschedules
+
+    actor = _actor(request, db, user)
+    r = reschedules.create(db, actor, booking_id, "customer_request", payload.new_starts_at, payload.reason)
+    return reschedules.view(r, slots.tz_of(r_service(db, r)))
+
+
+@router.post(
+    "/{booking_id}/reschedule-proposals", response_model=RescheduleOut, status_code=status.HTTP_201_CREATED, summary="Propose a new time (Enterprise Admin)",
+    description=(
+        "The Enterprise Admin of the booking's business (not a Provider, not a Super Admin). `reason` is required. The slot is held for 30 min "
+        "(SERVICE_BOOKING_RESCHEDULE_PROPOSAL_HOLD_MINUTES), never past the original start, while the customer decides." + RESCHEDULE_ERRORS
+    ),
+)
+def propose_reschedule(request: Request, booking_id: UUID, payload: RescheduleCreate, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    from app.services import service_booking_reschedule as reschedules
+
+    actor = _actor(request, db, user)
+    r = reschedules.create(db, actor, booking_id, "admin_proposal", payload.new_starts_at, payload.reason)
+    return reschedules.view(r, slots.tz_of(r_service(db, r)))
+
+
+@router.get("/{booking_id}/reschedules", response_model=list[RescheduleOut], summary="Reschedule requests and proposals of a booking",
+            description="Newest first, every status. Anyone who can see the booking.")
+def booking_reschedules(request: Request, booking_id: UUID, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    from app.services import service_booking_reschedule as reschedules
+
+    return reschedules.list_for(db, _actor(request, db, user), booking_id)
+
+
+DECIDE_DOC = (" A customer request is accepted / declined by the Enterprise Admin and withdrawn by the customer; an admin proposal is accepted / declined by "
+              "the customer and withdrawn by the Enterprise Admin. Errors: 403 NOT_ALLOWED / SUPER_ADMIN_READ_ONLY, 404 RESCHEDULE_NOT_FOUND, 409 RESCHEDULE_EXPIRED, "
+              "RESCHEDULE_NOT_PENDING.")
+
+
+@router.post("/reschedules/{reschedule_id}/accept", response_model=RescheduleOut, summary="Accept a new time",
+             description="Moves the same booking (id, reference, payment and history kept) after checking the slot again (409 SLOT_FULL, PROVIDER_UNAVAILABLE, "
+                         "SLOT_BLOCKED... if it is no longer free). The old seat is released and reminders follow the new time." + DECIDE_DOC)
+def accept_reschedule(request: Request, reschedule_id: UUID, payload: RescheduleDecision | None = None, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    from app.services import service_booking_reschedule as reschedules
+
+    r = reschedules.decide(db, _actor(request, db, user), reschedule_id, "accept", (payload or RescheduleDecision()).reason)
+    return reschedules.view(r, slots.tz_of(r_service(db, r)))
+
+
+@router.post("/reschedules/{reschedule_id}/decline", response_model=RescheduleOut, summary="Decline a new time",
+             description="The booking keeps its original time; the held slot is released." + DECIDE_DOC)
+def decline_reschedule(request: Request, reschedule_id: UUID, payload: RescheduleDecision | None = None, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    from app.services import service_booking_reschedule as reschedules
+
+    r = reschedules.decide(db, _actor(request, db, user), reschedule_id, "decline", (payload or RescheduleDecision()).reason)
+    return reschedules.view(r, slots.tz_of(r_service(db, r)))
+
+
+@router.post("/reschedules/{reschedule_id}/withdraw", response_model=RescheduleOut, summary="Withdraw my request / proposal",
+             description="The booking keeps its original time; the held slot is released." + DECIDE_DOC)
+def withdraw_reschedule(request: Request, reschedule_id: UUID, payload: RescheduleDecision | None = None, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    from app.services import service_booking_reschedule as reschedules
+
+    r = reschedules.decide(db, _actor(request, db, user), reschedule_id, "withdraw", (payload or RescheduleDecision()).reason)
+    return reschedules.view(r, slots.tz_of(r_service(db, r)))
+
+
+def r_service(db: Session, r):
+    return db.get(Service, r.service_id)
+
+
+@router.get("/{booking_id}/calendar.ics", summary="Add to calendar (.ics)", response_class=Response,
+            responses={200: {"content": {"text/calendar": {}}}},
+            description="Anyone who can see the booking. The UID is stable and SEQUENCE grows with each reschedule, so importing it again updates the same "
+                        "calendar entry; a cancelled booking is exported as cancelled. The meeting link is not in the file. Mobile: download and open it.")
+def booking_calendar_ics(request: Request, booking_id: UUID, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    body, filename = svc.booking_ics(db, _actor(request, db, user), booking_id)
+    return Response(content=body, media_type="text/calendar; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
 @router.get("/{booking_id}/history", response_model=list[HistoryItem], summary="The booking's history",
@@ -342,6 +445,19 @@ def enterprise_bookings(
         date_from=date_from, date_to=date_to, when=when, page=page, page_size=page_size, source=source, delivery_mode=delivery_mode, stage=stage,
         refund_status=refund_status,
     )
+
+
+@enterprise_router.get("/{enterprise_id}/service-bookings/calendar", response_model=CalendarFeed, summary="The enterprise's appointment calendar for a date range",
+                       description="Enterprise Admin of the enterprise or Super Admin (a Provider: only their own). " + "Every appointment that OVERLAPS the local days `date_from`..`date_to` (both inclusive) in `timezone` (IANA, default Asia/Kolkata), one entry per "
+        "booking, ordered by start then id. Complete and not paged: at most 62 days (422 RANGE_TOO_LONG) and 3000 entries (422 TOO_MANY_ENTRIES), never cut short. "
+        "Cancelled and expired bookings are left out unless `include_cancelled=true` or a `status` filter is sent. Filters: `provider_id`, `service_id`, `status` "
+        "(comma separated). Times are in the requested timezone; `detail_path` is the booking detail.")
+def enterprise_calendar(request: Request, enterprise_id: UUID, date_from: date = Query(...), date_to: date = Query(...),
+                        timezone_name: str | None = Query(None, alias="timezone"), provider_id: UUID | None = None, service_id: UUID | None = None,
+                        status_filter: str | None = Query(None, alias="status"), include_cancelled: bool = False,
+                        db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return svc.calendar(db, _actor(request, db, user), scope="enterprise", enterprise_id=enterprise_id, date_from=date_from, date_to=date_to,
+                        tz_name=timezone_name, provider_id=provider_id, service_id=service_id, status=status_filter, include_cancelled=include_cancelled)
 
 
 @enterprise_router.get(

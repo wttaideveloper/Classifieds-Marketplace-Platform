@@ -92,7 +92,7 @@ class PricedSelections:
 
 def _option_currency(option: dict, event_currency: str) -> str:
     currency = option.get("currency")
-    return (currency if isinstance(currency, str) and currency.strip() else (event_currency or "INR")).strip().upper()
+    return (currency if isinstance(currency, str) and currency.strip() else (event_currency or _base_currency())).strip().upper()
 
 
 def resolve_priced_selections(
@@ -110,7 +110,7 @@ def resolve_priced_selections(
     INCLUDING mixed currencies. Does not touch the database — no capacity check, no writes (see
     assert_capacity_available / persist_line_items below for that).
     """
-    event_currency = getattr(event, "currency", None) or "INR"
+    event_currency = getattr(event, "currency", None) or _base_currency()
 
     try:
         validated_meals = validate_meal_selections(event, meal_selections, current=current_meal_selections)
@@ -300,3 +300,9 @@ def option_availability(db: Session, event, option_type: str, option: dict) -> d
         "remaining_capacity": remaining,
         "sold_out": remaining is not None and remaining <= 0,
     }
+
+
+def _base_currency() -> str:
+    """The platform base currency: what a listing or order without its own currency is priced in (never a hard-coded one)."""
+    from app.services.currency_service import base_currency
+    return base_currency()

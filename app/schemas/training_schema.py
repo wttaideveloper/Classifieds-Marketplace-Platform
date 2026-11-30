@@ -253,7 +253,7 @@ class TrainingCreate(BaseModel):
     time_zone: str | None = Field("Asia/Kolkata", description="Time zone")
     capacity: str | None = Field(None, description="Participant capacity")
     price: str | None = None
-    currency: str | None = "INR"
+    currency: str | None = Field(None, description="ISO 4217 code of any currency enabled on the platform. Omitted = the platform base currency")
     promo_price: str | None = None
     coupon_code: str | None = None
     requires_approval: bool = Field(False, description="Provider must approve enrolment")

@@ -39,7 +39,7 @@ ACTIVE_ENROLMENT_STATUSES = frozenset({"enrolled", "active", "completed", "appro
 CHECKIN_ELIGIBLE_STATUSES = frozenset({"enrolled", "active", "approved"})
 # Statuses that occupy a capacity slot — used both when enrolling and when
 # promoting from the waitlist so the two stay in agreement.
-ENROLMENT_CAPACITY_STATUSES = frozenset({"enrolled", "pending_approval", "active", "attended"})
+ENROLMENT_CAPACITY_STATUSES = frozenset({"enrolled", "pending_approval", "pending_payment", "active", "attended"})
 
 
 def _is_active_enrolment(enrolment) -> bool:
@@ -110,6 +110,8 @@ def create_training_service(db: Session, data, current_user: dict | None = None)
 
     form_meta = apply_form_configuration_to_training_data(db, data, current_user or {})
     _validate(db, data.enterprise_id, data.location_id, current_user)
+    from app.services import currency_service
+    currency_service.apply_listing_currency(db, data, creating=True)
     payload = data.to_model_data()
     payload.update(form_meta)
     from app.services.training_curriculum import normalize_authoring
@@ -253,6 +255,8 @@ def update_training_service(db: Session, tid: UUID, data, current_user: dict | N
     if not obj or obj.is_deleted: raise HTTPException(status_code=404, detail="Training not found")
     lid = data.location_id if getattr(data,"location_id",None) is not None else obj.location_id
     _validate(db, obj.enterprise_id, lid)
+    from app.services import currency_service
+    currency_service.apply_listing_currency(db, data, creating=False)
     final_delivery_mode = data.delivery_mode if getattr(data, "delivery_mode", None) is not None else obj.delivery_mode
     final_venue = data.venue if getattr(data, "venue", None) is not None else obj.venue
     final_meeting_link = data.meeting_link if getattr(data, "meeting_link", None) is not None else obj.meeting_link
@@ -2413,7 +2417,7 @@ def get_training_reports_service(db: Session, tid: UUID, report_type: str = "enr
             total_amount = sum(float(r.amount or 0) for r in rows)
         except (TypeError, ValueError):
             total_amount = 0
-        data = {"total_revenue": str(total_amount), "currency": training.currency or "INR", "orders": len(rows)}
+        data = {"total_revenue": str(total_amount), "currency": training.currency or _training_currency(db, training), "orders": len(rows)}
     else:
         data = {}
     return {"training_id": str(tid), "type": report_type, "data": data}
@@ -2600,8 +2604,9 @@ def create_training_enrol_service(db: Session, tid: UUID, payload: dict, coupon_
     existing = db.query(TrainingEnrolment).filter(
         TrainingEnrolment.training_id == tid,
         TrainingEnrolment.participant_email == participant_email,
+        TrainingEnrolment.status.in_(ENROLMENT_CAPACITY_STATUSES),
     ).first()
-    if existing and existing.status in ENROLMENT_CAPACITY_STATUSES:
+    if existing:
         raise HTTPException(status_code=400, detail="Already enrolled on this training")
     # capacity — when full, optionally auto-add the learner to the waitlist
     if t.capacity:
@@ -2800,9 +2805,11 @@ def approve_training_enrol_service(db: Session, tid: UUID, enrol_id: UUID, actio
 
 def create_training_checkout_service(db: Session, tid: UUID, payload, current_user: dict | None = None, access_token: str | None = None):
     from app.models.training_model import TrainingOrder
+    from app.services import training_holds
     data = payload if isinstance(payload, dict) else payload.model_dump()
     t = _get_training_or_404(db, tid)
     coupon = data.get("coupon_code")
+    training_holds.expire_stale(db, tid, access_token=access_token)      # seats whose payment hold ran out are free again first
     try:
         # Reuse enrolment rules without committing; order and enrolment are atomic.
         enrol = create_training_enrol_service(db, tid, {
@@ -2813,9 +2820,15 @@ def create_training_checkout_service(db: Session, tid: UUID, payload, current_us
         quantity = data.get("quantity") or 1
         from decimal import Decimal
         amount = str(Decimal(str(price)) * int(quantity))
+        from app.core.config import settings as _settings
+        pay_online = bool(_settings.TRAINING_CHECKOUT_REQUIRES_PAYMENT) and Decimal(amount) > 0
         order = TrainingOrder(training_id=tid, participant_name=enrol.participant_name,
             participant_email=enrol.participant_email, quantity=str(quantity), amount=amount,
-            currency=t.currency or "INR", payment_status="confirmed", status="confirmed", coupon_code=coupon)
+            currency=_training_currency(db, t), payment_status="pending" if pay_online else "confirmed",
+            status="pending" if pay_online else "confirmed", coupon_code=coupon, enrolment_id=getattr(enrol, "id", None))
+        if pay_online and enrol.status == "enrolled":
+            enrol.status = "pending_payment"          # holds the seat, no access until POST /payments (training_order) succeeds
+            order.hold_expires_at = training_holds.new_hold()      # ...for TRAINING_PAYMENT_HOLD_MINUTES; then the seat is released
         db.add(order)
         db.commit()
         db.refresh(order)
@@ -2835,13 +2848,21 @@ def create_training_checkout_service(db: Session, tid: UUID, payload, current_us
         )
     except Exception:
         pass
-    return order
+    out = training_holds.order_view(order)
+    out["enrolment_status"] = enrol.status
+    return out
+
+
+def _training_currency(db: Session, training) -> str:
+    """The training's own currency; a training without one is priced in the platform base currency (never a hard-coded one)."""
+    from app.services import currency_service
+    return (training.currency or currency_service.base_currency()).strip().upper()
 
 
 def get_training_orders_service(db: Session, tid: UUID):
-    from app.models.training_model import TrainingOrder
+    from app.services import training_holds
     _get_training_or_404(db, tid)
-    return db.query(TrainingOrder).filter(TrainingOrder.training_id==tid).order_by(TrainingOrder.created_at.desc()).all()
+    return training_holds.orders_for(db, tid)
 
 
 # ---- Training Order Status & Refund ----
