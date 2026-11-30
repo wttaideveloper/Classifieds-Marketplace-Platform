@@ -123,6 +123,9 @@ def world(monkeypatch):
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[get_optional_catalog_user] = lambda: state["user"]
     app.dependency_overrides[get_catalog_access] = access
+    from app.core.payment_access import get_pay_access
+
+    app.dependency_overrides[get_pay_access] = access
     client = TestClient(app, raise_server_exceptions=False)
 
     def as_user(user):

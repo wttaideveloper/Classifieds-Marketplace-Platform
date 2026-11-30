@@ -598,11 +598,12 @@ def _paged(query, page: int, page_size: int):
 
 
 def _apply_when(query, when: str | None, now: datetime):
+    """The id breaks ties, so the order is the same on every page (bookings starting at the same time never move between pages)."""
     if when == "upcoming":
-        return query.filter(ServiceBooking.starts_at >= now, ServiceBooking.status.in_(slots.ACTIVE_STATUSES)).order_by(ServiceBooking.starts_at.asc())
+        return query.filter(ServiceBooking.starts_at >= now, ServiceBooking.status.in_(slots.ACTIVE_STATUSES)).order_by(ServiceBooking.starts_at.asc(), ServiceBooking.id.asc())
     if when == "past":
-        return query.filter(or_(ServiceBooking.starts_at < now, ServiceBooking.status.in_(TERMINAL))).order_by(ServiceBooking.starts_at.desc())
-    return query.order_by(ServiceBooking.starts_at.desc())
+        return query.filter(or_(ServiceBooking.starts_at < now, ServiceBooking.status.in_(TERMINAL))).order_by(ServiceBooking.starts_at.desc(), ServiceBooking.id.desc())
+    return query.order_by(ServiceBooking.starts_at.desc(), ServiceBooking.id.desc())
 
 
 def list_mine(db: Session, actor: Actor, *, status: str | None, when: str | None, page: int, page_size: int) -> dict:
@@ -851,3 +852,70 @@ def confirm_online_payment(db: Session, booking_id: UUID, payment) -> str | None
     _log(db, booking, "paid", None, detail={"amount": booking.amount, "payment_id": str(payment.id), "online": True})
     _move(db, booking, "confirmed", None, "confirmed", "Paid online")
     return None
+
+
+
+# ---------------------------------------------------------------- calendar feed (complete for a date range, not paged)
+
+CALENDAR_MAX_DAYS = 62
+CALENDAR_MAX_ENTRIES = 3000
+CALENDAR_HIDDEN = ("cancelled", "expired")
+
+
+def calendar(db: Session, actor: Actor, *, scope: str, enterprise_id: UUID | None, date_from: date, date_to: date, tz_name: str | None,
+             provider_id: UUID | None = None, service_id: UUID | None = None, status: str | None = None, include_cancelled: bool = False) -> dict:
+    """Every service appointment that OVERLAPS the local calendar days date_from..date_to (both inclusive) in `tz_name`: one entry per booking,
+    ordered by start then id. Not paged: a range is at most CALENDAR_MAX_DAYS days and CALENDAR_MAX_ENTRIES entries (422 otherwise, never cut short).
+    scope = enterprise (Enterprise Admin / Super Admin of that enterprise; a Provider gets only their own) or assigned (the calling Provider)."""
+    from zoneinfo import ZoneInfo
+
+    try:
+        tz = ZoneInfo(tz_name or slots.DEFAULT_TIME_ZONE)
+    except Exception:
+        raise _err(422, "INVALID_TIMEZONE", "timezone must be an IANA name such as Asia/Kolkata")
+    if date_to < date_from:
+        raise _err(422, "INVALID_RANGE", "date_to is before date_from")
+    if (date_to - date_from).days + 1 > CALENDAR_MAX_DAYS:
+        raise _err(422, "RANGE_TOO_LONG", f"A calendar range is at most {CALENDAR_MAX_DAYS} days", max_days=CALENDAR_MAX_DAYS)
+    start = datetime.combine(date_from, datetime.min.time(), tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
+    end = datetime.combine(date_to + timedelta(days=1), datetime.min.time(), tzinfo=tz).astimezone(timezone.utc).replace(tzinfo=None)
+    expire_stale_holds(db)
+    query = db.query(ServiceBooking).join(Service, Service.id == ServiceBooking.service_id).filter(ServiceBooking.starts_at < end, ServiceBooking.ends_at > start)
+    if scope == "assigned":
+        if actor.role != "provider" or actor.tenant_id is None:
+            raise _err(403, "PROVIDER_ONLY", "Only a Provider has assigned appointments")
+        query = query.filter(ServiceBooking.provider_user_id == actor.id, ServiceBooking.tenant_id == actor.tenant_id)
+    else:
+        enterprise = db.get(Enterprise, enterprise_id)
+        if enterprise is None or not actor.is_staff or (actor.role != "super_admin" and enterprise.tenant_id != actor.tenant_id):
+            raise _err(404, "ENTERPRISE_NOT_FOUND", "Enterprise not found")
+        query = query.filter(ServiceBooking.enterprise_id == enterprise_id)
+        if actor.role == "provider":
+            query = query.filter(ServiceBooking.provider_user_id == actor.id)
+    query = _apply_filters(query, status=status, provider_id=provider_id, service_id=service_id)
+    if not status and not include_cancelled:
+        query = query.filter(ServiceBooking.status.notin_(CALENDAR_HIDDEN))
+    total = query.count()
+    if total > CALENDAR_MAX_ENTRIES:
+        raise _err(422, "TOO_MANY_ENTRIES", f"{total} appointments in this range: choose a shorter range or a filter", total=total, max_entries=CALENDAR_MAX_ENTRIES)
+    rows = query.order_by(ServiceBooking.starts_at.asc(), ServiceBooking.id.asc()).all()
+    now = slots.now_utc()
+    items = []
+    for b in rows:
+        service = b.service
+        items.append({
+            "module": "service", "id": b.id, "reference": b.reference or make_reference(b.id), "title": service.service_name, "service_id": b.service_id,
+            "starts_at": b.starts_at.replace(tzinfo=timezone.utc).astimezone(tz).isoformat(), "ends_at": b.ends_at.replace(tzinfo=timezone.utc).astimezone(tz).isoformat(),
+            "timezone": str(tz), "service_timezone": b.time_zone, "status": b.status, "stage": stage_of(b), "payment_status": b.payment_status,
+            "provider_id": b.provider_user_id, "provider_name": b.provider_name, "customer_name": b.customer_name, "participants": b.participants,
+            "delivery_mode": b.delivery_mode, "source": source_of(b), "rescheduled": reschedules_accepted(db, b.id) > 0,
+            "allowed_statuses": allowed_next(b, actor, now), "detail_path": f"/api/v1/service-bookings/{b.id}",
+        })
+    return {"items": items, "total": total, "date_from": date_from.isoformat(), "date_to": date_to.isoformat(), "timezone": str(tz),
+            "range_starts_at": start.replace(tzinfo=timezone.utc).astimezone(tz).isoformat(), "range_ends_at": end.replace(tzinfo=timezone.utc).astimezone(tz).isoformat()}
+
+
+def reschedules_accepted(db: Session, booking_id) -> int:
+    from app.services import service_booking_reschedule as reschedules
+
+    return reschedules.accepted_count(db, booking_id)

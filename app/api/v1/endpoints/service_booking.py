@@ -18,7 +18,7 @@ from app.core.dependencies import extract_access_token, get_current_user
 from app.db.database import get_db
 from app.models.service_model import Service
 from app.schemas.service_booking_schema import (
-    AssignedBookingList, AvailabilityChange, RescheduleCreate, RescheduleDecision, RescheduleOut, AvailabilityImpact, BookingCreate, BookingDetail, BookingListResponse, BookingSettings, BookingSummary, CancelBody, PlatformSummary, ServiceCountList, DecisionBody, HistoryItem, PaymentBody, SlotsResponse, StatusBody,
+    AssignedBookingList, AvailabilityChange, CalendarFeed, RescheduleCreate, RescheduleDecision, RescheduleOut, AvailabilityImpact, BookingCreate, BookingDetail, BookingListResponse, BookingSettings, BookingSummary, CancelBody, PlatformSummary, ServiceCountList, DecisionBody, HistoryItem, PaymentBody, SlotsResponse, StatusBody,
 )
 from app.services import service_booking_service as svc
 from app.services import service_booking_slots as slots
@@ -177,6 +177,18 @@ def assigned_bookings(
 ):
     return svc.list_assigned(db, _actor(request, db, user), page=page, page_size=page_size, when=when, status=status_filter, stage=stage, service_id=service_id, q=q,
                              date_from=date_from, date_to=date_to, delivery_mode=delivery_mode)
+
+
+@router.get("/assigned/calendar", response_model=CalendarFeed, summary="My schedule for a date range (Provider)",
+            description="Only the calling Provider's own appointments, in their tenant. " + "Every appointment that OVERLAPS the local days `date_from`..`date_to` (both inclusive) in `timezone` (IANA, default Asia/Kolkata), one entry per "
+        "booking, ordered by start then id. Complete and not paged: at most 62 days (422 RANGE_TOO_LONG) and 3000 entries (422 TOO_MANY_ENTRIES), never cut short. "
+        "Cancelled and expired bookings are left out unless `include_cancelled=true` or a `status` filter is sent. Filters: `provider_id`, `service_id`, `status` "
+        "(comma separated). Times are in the requested timezone; `detail_path` is the booking detail.")
+def assigned_calendar(request: Request, date_from: date = Query(...), date_to: date = Query(...), timezone_name: str | None = Query(None, alias="timezone"),
+                      service_id: UUID | None = None, status_filter: str | None = Query(None, alias="status"), include_cancelled: bool = False,
+                      db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return svc.calendar(db, _actor(request, db, user), scope="assigned", enterprise_id=None, date_from=date_from, date_to=date_to, tz_name=timezone_name,
+                        service_id=service_id, status=status_filter, include_cancelled=include_cancelled)
 
 
 @router.get(
@@ -424,6 +436,19 @@ def enterprise_bookings(
         date_from=date_from, date_to=date_to, when=when, page=page, page_size=page_size, source=source, delivery_mode=delivery_mode, stage=stage,
         refund_status=refund_status,
     )
+
+
+@enterprise_router.get("/{enterprise_id}/service-bookings/calendar", response_model=CalendarFeed, summary="The enterprise's appointment calendar for a date range",
+                       description="Enterprise Admin of the enterprise or Super Admin (a Provider: only their own). " + "Every appointment that OVERLAPS the local days `date_from`..`date_to` (both inclusive) in `timezone` (IANA, default Asia/Kolkata), one entry per "
+        "booking, ordered by start then id. Complete and not paged: at most 62 days (422 RANGE_TOO_LONG) and 3000 entries (422 TOO_MANY_ENTRIES), never cut short. "
+        "Cancelled and expired bookings are left out unless `include_cancelled=true` or a `status` filter is sent. Filters: `provider_id`, `service_id`, `status` "
+        "(comma separated). Times are in the requested timezone; `detail_path` is the booking detail.")
+def enterprise_calendar(request: Request, enterprise_id: UUID, date_from: date = Query(...), date_to: date = Query(...),
+                        timezone_name: str | None = Query(None, alias="timezone"), provider_id: UUID | None = None, service_id: UUID | None = None,
+                        status_filter: str | None = Query(None, alias="status"), include_cancelled: bool = False,
+                        db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return svc.calendar(db, _actor(request, db, user), scope="enterprise", enterprise_id=enterprise_id, date_from=date_from, date_to=date_to,
+                        tz_name=timezone_name, provider_id=provider_id, service_id=service_id, status=status_filter, include_cancelled=include_cancelled)
 
 
 @enterprise_router.get(

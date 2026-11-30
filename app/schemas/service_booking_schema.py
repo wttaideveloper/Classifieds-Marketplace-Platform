@@ -282,3 +282,38 @@ class RescheduleOut(BaseModel):
     hold_expires_at: str = Field(..., description="The new slot is held until then: 24 h for a request, 30 min for a proposal, never past the original start")
     created_at: str
     decided_at: str | None = None
+
+
+
+class CalendarEntry(BaseModel):
+    module: Literal["service"] = "service"
+    id: UUID
+    reference: str
+    title: str = Field(..., description="The service name")
+    service_id: UUID
+    starts_at: str = Field(..., description="ISO-8601 in the requested `timezone`")
+    ends_at: str
+    timezone: str
+    service_timezone: str | None = None
+    status: BookingStatus
+    stage: BookingStage
+    payment_status: PaymentStatus
+    provider_id: UUID | None = None
+    provider_name: str | None = None
+    customer_name: str | None = None
+    participants: int
+    delivery_mode: DeliveryMode
+    source: Literal["customer", "manual"]
+    rescheduled: bool = Field(..., description="It was moved at least once (the times are the current ones)")
+    allowed_statuses: list[str] = Field(default_factory=list, description="What the caller may do right now")
+    detail_path: str = Field(..., description="GET this for the booking detail")
+
+
+class CalendarFeed(BaseModel):
+    items: list[CalendarEntry]
+    total: int = Field(..., description="Always equal to len(items): the feed is complete, never paged")
+    date_from: str
+    date_to: str
+    timezone: str
+    range_starts_at: str
+    range_ends_at: str

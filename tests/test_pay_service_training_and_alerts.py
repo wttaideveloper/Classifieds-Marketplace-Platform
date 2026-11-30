@@ -198,3 +198,25 @@ def test_admins_see_the_gateway_status_without_secrets(world, monkeypatch):
     assert business["status"] == "disconnected" and "message" not in business and business["provider"] == "test"
     assert w.as_user(w.people.asha).post("/payments/gateway/health-check").status_code == 403
     assert w.as_user(w.people.priya).get("/payments/gateway/status").status_code == 403
+
+
+def test_a_signed_in_user_with_a_role_the_catalog_does_not_know_can_still_pay_their_own_order(world):
+    """Regression: POST /payments/quote and /payments answered 403 "Catalog access denied" for mobile accounts whose role is not one of the catalog's."""
+    from app.core.payment_access import get_pay_access
+    from tests.pay_support import person
+
+    w = world
+    w.app.dependency_overrides.pop(get_pay_access)                    # the real dependency
+    learner = person("Lena Learner", "learner")                        # a role the catalog does not recognise
+    order = training_order(w, learner)
+
+    quote = w.as_user(learner).post("/payments/quote", json={"purchase_type": "training_order", "purchase_id": str(order.id), "billing": BILLING})
+    paid = pay(w, learner, "training_order", order.id)
+
+    assert quote.status_code == 200, quote.text
+    assert paid.status_code == 200 and paid.json()["status"] == "succeeded"
+    stranger = person("Sam Stranger", "learner")
+    assert w.as_user(stranger).post("/payments", json={"purchase_type": "training_order", "purchase_id": str(order.id), "billing": BILLING}).status_code == 403
+    inactive = {**person("Ina Inactive", "learner"), "status": "inactive"}
+    assert w.as_user(inactive).post("/payments/quote", json={"purchase_type": "training_order", "purchase_id": str(order.id), "billing": BILLING}).status_code == 403
+    assert w.as_user(learner).get("/payments/gateway/status").status_code == 403          # still only a customer: no admin endpoints
