@@ -305,6 +305,13 @@ def create_booking(db: Session, actor: Actor, body, idempotency_key: str | None 
     db.refresh(booking)
     booking.service = service
     notify.booking_created(db, booking, service, actor.token)
+    if booking.status == "confirmed":
+        from app.services import service_meetings
+
+        service_meetings.on_confirmed(db, booking)          # online appointment: its meeting is created when automatic links are on
+        from app.services import scheduling_sync
+
+        scheduling_sync.booking_changed(booking.id)        # the business's calendar and the customer's invitation
     return booking, True
 
 
@@ -398,6 +405,7 @@ def cancel_booking(db: Session, actor: Actor, booking_id: UUID, reason: str | No
     db.refresh(booking)
     notify.booking_cancelled(db, booking, service, by_customer=True, access_token=actor.token)
     start_online_refund(db, booking)
+    _meeting_cancelled(db, booking)
     return booking
 
 
@@ -421,6 +429,7 @@ def decide_cancellation(db: Session, actor: Actor, booking_id: UUID, approve: bo
         db.refresh(booking)
         notify.booking_cancelled(db, booking, service, by_customer=False)
         start_online_refund(db, booking)
+        _meeting_cancelled(db, booking)
         return booking
     if not reason or len(reason) < 3:
         raise _err(422, "REASON_REQUIRED", "A reason is required to reject a cancellation request (at least 3 characters)")
@@ -502,7 +511,25 @@ def change_status(db: Session, actor: Actor, booking_id: UUID, new_status: str, 
      "completed": lambda: notify.completed(db, booking, service), "no_show": lambda: notify.no_show(db, booking, service)}.get(new_status, lambda: None)()
     if new_status == "cancelled":
         start_online_refund(db, booking)
+        _meeting_cancelled(db, booking)
+    if new_status == "confirmed":
+        from app.services import service_meetings
+
+        service_meetings.on_confirmed(db, booking)
+    if new_status != "cancelled":                       # (a cancellation already did this in _meeting_cancelled)
+        from app.services import scheduling_sync
+
+        scheduling_sync.booking_changed(booking.id)
     return booking
+
+
+def _meeting_cancelled(db: Session, booking: ServiceBooking) -> None:
+    """The cancelled booking's own meeting is deleted at the provider (a shared slot meeting only once nobody is left in it); its calendar
+    entry is removed and the customer gets a cancellation for their invitation."""
+    from app.services import scheduling_sync, service_meetings
+
+    service_meetings.on_cancelled(db, booking)
+    scheduling_sync.booking_changed(booking.id)
 
 
 # ---------------------------------------------------------------- the answers
@@ -518,22 +545,29 @@ def _venue(service: Service) -> dict | None:
     }
 
 
-def _meeting(booking: ServiceBooking, service: Service, staff: bool, now: datetime) -> dict | None:
+def _meeting(booking: ServiceBooking, service: Service, staff: bool, now: datetime, link: dict) -> dict | None:
+    """The booking's meeting: the generated one (service_meetings), else the Service's pasted link. Customers see the link only in the
+    joining window and only while confirmed; staff (Enterprise Admin, assigned Provider) always, with its status and any failure."""
     joins = booking.starts_at - timedelta(minutes=settings.SERVICE_BOOKING_JOIN_MINUTES_BEFORE)
     open_now = booking.status in ("confirmed", "in_progress") and joins <= now <= booking.ends_at + timedelta(minutes=30)
-    show = bool(service.meeting_url) and (staff or open_now)
-    return {
-        "provider": service.meeting_provider, "joins_at": slots.to_local_iso(joins, slots.tz_of(service)), "available": bool(service.meeting_url) and open_now,
-        "url": service.meeting_url if show else None, "passcode": service.meeting_passcode if show else None, "instructions": service.meeting_instructions if show else None,
+    show = bool(link["url"]) and (staff or open_now)
+    out = {
+        "provider": link["provider"], "joins_at": slots.to_local_iso(joins, slots.tz_of(service)), "available": bool(link["url"]) and open_now,
+        "url": link["url"] if show else None, "passcode": link["passcode"] if show else None, "instructions": link["instructions"] if show else None,
+        "link_source": link["source"],
     }
+    if staff:
+        out.update({"status": link["status"], "last_error": link["last_error"], "attempts": link["attempts"], "dial_in": link["dial_in"],
+                    "needs_attention": link["status"] == "failed"})
+    return out
 
 
-def _join_state(booking: ServiceBooking, service: Service, now: datetime) -> tuple[bool, str | None]:
+def _join_state(booking: ServiceBooking, service: Service, now: datetime, link: dict | None = None) -> tuple[bool, str | None]:
     if booking.delivery_mode == "in_person":
         return False, None
     if booking.status not in ("confirmed", "in_progress"):
         return False, "This booking is not confirmed"
-    if not service.meeting_url:
+    if not (link["url"] if link is not None else service.meeting_url):
         return False, "The clinic has not added the meeting link yet"
     joins = booking.starts_at - timedelta(minutes=settings.SERVICE_BOOKING_JOIN_MINUTES_BEFORE)
     if now < joins:
@@ -550,7 +584,10 @@ def booking_view(db: Session, booking: ServiceBooking, actor: Actor, *, detail: 
     staff = actor.is_staff
     enterprise = service.enterprise
     decision = cancel_decision(booking, service, now)
-    can_join, join_reason = _join_state(booking, service, now)
+    from app.services import service_meetings
+
+    link = service_meetings.resolve(db, booking) if booking.delivery_mode in ("virtual", "hybrid") else None
+    can_join, join_reason = _join_state(booking, service, now, link)
     from app.services import service_booking_reschedule as reschedules
 
     reschedule_ok, reschedule_why = reschedules.eligibility(db, booking, actor, now)
@@ -582,7 +619,7 @@ def booking_view(db: Session, booking: ServiceBooking, actor: Actor, *, detail: 
     row.update({
         "duration_minutes": slots.duration_of(service),
         "venue": _venue(service) if booking.delivery_mode in ("in_person", "hybrid") else None,
-        "meeting": _meeting(booking, service, staff, now) if booking.delivery_mode in ("virtual", "hybrid") else None,
+        "meeting": _meeting(booking, service, staff, now, link) if link is not None else None,
         "cancel_blocked_reason": cancel_blocked, "join_blocked_reason": join_reason, "calendar_ics_path": f"/api/v1/service-bookings/{booking.id}/calendar.ics", "cancellation_policy_summary": policy_summary(service),
         "cancellation_policy": service.cancellation_policy, "hold_expires_at": slots.to_local_iso(booking.hold_expires_at, tz),
         "cancellation": {

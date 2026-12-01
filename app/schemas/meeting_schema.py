@@ -169,3 +169,26 @@ class MeetingAuditItem(BaseModel):
 class MeetingAuditList(BaseModel):
     items: list[MeetingAuditItem]
     total: int
+
+
+class ServiceMeetingUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider: ProviderKey | None = Field(None, description="The provider that creates this Service's appointment meetings. null = the business default.")
+    auto_generate: bool | None = Field(None, description="true: a meeting is created for each confirmed online appointment (one per slot for group services).")
+    manual_link: str | None = Field(None, max_length=2000, description="The Service's pasted link (https://...). The fallback for any appointment without a generated meeting. null or empty removes it.")
+    manual_passcode: str | None = Field(None, max_length=100, description="Passcode of the pasted link")
+    manual_instructions: str | None = Field(None, max_length=2000, description="Joining instructions shown with either link")
+
+
+class ServiceMeetingSettings(BaseModel):
+    service_id: str
+    virtual: bool = Field(..., description="false for an in-person-only Service: show no meeting settings.")
+    provider: ProviderKey | None = None
+    provider_label: str | None = None
+    auto_generate: bool
+    connection_status: Literal["not_connected", "connected", "reconnect_needed"]
+    manual_link: str | None = Field(None, description="The pasted fallback link (Service.meeting_url)")
+    manual_passcode: str | None = None
+    manual_instructions: str | None = None
+    shared_per_slot: bool = Field(..., description="true when the Service takes more than one participant per slot: one meeting per slot")
+    failed_upcoming: int = Field(0, description="Upcoming online appointments whose meeting could not be created (they use the pasted link meanwhile)")

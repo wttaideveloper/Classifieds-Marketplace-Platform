@@ -1,0 +1,2489 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Scheduling: service meetings, unified calendar, calendar sync and invitations",
+    "version": "final-release"
+  },
+  "paths": {
+    "/api/v1/calendar": {
+      "get": {
+        "tags": [
+          "Calendar",
+          "Calendar"
+        ],
+        "summary": "Unified calendar: appointments, event sessions and training sessions",
+        "description": "Day / Week / Month views. Every entry that overlaps the local days `date_from`..`date_to` (inclusive, at most 62) in `timezone`. Who sees what comes from the role: Enterprise Admin = the business (narrow with `enterprise_id`); Provider = only their own appointments and the live sessions of trainings they instruct; Super Admin = every business (narrow with `tenant_id` / `enterprise_id`). Customers get 403. Group listings (events, trainings, group service slots) are one entry per session with attendee counts. Cancelled entries are left out unless `include_cancelled`. 422 RANGE_TOO_LONG / TOO_MANY_ENTRIES / INVALID_TIMEZONE.",
+        "operationId": "unified_calendar_feed_api_v1_calendar_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "description": "First local day (YYYY-MM-DD)",
+              "title": "Date From"
+            },
+            "description": "First local day (YYYY-MM-DD)"
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "description": "Last local day, inclusive",
+              "title": "Date To"
+            },
+            "description": "Last local day, inclusive"
+          },
+          {
+            "name": "timezone",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "IANA time zone for the days and the times shown. Default Asia/Kolkata",
+              "title": "Timezone"
+            },
+            "description": "IANA time zone for the days and the times shown. Default Asia/Kolkata"
+          },
+          {
+            "name": "modules",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma separated: service,event,training. Default: all",
+              "title": "Modules"
+            },
+            "description": "Comma separated: service,event,training. Default: all"
+          },
+          {
+            "name": "enterprise_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Enterprise Id"
+            }
+          },
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Super Admin only",
+              "title": "Tenant Id"
+            },
+            "description": "Super Admin only"
+          },
+          {
+            "name": "provider_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Appointments of this Provider / sessions of this instructor",
+              "title": "Provider Id"
+            },
+            "description": "Appointments of this Provider / sessions of this instructor"
+          },
+          {
+            "name": "service_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Service Id"
+            }
+          },
+          {
+            "name": "event_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Event Id"
+            }
+          },
+          {
+            "name": "training_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Training Id"
+            }
+          },
+          {
+            "name": "include_cancelled",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Cancelled"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnifiedCalendarFeed"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/calendar-sync/admin/overview": {
+      "get": {
+        "tags": [
+          "Calendar Sync",
+          "Calendar Sync"
+        ],
+        "summary": "Calendar integrations of every business (Super Admin)",
+        "description": "Connections, those needing reconnection, and failed / externally deleted entries per business, worst first.",
+        "operationId": "calendar_platform_overview_api_v1_calendar_sync_admin_overview_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarPlatformOverview"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/calendar-sync/calendars": {
+      "get": {
+        "tags": [
+          "Calendar Sync",
+          "Calendar Sync"
+        ],
+        "summary": "The calendars of the connected account (choose one)",
+        "description": "Enterprise Admin. Only calendars the account can write to. 409 RECONNECT_NEEDED when the authorization expired.",
+        "operationId": "list_calendars_api_v1_calendar_sync_calendars_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CalendarChoice"
+                  },
+                  "type": "array",
+                  "title": "Response List Calendars Api V1 Calendar Sync Calendars Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/calendar-sync/connect/{provider}": {
+      "post": {
+        "tags": [
+          "Calendar Sync",
+          "Calendar Sync"
+        ],
+        "summary": "Start connecting Google Calendar or Microsoft Outlook (OAuth)",
+        "description": "Enterprise Admin. Returns the provider's sign-in address. After the admin allows access the provider redirects to /api/v1/calendar-sync/oauth/callback/{provider}, which stores the connection (tokens encrypted, never returned) and sends the admin to {FRONTEND_URL}/settings/calendar?calendar_provider=\u2026&calendar_connected=true|false[&reason=\u2026]. One calendar account per business: 409 ALREADY_CONNECTED when the other provider is connected; 409 PROVIDER_NOT_SET_UP until the platform adds the app credentials.",
+        "operationId": "connect_calendar_api_v1_calendar_sync_connect__provider__post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "google",
+                "microsoft"
+              ],
+              "type": "string",
+              "title": "Provider"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarConnectResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/calendar-sync/connection": {
+      "delete": {
+        "tags": [
+          "Calendar Sync",
+          "Calendar Sync"
+        ],
+        "summary": "Disconnect the calendar",
+        "description": "Enterprise Admin. Synchronization stops. Platform bookings are not cancelled and the events already in the external calendar are not deleted.",
+        "operationId": "disconnect_calendar_api_v1_calendar_sync_connection_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarSyncStatus"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/calendar-sync/invites": {
+      "get": {
+        "tags": [
+          "Calendar Sync",
+          "Calendar Sync"
+        ],
+        "summary": "Customer calendar invitations sent (and failed)",
+        "description": "Each invitation e-mail: REQUEST (new or changed) or CANCEL, its SEQUENCE, sent / failed and why. Failed ones are retried automatically.",
+        "operationId": "calendar_invite_log_api_v1_calendar_sync_invites_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "sent | failed",
+              "title": "Status"
+            },
+            "description": "sent | failed"
+          },
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Super Admin only",
+              "title": "Tenant Id"
+            },
+            "description": "Super Admin only"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarInviteList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/calendar-sync/items": {
+      "get": {
+        "tags": [
+          "Calendar Sync",
+          "Calendar Sync"
+        ],
+        "summary": "The calendar integration log",
+        "description": "Every appointment / session written to the external calendar, with its external id, status (synced, failed, missing_externally, removed), attempts and the last error. `status=failed` is what needs attention.",
+        "operationId": "calendar_items_api_v1_calendar_sync_items_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "pending | synced | failed | removed | missing_externally",
+              "title": "Status"
+            },
+            "description": "pending | synced | failed | removed | missing_externally"
+          },
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Super Admin only",
+              "title": "Tenant Id"
+            },
+            "description": "Super Admin only"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarSyncItemList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/calendar-sync/items/{item_id}/retry": {
+      "post": {
+        "tags": [
+          "Calendar Sync",
+          "Calendar Sync"
+        ],
+        "summary": "Sync one entry again (also recreates one deleted externally)",
+        "description": "Enterprise Admin. The booking or session is written again as it is now. An entry deleted in the external calendar is recreated.",
+        "operationId": "retry_calendar_item_api_v1_calendar_sync_items__item_id__retry_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarSyncRetryResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/calendar-sync/resync": {
+      "post": {
+        "tags": [
+          "Calendar Sync",
+          "Calendar Sync"
+        ],
+        "summary": "Write every upcoming appointment and session to the calendar now",
+        "description": "Enterprise Admin. After connecting, choosing another calendar or reconnecting: the next `days` (default 60) of confirmed appointments, published event sessions and training live sessions. Safe to repeat: nothing is duplicated.",
+        "operationId": "resync_calendar_api_v1_calendar_sync_resync_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 366,
+              "minimum": 1,
+              "default": 60,
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarResyncResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/calendar-sync/settings": {
+      "put": {
+        "tags": [
+          "Calendar Sync",
+          "Calendar Sync"
+        ],
+        "summary": "Choose the calendar, or switch customer invitations on / off",
+        "description": "Enterprise Admin. Send only what you change. `calendar_id` from GET /calendar-sync/calendars (null = primary). New and changed entries go to the chosen calendar; run POST /calendar-sync/resync to write the upcoming ones there.",
+        "operationId": "save_calendar_settings_api_v1_calendar_sync_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalendarSyncSettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarSyncStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/calendar-sync/status": {
+      "get": {
+        "tags": [
+          "Calendar Sync",
+          "Calendar Sync"
+        ],
+        "summary": "The business calendar connection and sync health",
+        "description": "Enterprise Admin (a Super Admin may read with `tenant_id`). Which calendar is connected, whether it needs reconnecting, the chosen calendar, whether customers get invitations, which providers the platform offers, and how many entries failed or were deleted externally.",
+        "operationId": "calendar_status_api_v1_calendar_sync_status_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Super Admin only",
+              "title": "Tenant Id"
+            },
+            "description": "Super Admin only"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarSyncStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/services/{service_id}": {
+      "get": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "A Service's meeting settings (the business)",
+        "description": "Enterprise Admin; the assigned Provider and a Super Admin may read. The provider and automatic switch decide whether each confirmed online appointment gets its own meeting (one per slot for group services); the pasted link is the fallback. Per-appointment links: GET /service-bookings/{id}/meeting.",
+        "operationId": "service_meeting_settings_api_v1_meetings_services__service_id__get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceMeetingSettings"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Choose the provider, switch automatic links, or change the pasted link",
+        "description": "Enterprise Admin. Send only the fields you change. Changing the pasted link, passcode or instructions tells the customers and Provider of upcoming online appointments (service_booking_meeting_updated). An in-person-only Service has no meeting settings (422). Appointments already confirmed keep their generated meeting; new ones follow the new settings.",
+        "operationId": "put_service_meeting_settings_api_v1_meetings_services__service_id__put",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceMeetingUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceMeetingSettings"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/service-bookings/{booking_id}/meeting": {
+      "get": {
+        "tags": [
+          "Service Bookings",
+          "Service Bookings"
+        ],
+        "summary": "The appointment's meeting (Enterprise Admin, assigned Provider)",
+        "description": "The actual link, provider, passcode, status and failure details of an online appointment: the generated meeting, else the Service's pasted link (fallback). Enterprise Admin of the business and the assigned Provider; a Super Admin may read. A customer gets 403: they see the link in the booking detail during the joining window.",
+        "operationId": "booking_meeting_api_v1_service_bookings__booking_id__meeting_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "booking_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Booking Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceBookingMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/service-bookings/{booking_id}/meeting/generate": {
+      "post": {
+        "tags": [
+          "Service Bookings",
+          "Service Bookings"
+        ],
+        "summary": "Create the appointment's meeting now (also Retry)",
+        "description": "Enterprise Admin. Creates the meeting at the Service's provider (or the business default) even when automatic links are off. 409 with a plain reason when no provider is chosen, it is switched off, or not connected / needs reconnecting. A provider error does not fail the call: the answer has `status: failed` and `last_error`, and the pasted link stays in use.",
+        "operationId": "generate_booking_meeting_api_v1_service_bookings__booking_id__meeting_generate_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "booking_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Booking Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceBookingMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CalendarAttendees": {
+        "properties": {
+          "registered": {
+            "type": "integer",
+            "title": "Registered",
+            "description": "Confirmed participants (a one-to-one appointment: 1)"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity",
+            "description": "null = no limit configured"
+          },
+          "pending_payment": {
+            "type": "integer",
+            "title": "Pending Payment",
+            "description": "Seats / places held for a payment in progress",
+            "default": 0
+          },
+          "available": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available",
+            "description": "capacity - registered - pending_payment; null without a capacity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "registered"
+        ],
+        "title": "CalendarAttendees"
+      },
+      "CalendarChoice": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "primary": {
+            "type": "boolean",
+            "title": "Primary"
+          },
+          "selected": {
+            "type": "boolean",
+            "title": "Selected"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "primary",
+          "selected"
+        ],
+        "title": "CalendarChoice"
+      },
+      "CalendarConnectResponse": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "google",
+              "microsoft"
+            ],
+            "title": "Provider"
+          },
+          "authorization_url": {
+            "type": "string",
+            "title": "Authorization Url",
+            "description": "Open it in the browser: the provider asks the admin to sign in and allow access"
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "title": "Expires In Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "authorization_url",
+          "expires_in_seconds"
+        ],
+        "title": "CalendarConnectResponse"
+      },
+      "CalendarInviteList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarInviteOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size"
+        ],
+        "title": "CalendarInviteList"
+      },
+      "CalendarInviteOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "recipient_email": {
+            "type": "string",
+            "title": "Recipient Email"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "REQUEST",
+              "CANCEL"
+            ],
+            "title": "Method"
+          },
+          "sequence": {
+            "type": "integer",
+            "title": "Sequence"
+          },
+          "resource_type": {
+            "type": "string",
+            "title": "Resource Type"
+          },
+          "resource_id": {
+            "type": "string",
+            "title": "Resource Id"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "sent",
+              "failed"
+            ],
+            "title": "Status"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts",
+            "default": 0
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "sent_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sent At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "recipient_email",
+          "method",
+          "sequence",
+          "resource_type",
+          "resource_id",
+          "status",
+          "created_at"
+        ],
+        "title": "CalendarInviteOut"
+      },
+      "CalendarLegendItem": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "CalendarLegendItem"
+      },
+      "CalendarMeetingState": {
+        "properties": {
+          "online": {
+            "type": "boolean",
+            "title": "Online"
+          },
+          "link_ready": {
+            "type": "boolean",
+            "title": "Link Ready",
+            "description": "Whether a meeting link exists. The link itself is never in the feed: open the entry's detail"
+          },
+          "link_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "generated",
+                  "manual",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "online",
+          "link_ready"
+        ],
+        "title": "CalendarMeetingState"
+      },
+      "CalendarPlatformOverview": {
+        "properties": {
+          "connections": {
+            "type": "integer",
+            "title": "Connections"
+          },
+          "reconnect_needed": {
+            "type": "integer",
+            "title": "Reconnect Needed"
+          },
+          "failed_items": {
+            "type": "integer",
+            "title": "Failed Items"
+          },
+          "businesses": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Businesses"
+          }
+        },
+        "type": "object",
+        "required": [
+          "connections",
+          "reconnect_needed",
+          "failed_items",
+          "businesses"
+        ],
+        "title": "CalendarPlatformOverview"
+      },
+      "CalendarProviderAvailability": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "google",
+              "microsoft"
+            ],
+            "title": "Provider"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available",
+            "description": "false until the platform team adds the provider's app credentials on the server"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "label",
+          "available"
+        ],
+        "title": "CalendarProviderAvailability"
+      },
+      "CalendarResyncResult": {
+        "properties": {
+          "created": {
+            "type": "integer",
+            "title": "Created",
+            "default": 0
+          },
+          "updated": {
+            "type": "integer",
+            "title": "Updated",
+            "default": 0
+          },
+          "removed": {
+            "type": "integer",
+            "title": "Removed",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "title": "Skipped",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "CalendarResyncResult"
+      },
+      "CalendarSyncItemList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarSyncItemOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size"
+        ],
+        "title": "CalendarSyncItemList"
+      },
+      "CalendarSyncItemOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "resource_type": {
+            "type": "string",
+            "enum": [
+              "service_booking",
+              "service_slot",
+              "event",
+              "event_session",
+              "training_session"
+            ],
+            "title": "Resource Type"
+          },
+          "resource_id": {
+            "type": "string",
+            "title": "Resource Id"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts At"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "external_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Id",
+            "description": "The event id in Google / Outlook"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "synced",
+              "failed",
+              "removed",
+              "missing_externally"
+            ],
+            "title": "Status"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts",
+            "default": 0
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "synced_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Synced At"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "resource_type",
+          "resource_id",
+          "status"
+        ],
+        "title": "CalendarSyncItemOut"
+      },
+      "CalendarSyncRetryResult": {
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/CalendarSyncItemOut"
+          },
+          "result": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Result"
+          }
+        },
+        "type": "object",
+        "required": [
+          "item",
+          "result"
+        ],
+        "title": "CalendarSyncRetryResult"
+      },
+      "CalendarSyncSettingsUpdate": {
+        "properties": {
+          "calendar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calendar Id",
+            "description": "A calendar from GET /calendar-sync/calendars; null = the account's primary calendar"
+          },
+          "customer_invitations": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Invitations",
+            "description": "Send customers calendar invitations by e-mail; null = the platform default"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CalendarSyncSettingsUpdate"
+      },
+      "CalendarSyncStatus": {
+        "properties": {
+          "connected": {
+            "type": "boolean",
+            "title": "Connected"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "google",
+                  "microsoft"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "provider_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Label"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "connected",
+              "reconnect_needed",
+              "not_connected"
+            ],
+            "title": "Status"
+          },
+          "account_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Email"
+          },
+          "account_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Name"
+          },
+          "calendar_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calendar Id",
+            "description": "The chosen calendar; null = the account's primary calendar"
+          },
+          "calendar_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calendar Name"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "connected_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connected At"
+          },
+          "customer_invitations": {
+            "type": "boolean",
+            "title": "Customer Invitations",
+            "description": "Whether customers get calendar invitations by e-mail"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarProviderAvailability"
+            },
+            "type": "array",
+            "title": "Providers"
+          },
+          "synced": {
+            "type": "integer",
+            "title": "Synced",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "description": "Entries that could not be written (retried automatically; see GET /calendar-sync/items?status=failed)",
+            "default": 0
+          },
+          "missing_externally": {
+            "type": "integer",
+            "title": "Missing Externally",
+            "description": "Entries deleted in the external calendar (flagged; recreate with POST /calendar-sync/items/{id}/retry)",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "connected",
+          "status",
+          "customer_invitations",
+          "providers"
+        ],
+        "title": "CalendarSyncStatus"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "ServiceBookingMeeting": {
+        "properties": {
+          "booking_id": {
+            "type": "string",
+            "title": "Booking Id"
+          },
+          "virtual": {
+            "type": "boolean",
+            "title": "Virtual",
+            "description": "false for an in-person appointment (everything else empty, status not_applicable)"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "created",
+              "failed",
+              "manual",
+              "none",
+              "not_applicable"
+            ],
+            "title": "Status",
+            "description": "created = generated meeting; failed = generation failed (see last_error; the pasted link is used if there is one); manual = the Service's pasted link is used; none = no link yet"
+          },
+          "link_source": {
+            "type": "string",
+            "enum": [
+              "generated",
+              "manual",
+              "none"
+            ],
+            "title": "Link Source"
+          },
+          "meeting_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Link",
+            "description": "The actual link customers join"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider",
+            "description": "zoom | google_meet | teams (or the pasted link's provider label)"
+          },
+          "provider_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Label"
+          },
+          "passcode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passcode",
+            "description": "Where the provider gives one (Zoom)"
+          },
+          "dial_in": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dial In"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instructions",
+            "description": "The Service's meeting instructions"
+          },
+          "auto_generate": {
+            "type": "boolean",
+            "title": "Auto Generate",
+            "description": "Whether links are created automatically for this Service"
+          },
+          "shared_with_slot": {
+            "type": "boolean",
+            "title": "Shared With Slot",
+            "description": "true: one meeting for every participant of the slot (the Service takes more than one per slot)"
+          },
+          "connection_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Status",
+            "description": "connected | reconnect_needed | not_connected for the chosen provider"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error",
+            "description": "Why the last attempt failed (no secrets)"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts",
+            "default": 0
+          },
+          "needs_attention": {
+            "type": "boolean",
+            "title": "Needs Attention",
+            "description": "Generation failed: show \"Meeting link not created\" with Retry, or ask for a pasted link"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "manual_fallback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Fallback",
+            "description": "The Service's pasted link, used whenever there is no generated meeting"
+          }
+        },
+        "type": "object",
+        "required": [
+          "booking_id",
+          "virtual",
+          "status",
+          "link_source",
+          "auto_generate",
+          "shared_with_slot",
+          "needs_attention"
+        ],
+        "title": "ServiceBookingMeeting",
+        "description": "GET /service-bookings/{id}/meeting: the Enterprise Admin, the assigned Provider and the Super Admin (read). Never the customer: the customer\nsees the link in the booking detail (`meeting`) during the joining window."
+      },
+      "ServiceMeetingSettings": {
+        "properties": {
+          "service_id": {
+            "type": "string",
+            "title": "Service Id"
+          },
+          "virtual": {
+            "type": "boolean",
+            "title": "Virtual",
+            "description": "false for an in-person-only Service: show no meeting settings."
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoom",
+                  "google_meet",
+                  "teams"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "provider_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Label"
+          },
+          "auto_generate": {
+            "type": "boolean",
+            "title": "Auto Generate"
+          },
+          "connection_status": {
+            "type": "string",
+            "enum": [
+              "not_connected",
+              "connected",
+              "reconnect_needed"
+            ],
+            "title": "Connection Status"
+          },
+          "manual_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Link",
+            "description": "The pasted fallback link (Service.meeting_url)"
+          },
+          "manual_passcode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Passcode"
+          },
+          "manual_instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Instructions"
+          },
+          "shared_per_slot": {
+            "type": "boolean",
+            "title": "Shared Per Slot",
+            "description": "true when the Service takes more than one participant per slot: one meeting per slot"
+          },
+          "failed_upcoming": {
+            "type": "integer",
+            "title": "Failed Upcoming",
+            "description": "Upcoming online appointments whose meeting could not be created (they use the pasted link meanwhile)",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "service_id",
+          "virtual",
+          "auto_generate",
+          "connection_status",
+          "shared_per_slot"
+        ],
+        "title": "ServiceMeetingSettings"
+      },
+      "ServiceMeetingUpdate": {
+        "properties": {
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoom",
+                  "google_meet",
+                  "teams"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider",
+            "description": "The provider that creates this Service's appointment meetings. null = the business default."
+          },
+          "auto_generate": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Generate",
+            "description": "true: a meeting is created for each confirmed online appointment (one per slot for group services)."
+          },
+          "manual_link": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Link",
+            "description": "The Service's pasted link (https://...). The fallback for any appointment without a generated meeting. null or empty removes it."
+          },
+          "manual_passcode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Passcode",
+            "description": "Passcode of the pasted link"
+          },
+          "manual_instructions": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Instructions",
+            "description": "Joining instructions shown with either link"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ServiceMeetingUpdate"
+      },
+      "UnifiedCalendarEntry": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "Stable per entry: service_booking:{id} | service_slot:{service_id}:{start} | event:{id} | event_session:{event_id}:{session_id} | training_session:{id}"
+          },
+          "module": {
+            "type": "string",
+            "enum": [
+              "service",
+              "event",
+              "training"
+            ],
+            "title": "Module"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "service_appointment",
+              "service_group_slot",
+              "event",
+              "event_session",
+              "training_session"
+            ],
+            "title": "Kind"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "subtitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtitle",
+            "description": "The customer (an appointment), the event / training title (a session), or 'N booked' (a group slot)"
+          },
+          "starts_at": {
+            "type": "string",
+            "title": "Starts At",
+            "description": "ISO-8601 in the requested `timezone`"
+          },
+          "ends_at": {
+            "type": "string",
+            "title": "Ends At"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "source_timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Timezone",
+            "description": "The listing's own time zone"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "Appointment: pending_payment, confirmed, in_progress, cancellation_requested, completed, no_show, cancelled. Session: scheduled, completed, cancelled"
+          },
+          "color_key": {
+            "type": "string",
+            "title": "Color Key",
+            "description": "One of the `legend` keys"
+          },
+          "delivery_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Mode"
+          },
+          "enterprise_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enterprise Id"
+          },
+          "provider_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Id",
+            "description": "The assigned Provider (appointment) or the instructor (training)"
+          },
+          "provider_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Name",
+            "description": "Provider, instructor, or the event's organiser"
+          },
+          "attendees": {
+            "$ref": "#/components/schemas/CalendarAttendees"
+          },
+          "meeting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalendarMeetingState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null for in-person entries"
+          },
+          "service_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Id"
+          },
+          "booking_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Booking Ids",
+            "description": "The bookings behind a service entry (several for a group slot)"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference",
+            "description": "Booking reference (one-to-one appointment)"
+          },
+          "customer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Name"
+          },
+          "payment_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Status"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id",
+            "description": "The event's session id, or the training's live session id"
+          },
+          "training_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Training Id"
+          },
+          "detail_path": {
+            "type": "string",
+            "title": "Detail Path",
+            "description": "GET this for the full detail (and the meeting link, for those allowed to see it)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "module",
+          "kind",
+          "starts_at",
+          "ends_at",
+          "timezone",
+          "status",
+          "color_key",
+          "attendees",
+          "detail_path"
+        ],
+        "title": "UnifiedCalendarEntry"
+      },
+      "UnifiedCalendarFeed": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UnifiedCalendarEntry"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "Always len(items): never paged"
+          },
+          "date_from": {
+            "type": "string",
+            "title": "Date From"
+          },
+          "date_to": {
+            "type": "string",
+            "title": "Date To"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "range_starts_at": {
+            "type": "string",
+            "title": "Range Starts At"
+          },
+          "range_ends_at": {
+            "type": "string",
+            "title": "Range Ends At"
+          },
+          "modules": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Modules"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "business",
+              "assigned",
+              "platform"
+            ],
+            "title": "Scope",
+            "description": "business = the Enterprise Admin's business; assigned = only the Provider's own; platform = every business (Super Admin)"
+          },
+          "legend": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarLegendItem"
+            },
+            "type": "array",
+            "title": "Legend"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "date_from",
+          "date_to",
+          "timezone",
+          "range_starts_at",
+          "range_ends_at",
+          "modules",
+          "scope",
+          "legend"
+        ],
+        "title": "UnifiedCalendarFeed"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}

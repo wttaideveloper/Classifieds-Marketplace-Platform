@@ -212,6 +212,12 @@ def decide(db: Session, actor, reschedule_id: UUID, decision: str, reason: str |
         db.commit()
         db.refresh(r)
         notify.reschedule_event(db, booking, service, r, "accepted", access_token=actor.token)
+        from app.services import service_meetings
+
+        service_meetings.on_rescheduled(db, booking, old)          # the meeting moves with the appointment (same link where the provider allows)
+        from app.services import scheduling_sync
+
+        scheduling_sync.booking_changed(booking.id)                # calendar entry moved; the customer's invitation updated (next SEQUENCE)
         return r
     _finish(db, r, booking, "declined" if decision == "decline" else "withdrawn", actor, reason, now)
     db.commit()

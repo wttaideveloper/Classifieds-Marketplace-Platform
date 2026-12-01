@@ -261,6 +261,22 @@ class Settings(BaseSettings):
     MEETING_JOBS_ENABLED: bool | None = None
     MEETING_JOBS_INTERVAL_SECONDS: int = 600
 
+    # --- Merchant calendar sync (Google Calendar / Microsoft Outlook, docs/calendar-sync-and-invitations.md). One-way: the platform writes
+    # confirmed appointments and scheduled sessions into the business's calendar. Each falls back to the meeting app's client when unset
+    # (that client then needs the calendar scopes and the calendar-sync redirect URI added).
+    GOOGLE_CALENDAR_CLIENT_ID: str = ""
+    GOOGLE_CALENDAR_CLIENT_SECRET: str = ""
+    MICROSOFT_CALENDAR_CLIENT_ID: str = ""
+    MICROSOFT_CALENDAR_CLIENT_SECRET: str = ""
+    MICROSOFT_CALENDAR_TENANT: str = ""
+    # Public base of this API for the calendar OAuth redirect (<base>/api/v1/calendar-sync/oauth/callback/<provider>). Empty = MEETING_OAUTH_REDIRECT_BASE.
+    CALENDAR_OAUTH_REDIRECT_BASE: str = ""
+    CALENDAR_SYNC_MAX_ATTEMPTS: int = 5
+    # --- Customer calendar invitations (e-mail with an .ics REQUEST / CANCEL, sent over the SMTP settings above)
+    CALENDAR_INVITES_DEFAULT: bool = True                # a business that has not chosen gets invitations sent to its customers
+    CALENDAR_INVITE_FROM: str = ""                       # the organiser address in invitations; empty = email_user
+    CALENDAR_INVITE_MAX_ATTEMPTS: int = 5
+
     # --- Event Discussions (docs/event-discussions-api.md)
     # openai = the OpenAI moderation endpoint (needs OPENAI_API_KEY); rules = only the word lists below; off = no AI, so nothing is ever published.
     EVENT_DISCUSSION_MODERATION: str = "openai"

@@ -13,7 +13,8 @@ from app.models.meeting_model import MeetingAudit
 from app.repository.event_repo import build_event_viewer, get_event_by_id, viewer_owns_event
 from app.schemas.meeting_schema import (
     ConnectResponse, CustomerMeeting, CustomerTrainingMeetings, DisconnectResponse, EventMeeting, EventMeetingUpdate, MeetingAuditList, MerchantProviderList,
-    MerchantSettings, MerchantSettingsUpdate, PlatformProvider, PlatformProviderList, PlatformProviderUpdate, ProviderKey, SessionMeeting, SessionMeetingList,
+    MerchantSettings, MerchantSettingsUpdate, PlatformProvider, PlatformProviderList, PlatformProviderUpdate, ProviderKey, ServiceMeetingSettings,
+    ServiceMeetingUpdate, SessionMeeting, SessionMeetingList,
 )
 from app.services import meeting_service as svc
 
@@ -266,3 +267,94 @@ def my_training_meetings(training_id: UUID = Path(...), db: Session = Depends(ge
     if training is None:
         raise HTTPException(status_code=404, detail="Meeting not found")
     return svc.customer_training(db, training, user.get("email"))
+
+
+# ---------------------------------------------------------------- merchant: the meetings of a Service's appointments
+
+def _owned_service(db: Session, user: dict, request: Request, service_id: UUID, *, write: bool):
+    """The Service, for the Enterprise Admin of its business (read and write), its assigned Provider (read) and a Super Admin (read)."""
+    from app.models.service_model import Service
+    from app.services.service_booking_service import _service_tenant
+
+    service = db.query(Service).filter(Service.id == service_id, Service.is_deleted.is_(False)).first()
+    if service is None:
+        raise HTTPException(status_code=404, detail="Service not found")
+    role = user.get("role")
+    if role == "super_admin":
+        if write:
+            raise HTTPException(status_code=403, detail="A Super Admin can see a service's meeting settings but only the business can change them")
+        return service
+    if role not in ("admin", "provider") or _service_tenant(db, service) != _tenant(db, user, request):
+        raise HTTPException(status_code=404, detail="Service not found")
+    if role == "provider":
+        if write:
+            raise HTTPException(status_code=403, detail="Only the Enterprise Admin can change a service's meeting settings")
+        if str(service.provider_user_id or "") != str(user.get("id") or ""):
+            raise HTTPException(status_code=404, detail="Service not found")
+    return service
+
+
+def _service_meeting_view(db: Session, service) -> dict:
+    from datetime import datetime as _dt
+
+    from sqlalchemy import and_, or_
+
+    from app.models.meeting_model import MeetingLink
+    from app.models.service_booking_model import ServiceBooking
+    from app.services import service_meetings
+
+    t = service_meetings.service_target(db, service)
+    state = svc.target_state(db, t)
+    upcoming = [row[0] for row in db.query(ServiceBooking.id).filter(ServiceBooking.service_id == service.id, ServiceBooking.starts_at >= _dt.utcnow(),
+                                                                       ServiceBooking.status.in_(service_meetings.ACTIVE)).all()]
+    failed = 0
+    if upcoming:
+        failed = db.query(MeetingLink).filter(MeetingLink.status == "failed", or_(
+            and_(MeetingLink.resource_type == "service_booking", MeetingLink.resource_id.in_(upcoming)),
+            and_(MeetingLink.resource_type == "service_slot", MeetingLink.resource_id == service.id))).count()
+    return {"service_id": str(service.id), "virtual": t.virtual, "provider": state["provider"], "provider_label": state["provider_label"],
+            "auto_generate": state["auto_generate"], "connection_status": state["connection_status"], "manual_link": service.meeting_url,
+            "manual_passcode": service.meeting_passcode, "manual_instructions": service.meeting_instructions,
+            "shared_per_slot": service_meetings._shared(service), "failed_upcoming": failed}
+
+
+@router.get("/services/{service_id}", response_model=ServiceMeetingSettings, summary="A Service's meeting settings (the business)",
+            description="Enterprise Admin; the assigned Provider and a Super Admin may read. The provider and automatic switch decide whether each confirmed online "
+                        "appointment gets its own meeting (one per slot for group services); the pasted link is the fallback. Per-appointment links: "
+                        "GET /service-bookings/{id}/meeting.")
+def service_meeting_settings(request: Request, service_id: UUID = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return _service_meeting_view(db, _owned_service(db, user, request, service_id, write=False))
+
+
+@router.put("/services/{service_id}", response_model=ServiceMeetingSettings, summary="Choose the provider, switch automatic links, or change the pasted link",
+            description="Enterprise Admin. Send only the fields you change. Changing the pasted link, passcode or instructions tells the customers and Provider "
+                        "of upcoming online appointments (service_booking_meeting_updated). An in-person-only Service has no meeting settings (422). Appointments "
+                        "already confirmed keep their generated meeting; new ones follow the new settings.")
+def put_service_meeting_settings(payload: ServiceMeetingUpdate, request: Request, service_id: UUID = Path(...), db: Session = Depends(get_db),
+                                 user: dict = Depends(get_current_user)):
+    from app.services import service_booking_notifications, service_meetings
+
+    service = _owned_service(db, user, request, service_id, write=True)
+    fields = payload.model_fields_set
+    before = (service.meeting_url, service.meeting_passcode, service.meeting_instructions)
+    target = service_meetings.service_target(db, service)
+    if not target.virtual and "manual_link" not in fields:
+        raise HTTPException(status_code=422, detail="An in-person service has no meeting. Add the virtual or hybrid delivery mode first")
+    core = fields & {"provider", "auto_generate", "manual_link"}
+    if core:
+        if "manual_link" in core and not target.virtual:
+            target.virtual = True                       # pasting a link is how a service starts offering online sessions
+        svc.save_settings(db, user, target, core, payload.provider, payload.auto_generate, payload.manual_link)
+    if "manual_passcode" in fields:
+        service.meeting_passcode = (payload.manual_passcode or "").strip() or None
+    if "manual_instructions" in fields:
+        service.meeting_instructions = (payload.manual_instructions or "").strip() or None
+    db.commit()
+    db.refresh(service)
+    if (service.meeting_url, service.meeting_passcode, service.meeting_instructions) != before:
+        try:
+            service_booking_notifications.meeting_updated(db, service)
+        except Exception:
+            pass
+    return _service_meeting_view(db, service)
+

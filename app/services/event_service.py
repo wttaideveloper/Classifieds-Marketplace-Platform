@@ -840,6 +840,8 @@ def update_event_service(db: Session, event_id: UUID, update_data, current_user:
             pass
     from app.services.meeting_service import on_event_updated
     on_event_updated(db, updated, set(changes))
+    from app.services import scheduling_sync
+    scheduling_sync.event_changed(updated.id)     # schedule / venue change: the business calendar and the attendees' invitations are updated
     return EventResponse.model_validate(map_event_write(updated))
 
 
@@ -850,7 +852,10 @@ def delete_event_service(db: Session, event_id: UUID, current_user: dict = None)
     _log_audit(db, event.id, "delete", {"status": event.status}, {"is_deleted": True}, changed_by=_actor_id(current_user), commit=False)
     from app.services.meeting_service import on_event_deleted
     on_event_deleted(db, event)            # deletes the generated meeting at the provider; a pasted link is left alone
-    return delete_event(db, event)
+    result = delete_event(db, event)
+    from app.services import scheduling_sync
+    scheduling_sync.event_changed(event.id)       # removed from the business calendar; attendees get a cancellation
+    return result
 
 
 def duplicate_event_service(db: Session, event_id: UUID, current_user: dict = None):
@@ -991,6 +996,8 @@ def update_event_status_service(db: Session, event_id: UUID, new_status: str, cu
             logger.exception("cancelling the registrations of event %s failed", event.id)
     from app.services.meeting_service import on_event_status
     on_event_status(db, event, previous, new_status)
+    from app.services import scheduling_sync
+    scheduling_sync.event_changed(event.id)       # published: written to the calendar; cancelled: removed and the attendees get a cancellation
     return EventResponse.model_validate(map_event_write(event))
 
 
@@ -1452,6 +1459,8 @@ def create_registration_service(db: Session, event_id: UUID, payload, current_us
         notify_registration_confirmation(db, event, reg)
     except Exception:
         pass
+    from app.services import scheduling_sync
+    scheduling_sync.event_changed(event.id)       # the attendee's calendar invitation
     return reg
 
 
@@ -1705,6 +1714,8 @@ def add_session_service(db: Session, event_id: UUID, payload):
     flag_modified(event, "sessions")
     db.commit()
     db.refresh(event)
+    from app.services import scheduling_sync
+    scheduling_sync.event_changed(event.id)
     return new
 
 
@@ -1732,6 +1743,8 @@ def update_session_service(db: Session, event_id: UUID, session_id: str, payload
             # return persisted version, not in-memory stale reference
             from app.services.meeting_service import on_event_session_changed
             on_event_session_changed(db, event, session_id)          # moves the session's meeting if it has one
+            from app.services import scheduling_sync
+            scheduling_sync.event_changed(event.id)
             for updated in event.sessions:
                 if updated.get("id") == session_id:
                     return updated
@@ -1753,6 +1766,8 @@ def delete_session_service(db: Session, event_id: UUID, session_id: str):
     db.refresh(event)
     from app.services.meeting_service import on_event_session_changed
     on_event_session_changed(db, event, session_id, deleted=True)       # deletes the session's meeting at the provider
+    from app.services import scheduling_sync
+    scheduling_sync.event_changed(event.id)
     return {"message": "Session deleted"}
 
 
@@ -2719,7 +2734,8 @@ def create_event_checkout_service(db: Session, event_id: UUID, payload, current_
         notify_payment_success(db, event, order)
     except Exception as e:
         logger.warning(f"Failed to send checkout notification: {e}")
-
+    from app.services import scheduling_sync
+    scheduling_sync.event_changed(event_id)
     return order
 
 
@@ -3133,6 +3149,9 @@ def cancel_registration_service(db: Session, event_id: UUID, reg_id: UUID, curre
             notify_single_cancellation(db, event, reg, reason=None if by_customer else reason, by_organizer=not by_customer)
         except Exception:
             logger.warning("Cancellation notification failed for registration %s", reg_id, exc_info=True)
+    if event is not None:
+        from app.services import scheduling_sync
+        scheduling_sync.event_changed(event.id)   # the attendee's invitation is cancelled
     return {"message": "Registration cancelled", "cancelled_by": cancelled_by_label(reg), "cancel_reason": reg.cancel_reason, "refund": refund}
 
 

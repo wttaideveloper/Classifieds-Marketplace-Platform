@@ -278,7 +278,7 @@ def test_the_jobs_run_by_hand_and_report_what_they_did(world, monkeypatch):
 
     out = world.as_user(world.people.root).post("/finance/jobs/run", json={}).json()
 
-    assert set(out) == {"rates", "payments", "refunds", "settlements", "reminders", "gateway", "holds", "tax"}
+    assert set(out) == {"rates", "payments", "refunds", "settlements", "reminders", "gateway", "holds", "tax", "calendar"}
     assert out["rates"]["updated"] == ["USD"] and out["rates"]["missing"] == ["EUR", "JPY", "KWD"]
     assert out["payments"] == {"checked": 0, "paid": 0, "failed": 0, "expired": 0, "review": 0, "unreachable": 0}
     assert out["refunds"] == {"retried": 0, "escalated": 0} and out["reminders"] == {"sent": 0}

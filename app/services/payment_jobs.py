@@ -8,6 +8,7 @@
     gateway       check every payment gateway in use still works; tell the Super Admins when that changes
     holds         free the seats of paid training checkouts whose payment hold ran out (training_holds)
     tax           send again the Stripe Tax transactions / reversals that failed; warn Finance of tax registrations about to expire
+    calendar      write again the calendar entries that failed (Google / Outlook) and resend customer invitations that failed
 
 They run on an in-process thread (like the training reminders: no Celery worker or beat is deployed) every
 PAYMENT_JOBS_INTERVAL_SECONDS, and a Super Admin can run them by hand with POST /finance/jobs/run. With several workers, a
@@ -24,7 +25,7 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-JOBS = ("rates", "payments", "refunds", "settlements", "reminders", "gateway", "holds", "tax")
+JOBS = ("rates", "payments", "refunds", "settlements", "reminders", "gateway", "holds", "tax", "calendar")
 LOCK_KEY = 7_204_001
 
 
@@ -56,6 +57,10 @@ def run_jobs(db: Session, which: tuple[str, ...] = JOBS, *, access_token: str | 
                 from app.services import tax_engine
 
                 out[job] = {**tax_engine.retry_pending(db), "registrations_expiring": tax_engine.notify_expiring_registrations(db)}
+            elif job == "calendar":
+                from app.services import calendar_invites, calendar_sync
+
+                out[job] = {"sync": calendar_sync.retry_failed(db), "invites": calendar_invites.retry_failed(db)}
             else:
                 out[job] = {"error": "unknown job"}
         except Exception as exc:

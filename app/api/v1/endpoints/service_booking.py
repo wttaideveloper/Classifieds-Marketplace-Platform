@@ -18,7 +18,7 @@ from app.core.dependencies import extract_access_token, get_current_user
 from app.db.database import get_db
 from app.models.service_model import Service
 from app.schemas.service_booking_schema import (
-    AssignedBookingList, AvailabilityChange, CalendarFeed, RescheduleCreate, RescheduleDecision, RescheduleOut, AvailabilityImpact, BookingCreate, BookingDetail, BookingListResponse, BookingSettings, BookingSummary, CancelBody, PlatformSummary, ServiceCountList, DecisionBody, HistoryItem, PaymentBody, SlotsResponse, StatusBody,
+    AssignedBookingList, AvailabilityChange, CalendarFeed, RescheduleCreate, RescheduleDecision, RescheduleOut, AvailabilityImpact, BookingCreate, BookingDetail, BookingListResponse, BookingSettings, BookingSummary, CancelBody, PlatformSummary, ServiceCountList, DecisionBody, HistoryItem, PaymentBody, SlotsResponse, StatusBody, ServiceBookingMeeting,
 )
 from app.services import service_booking_service as svc
 from app.services import service_booking_slots as slots
@@ -392,6 +392,39 @@ def r_service(db: Session, r):
 def booking_calendar_ics(request: Request, booking_id: UUID, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     body, filename = svc.booking_ics(db, _actor(request, db, user), booking_id)
     return Response(content=body, media_type="text/calendar; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/{booking_id}/meeting", response_model=ServiceBookingMeeting, summary="The appointment's meeting (Enterprise Admin, assigned Provider)",
+            description="The actual link, provider, passcode, status and failure details of an online appointment: the generated meeting, else the Service's "
+                        "pasted link (fallback). Enterprise Admin of the business and the assigned Provider; a Super Admin may read. A customer gets 403: "
+                        "they see the link in the booking detail during the joining window.")
+def booking_meeting(request: Request, booking_id: UUID, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    from app.services import service_meetings
+
+    actor = _actor(request, db, user)
+    if not actor.is_staff:
+        raise svc._err(403, "STAFF_ONLY", "Only the business and the assigned Provider can see the meeting details")
+    return service_meetings.staff_state(db, svc.get_for(db, actor, booking_id))
+
+
+@router.post("/{booking_id}/meeting/generate", response_model=ServiceBookingMeeting, summary="Create the appointment's meeting now (also Retry)",
+             description="Enterprise Admin. Creates the meeting at the Service's provider (or the business default) even when automatic links are off. 409 with a "
+                         "plain reason when no provider is chosen, it is switched off, or not connected / needs reconnecting. A provider error does not fail the "
+                         "call: the answer has `status: failed` and `last_error`, and the pasted link stays in use.")
+def generate_booking_meeting(request: Request, booking_id: UUID, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    from app.services import service_meetings
+
+    actor = _actor(request, db, user)
+    if actor.role != "admin":
+        raise svc._err(403, "ADMIN_ONLY", "Only the Enterprise Admin can create or retry a meeting" if actor.role != "super_admin" else "Super Admin is read only")
+    booking = svc.get_for(db, actor, booking_id)
+    if booking.delivery_mode not in service_meetings.VIRTUAL:
+        raise svc._err(422, "NOT_ONLINE", "An in-person appointment has no meeting")
+    if booking.status not in service_meetings.ACTIVE:
+        raise svc._err(409, "NOT_CONFIRMED", "Only a confirmed appointment gets a meeting")
+    service_meetings.ensure(db, booking, {"id": str(actor.id)}, force=True)
+    db.refresh(booking)
+    return service_meetings.staff_state(db, booking)
 
 
 @router.get("/{booking_id}/history", response_model=list[HistoryItem], summary="The booking's history",

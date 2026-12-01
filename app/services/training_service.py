@@ -284,7 +284,10 @@ def delete_training_service(db: Session, tid: UUID):
     if not obj: raise HTTPException(status_code=404, detail="Training not found")
     from app.services.meeting_service import on_training_deleted
     on_training_deleted(db, obj)                       # deletes the generated meetings of its live sessions at the provider
-    return delete_training(db, obj)
+    result = delete_training(db, obj)
+    from app.services import scheduling_sync
+    scheduling_sync.training_changed(obj.id)           # removed from the business calendar; learners get a cancellation
+    return result
 
 def duplicate_training_service(db: Session, tid: UUID):
     obj = get_training_by_id(db, tid)
@@ -376,6 +379,8 @@ def update_training_status_service(db: Session, tid: UUID, st: str, current_user
             pass
     from app.services.meeting_service import on_training_status
     on_training_status(db, obj, previous_status, st)       # creates the live sessions' meetings on publish, deletes them when the training is withdrawn
+    from app.services import scheduling_sync
+    scheduling_sync.training_changed(obj.id)               # live sessions written to / removed from the calendar; learners' invitations
     return TrainingResponse.model_validate(map_training_write(obj))
 
 
@@ -1154,6 +1159,8 @@ def create_live_session_service(db: Session, tid: UUID, data):
     from app.services.meeting_service import on_training_session_created
     on_training_session_created(db, _get_training_or_404(db, tid), obj)       # the platform creates the meeting when the training is published and automatic links are on
     db.refresh(obj)
+    from app.services import scheduling_sync
+    scheduling_sync.training_changed(tid)
     return {"id": str(obj.id), "title": obj.title, "scheduled_at": obj.scheduled_at.isoformat(), "duration_minutes": int(obj.duration_minutes) if obj.duration_minutes else None, "meeting_link": obj.meeting_link, "meeting_provider": obj.meeting_provider, "status": obj.status, "recording_url": obj.recording_url}
 
 def get_live_sessions_service(db: Session, tid: UUID):
@@ -2678,6 +2685,8 @@ def create_training_enrol_service(db: Session, tid: UUID, payload: dict, coupon_
         pass
     for key, value in _enrolment_response_context(db, t, tid, participant_email, status).items():
         setattr(e, key, value)
+    from app.services import scheduling_sync
+    scheduling_sync.training_changed(tid)                  # an enrolled learner's live-session invitations
     return e
 
 
@@ -2769,6 +2778,8 @@ def cancel_training_enrol_service(db: Session, tid: UUID, enrol_id: UUID, partic
         training_notifications.notify_enrolment_cancelled(_get_training_or_404(db, tid), e, reason=reason if by_staff else None)
     except Exception:
         pass
+    from app.services import scheduling_sync
+    scheduling_sync.training_changed(tid)              # the learner's invitations are cancelled
     result = {"id": str(e.id), "status": e.status, "cancelled_by": f"cancelled_by_{e.cancelled_by_role}", "cancel_reason": e.cancel_reason, "refund": refund}
     if promoted:
         result["waitlist_promoted"] = promoted
@@ -2847,6 +2858,8 @@ def approve_training_enrol_service(db: Session, tid: UUID, enrol_id: UUID, actio
             training_notifications.notify_enrollment_rejected(training, e, reason, decision_index=decision_index)
     except Exception:
         pass
+    from app.services import scheduling_sync
+    scheduling_sync.training_changed(tid)
     return {"id": str(e.id), "status": e.status, "reason": reason}
 
 def create_training_checkout_service(db: Session, tid: UUID, payload, current_user: dict | None = None, access_token: str | None = None):
@@ -2895,6 +2908,8 @@ def create_training_checkout_service(db: Session, tid: UUID, payload, current_us
     except Exception:
         pass
     order.enrolment_status = enrol.status          # shown by the endpoint (training_holds.order_view)
+    from app.services import scheduling_sync
+    scheduling_sync.training_changed(tid)
     return order
 
 

@@ -615,7 +615,7 @@ def _training_base_fields(t) -> dict:
             "bio": getattr(t, "instructor_bio", None),
             "role": getattr(t, "instructor_role", None),
         },
-        "time_zone": t.time_zone, "capacity": t.capacity, "price": t.price, "currency": t.currency, "tax_class": getattr(t, "tax_class", None), "promo_price": t.promo_price,
+        "time_zone": t.time_zone, "capacity": t.capacity, "price": t.price, "currency": t.currency, "tax_class": _text_or_none(getattr(t, "tax_class", None)), "promo_price": t.promo_price,
         "status": t.status, "is_deleted": t.is_deleted, "created_at": t.created_at, "updated_at": t.updated_at,
         "sections": t.sections, "assessments": t.assessments, "assignments": t.assignments,
         "requires_approval": getattr(t, "requires_approval", False),
@@ -659,7 +659,7 @@ def _event_base_fields(event) -> dict:
         "pricing_type": event.pricing_type,
         "price": event.price,
         "currency": event.currency,
-        "tax_class": getattr(event, "tax_class", None),
+        "tax_class": _text_or_none(getattr(event, "tax_class", None)),
         "ticket_types": event.ticket_types,
         "default_ticket_type_id": purchasable_default_ticket_id(event),
         "capacity": event.capacity,
@@ -705,7 +705,7 @@ def _service_base_fields(service: Service) -> dict:
         "duration_minutes": service.duration,
         "price": service.service_price,
         "currency": service.currency,
-        "tax_class": getattr(service, "tax_class", None),
+        "tax_class": _text_or_none(getattr(service, "tax_class", None)),
         "availability": service.availability_schedule,
         "status": service.status,
         "service_description": service.service_description,
@@ -737,3 +737,8 @@ def _service_base_fields(service: Service) -> dict:
         "venue_instructions": service.venue_instructions,
         "created_at": service.created_at,
     }
+
+
+def _text_or_none(value) -> str | None:
+    """A text column read for a response: a value that is not text (an unset attribute of a stand-in object) is shown as null."""
+    return value if isinstance(value, str) else None
