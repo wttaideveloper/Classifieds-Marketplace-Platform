@@ -196,6 +196,9 @@ def complete(db: Session, refund: Refund, payment: Payment, *, access_token: str
     refund.tax_refunded = quantize(to_decimal(payment.charge_tax) * share, decimals)
     calc = (payment.tax_details or {}).get("calc") or {}
     tax_service.record_transactions(db, payment, calc, charge_per_item=to_decimal(payment.exchange_rate), sign=-1, refund_id=refund.id, share=share)
+    from app.services import tax_engine
+
+    tax_engine.reverse_for_refund(db, payment, refund)    # Stripe Tax: full or partial reversal (retried by the finance job on failure)
     note = invoice_service.issue_credit_note(db, payment, refund)
     refund.credit_note_id = note.id
     payment_payables.on_refunded(db, payment, fully)

@@ -664,8 +664,12 @@ def checkout_training(request: Request, training_id: UUID, payload: dict, db: Se
     from app.services.training_service import create_training_checkout_service
     from app.schemas.training_schema import TrainingCheckoutRequest
     # allow dict or typed
+    from app.services import training_holds
     req = TrainingCheckoutRequest(**payload) if isinstance(payload, dict) else payload
-    return create_training_checkout_service(db, training_id, req, current_user=current_user, access_token=extract_access_token(request))
+    order = create_training_checkout_service(db, training_id, req, current_user=current_user, access_token=extract_access_token(request))
+    out = training_holds.order_view(order, training_holds.payment_links(db, [str(order.id)]).get(str(order.id)))
+    out["enrolment_status"] = getattr(order, "enrolment_status", None)
+    return out
 
 @router.get("/{training_id}/orders", summary="List Training Orders")
 def list_training_orders(training_id: UUID, db: Session = Depends(get_db), current_user: dict = Depends(require_training_manager)):

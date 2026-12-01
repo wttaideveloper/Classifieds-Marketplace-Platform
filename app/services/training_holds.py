@@ -68,8 +68,13 @@ def _in_flight(db: Session, order_ids: list[str]) -> set[str]:
 
     if not order_ids:
         return set()
-    rows = db.query(Payment.purchase_id).filter(Payment.purchase_type == "training_order", Payment.purchase_id.in_(order_ids),
-                                                Payment.status.in_(IN_FLIGHT)).all()
+    try:
+        with db.begin_nested():                 # a database without the payments tables must not spoil the caller's transaction
+            rows = db.query(Payment.purchase_id).filter(Payment.purchase_type == "training_order", Payment.purchase_id.in_(order_ids),
+                                                        Payment.status.in_(IN_FLIGHT)).all()
+    except Exception:
+        logger.debug("payments could not be read for training holds", exc_info=True)
+        return set()
     return {r[0] for r in rows}
 
 
@@ -129,8 +134,13 @@ def payment_links(db: Session, order_ids: list[str]) -> dict[str, tuple[str | No
 
     if not order_ids:
         return {}
-    payments = (db.query(Payment).filter(Payment.purchase_type == "training_order", Payment.purchase_id.in_(order_ids))
-                .order_by(Payment.created_at.desc()).all())
+    try:
+        with db.begin_nested():                 # a database without the payments tables: no links, never an error
+            payments = (db.query(Payment).filter(Payment.purchase_type == "training_order", Payment.purchase_id.in_(order_ids))
+                        .order_by(Payment.created_at.desc()).all())
+    except Exception:
+        logger.debug("payments could not be read for training orders", exc_info=True)
+        return {}
     chosen: dict[str, object] = {}
     for p in payments:
         current = chosen.get(p.purchase_id)

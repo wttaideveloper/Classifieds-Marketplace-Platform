@@ -59,6 +59,8 @@ class PaymentRequest(BaseModel):
     return_url: str | None = Field(None, max_length=500, description="Where the gateway sends the customer back after 3-D Secure")
     billing: Billing | None = None
     coupon_code: str | None = Field(None, max_length=40, description="A coupon / promo code (any case). Not for custom payments. 422 with `code` when it cannot be used")
+    quote_key: str | None = Field(None, max_length=80, description="Optional: the `quote_key` of the quote the customer confirmed. 409 quote_expired / quote_invalidated "
+                                                                 "when it ran out or the billing address or tax changed since")
     # custom payments only (a business asking one customer to pay)
     items: list[CustomItem] | None = Field(None, max_length=100)
     item_currency: str | None = Field(None, description="custom: the currency of the item prices")
@@ -120,6 +122,30 @@ class RiskOut(BaseModel):
     reasons: list[str] = Field(default_factory=list)
 
 
+class TaxLineOut(BaseModel):
+    name: str | None = None
+    tax_type: str | None = Field(None, description="CGST, SGST, IGST, VAT, SALES_TAX, GST ...")
+    rate: Money | None = Field(None, description="Percent")
+    amount: Money | None = Field(None, description="Tax, in the currency the customer pays in")
+    taxable_amount: Money | None = None
+    jurisdiction: dict | None = Field(None, description="{country, state, level, name}")
+
+
+class TaxSummary(BaseModel):
+    """The same on POST /payments/quote, POST /payments and GET /payments/{id}. Amounts are in `currency`, the currency the customer pays in."""
+    tax_source: Literal["third_party", "manual_fallback", "manual"] = Field(..., description="third_party = Stripe Tax; manual_fallback = Stripe Tax failed and the manual rules were used; manual = the manual rules are the chosen provider")
+    provider: Literal["stripe_tax", "manual"]
+    calculation_id: str | None = Field(None, description="Stripe Tax calculation (taxcalc_...); null for the manual rules")
+    tax_lines: list[TaxLineOut] = Field(default_factory=list)
+    tax_total: Money
+    subtotal: Money
+    discount: Money
+    grand_total: Money
+    currency: str
+    tax_exempt: bool = False
+    reverse_charge: bool = False
+
+
 class PaymentResponse(BaseModel):
     id: UUID
     status: str
@@ -158,6 +184,7 @@ class PaymentResponse(BaseModel):
     tax_breakdown: list[TaxBreakdownRow] = Field(default_factory=list)
     reverse_charge: bool = False
     is_tax_exempt: bool = False
+    tax: TaxSummary | None = Field(None, description="Tax source, provider, calculation id and tax lines, as calculated when the payment was created (immutable)")
     billing: dict | None = None
     risk: RiskOut | None = Field(None, description="Only for the business and the platform")
     needs_reconciliation: bool = False
@@ -213,6 +240,9 @@ class QuoteResponse(BaseModel):
     discount_amount: Money | None = Field(None, description="What the coupon takes off, item currency, before tax")
     charge_discount: Money | None = Field(None, description="The same in the currency the customer pays in")
     coupon: dict | None = Field(None, description="{code, discount_type, value} of the coupon applied")
+    tax: TaxSummary | None = None
+    quote_expires_at: datetime | None = Field(None, description="UTC. After it, or when the billing address changes, ask for a new quote")
+    quote_key: str | None = Field(None, description="Send it back as `quote_key` on POST /payments: a stale or changed quote is refused (409) instead of charging a different amount")
 
 
 class WebhookAck(BaseModel):

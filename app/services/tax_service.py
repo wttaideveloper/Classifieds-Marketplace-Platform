@@ -93,6 +93,8 @@ def _applicable(rules: list[TaxRule], category: str, ctx: TaxContext, tax_class:
         specific = [r for r in place if (r.applies_to or "").lower() == klass]
         if specific:
             return specific
+        if klass in ("tax_exempt", "zero_rated"):          # an exempt / zero-rated item is never taxed by the general rules
+            return []
     return [r for r in place if (r.applies_to or "").lower() in ("all", category.lower())]
 
 
@@ -220,10 +222,12 @@ def record_transactions(db: Session, payment: Payment, calc: dict, *, charge_per
             row = TaxTransaction(
                 payment_id=payment.id, refund_id=refund_id, tenant_id=payment.tenant_id, tax_rule_id=UUID(str(tax["rule_id"])) if tax.get("rule_id") else None,
                 rule_version=tax.get("rule_version"), tax_type=tax["tax_type"], name=tax["name"],
-                country=jurisdiction.get("country") or "", state=jurisdiction.get("state"), rate=to_decimal(tax["rate"]),
+                country=((tax.get("jurisdiction") or {}).get("country") or jurisdiction.get("country") or "")[:2].upper(),
+                state=(tax.get("jurisdiction") or {}).get("state") or jurisdiction.get("state"), rate=to_decimal(tax["rate"]),
                 taxable_amount=taxable, tax_amount=amount, item_currency=payment.item_currency,
                 tax_amount_charge=quantize(amount * charge_per_item, charge_decimals), charge_currency=payment.charge_currency,
                 is_exempt=bool(calc.get("is_exempt")), is_reverse_charge=bool(tax.get("reverse_charge")),
+                tax_source=calc.get("tax_source") or "manual", provider=calc.get("provider") or "manual",
             )
             db.add(row)
             rows.append(row)
@@ -379,6 +383,8 @@ def register_exemption(db: Session, user_id: UUID, payload) -> TaxExemption:
     row = TaxExemption(
         user_id=user_id, id_type=payload.id_type, number=number, country=payload.country, state=payload.state or check.state,
         legal_name=payload.legal_name, valid_until=payload.valid_until, format_valid=True, status="pending",
+        document_url=getattr(payload, "document_url", None), document_ref=getattr(payload, "document_ref", None), issuer=getattr(payload, "issuer", None),
+        details=getattr(payload, "details", None),
     )
     if settings.TAX_ID_AUTO_APPROVE_VALID_FORMAT and payload.id_type in ("gstin", "vat"):
         row.status, row.review_note, row.reviewed_at = "validated", "Approved automatically: the number has a valid format", datetime.utcnow()
@@ -388,7 +394,10 @@ def register_exemption(db: Session, user_id: UUID, payload) -> TaxExemption:
     return row
 
 
-def decide_exemption(db: Session, actor, exemption_id: UUID, action: str, note: str | None) -> TaxExemption:
+def decide_exemption(db: Session, actor, exemption_id: UUID, action: str, note: str | None, extra: dict | None = None) -> TaxExemption:
+    """Approve, reject or revoke. The reviewer may also record what they read on the certificate (valid_until, document_url, document_ref,
+    issuer, details). An approved certificate makes the customer's quotes and invoices tax exempt (Stripe Tax: taxability_override
+    customer_exempt); an approved GSTIN / VAT number of a business abroad gives reverse charge."""
     row = db.get(TaxExemption, exemption_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Registration not found")
@@ -401,6 +410,9 @@ def decide_exemption(db: Session, actor, exemption_id: UUID, action: str, note: 
         raise HTTPException(status_code=422, detail="Give a note explaining why")
     before = {"status": row.status}
     row.status, row.reviewed_by, row.reviewed_at, row.review_note = target, actor.id, datetime.utcnow(), note
+    for key, value in (extra or {}).items():
+        if value is not None and key in ("valid_until", "document_url", "document_ref", "issuer", "details"):
+            setattr(row, key, value)
     finance_audit.record(db, actor, f"tax_registration_{target}", "tax_exemption", row.id, before=before, after={"status": target, "number": row.number}, reason=note)
     db.commit()
     db.refresh(row)
@@ -461,16 +473,44 @@ def _scope(query, actor, tenant_id: UUID | None):
     return query.filter(TaxTransaction.tenant_id == tenant_id) if tenant_id else query
 
 
+def _tax_type_is(value: str):
+    """CGST, SGST, IGST, VAT, GST, SALES_TAX ("Sales Tax" too): the component's type, or its name (manual CGST / SGST are gst rules named so)."""
+    from sqlalchemy import or_
+
+    wanted = value.strip().upper().replace(" ", "_")
+    return or_(func.upper(TaxTransaction.tax_type) == wanted, func.upper(func.replace(TaxTransaction.name, " ", "_")) == wanted)
+
+
+def _filters(query, *, tax_source: str | None = None, provider: str | None = None, state: str | None = None, tax_exempt: bool | None = None,
+             reverse_charge: bool | None = None, country: str | None = None, tax_type: str | None = None):
+    """tax_source / provider: rows from before Stripe Tax have none and count as manual."""
+    if tax_source:
+        query = query.filter(func.coalesce(TaxTransaction.tax_source, "manual") == tax_source)
+    if provider:
+        query = query.filter(func.coalesce(TaxTransaction.provider, "manual") == provider)
+    if state:
+        query = query.filter(func.lower(TaxTransaction.state) == state.strip().lower())
+    if tax_exempt is not None:
+        query = query.filter(TaxTransaction.is_exempt.is_(tax_exempt))
+    if reverse_charge is not None:
+        query = query.filter(TaxTransaction.is_reverse_charge.is_(reverse_charge))
+    if country:
+        query = query.filter(TaxTransaction.country == country.upper())
+    if tax_type:
+        query = query.filter(_tax_type_is(tax_type))
+    return query
+
+
 def tax_history(db: Session, actor, *, tenant_id: UUID | None = None, payment_id: UUID | None = None, country: str | None = None,
                 tax_type: str | None = None, date_from: datetime | None = None, date_to: datetime | None = None,
-                page: int = 1, page_size: int = 50) -> tuple[list[TaxTransaction], int]:
-    query = _scope(db.query(TaxTransaction), actor, tenant_id)
+                page: int = 1, page_size: int = 50, **filters) -> tuple[list[TaxTransaction], int]:
+    query = _filters(_scope(db.query(TaxTransaction), actor, tenant_id), **filters)
     if payment_id:
         query = query.filter(TaxTransaction.payment_id == payment_id)
     if country:
         query = query.filter(TaxTransaction.country == country.upper())
     if tax_type:
-        query = query.filter(TaxTransaction.tax_type == tax_type)
+        query = query.filter(_tax_type_is(tax_type))
     if date_from:
         query = query.filter(TaxTransaction.created_at >= date_from)
     if date_to:
@@ -480,7 +520,7 @@ def tax_history(db: Session, actor, *, tenant_id: UUID | None = None, payment_id
 
 
 def tax_report(db: Session, actor, *, tenant_id: UUID | None = None, date_from: datetime | None = None, date_to: datetime | None = None,
-               group_by: str = "tax_type") -> dict:
+               group_by: str = "tax_type", **filters) -> dict:
     """Tax collected (net of refunds) grouped by tax_type, country, state, name, month or day, with the amounts in the base currency."""
     query = _scope(db.query(TaxTransaction, Payment.base_rate).join(Payment, Payment.id == TaxTransaction.payment_id), actor, None) \
         if actor.role != "customer" else None
@@ -488,6 +528,7 @@ def tax_report(db: Session, actor, *, tenant_id: UUID | None = None, date_from: 
         raise HTTPException(status_code=403, detail="Tax reports are for merchants and the platform")
     if tenant_id and actor.role == "super_admin":
         query = query.filter(TaxTransaction.tenant_id == tenant_id)
+    query = _filters(query, **filters)
     if date_from:
         query = query.filter(TaxTransaction.created_at >= date_from)
     if date_to:
@@ -497,7 +538,9 @@ def tax_report(db: Session, actor, *, tenant_id: UUID | None = None, date_from: 
     groups: dict = {}
     for tx, base_rate in query.all():
         key_value = {"tax_type": tx.tax_type, "country": tx.country, "state": tx.state or "", "name": tx.name,
-                     "day": tx.created_at.strftime("%Y-%m-%d"), "month": tx.created_at.strftime("%Y-%m")}[group_by]
+                     "day": tx.created_at.strftime("%Y-%m-%d"), "month": tx.created_at.strftime("%Y-%m"), "tax_source": tx.tax_source or "manual",
+                     "provider": tx.provider or "manual", "tax_exempt": str(bool(tx.is_exempt)).lower(),
+                     "reverse_charge": str(bool(tx.is_reverse_charge)).lower()}[group_by]
         bucket = groups.setdefault(key_value, {group_by: key_value, "transactions": 0, "taxable_amount": {}, "tax_amount": {}, "tax_amount_base": Decimal(0),
                                                "reverse_charge_taxable": {}, "exempt_taxable": {}})
         bucket["transactions"] += 1

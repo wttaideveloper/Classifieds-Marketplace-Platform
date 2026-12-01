@@ -254,6 +254,7 @@ class TrainingCreate(BaseModel):
     capacity: str | None = Field(None, description="Participant capacity")
     price: str | None = None
     currency: str | None = Field(None, description="ISO 4217 code of any currency enabled on the platform. Omitted = the platform base currency")
+    tax_class: str | None = Field(None, max_length=50, description="Tax class (GET /tax/classes): standard_product, reduced_product, professional_service, event_ticket, digital_service, tax_exempt, zero_rated")
     promo_price: str | None = None
     coupon_code: str | None = None
     requires_approval: bool = Field(False, description="Provider must approve enrolment")
@@ -334,6 +335,7 @@ class TrainingCreate(BaseModel):
             "capacity": self.capacity,
             "price": self.price,
             "currency": self.currency,
+            "tax_class": self.tax_class,
             "promo_price": self.promo_price,
             "coupon_code": self.coupon_code,
             "requires_approval": self.requires_approval,
@@ -405,6 +407,7 @@ class TrainingUpdate(BaseModel):
     capacity: str | None = None
     price: str | None = None
     currency: str | None = None
+    tax_class: str | None = Field(None, max_length=50, description="Tax class (GET /tax/classes): standard_product, reduced_product, professional_service, event_ticket, digital_service, tax_exempt, zero_rated")
     promo_price: str | None = None
     coupon_code: str | None = None
     requires_approval: bool | None = None
@@ -454,6 +457,7 @@ class TrainingResponse(BaseModel):
     capacity: str | None = None
     price: str | None = None
     currency: str | None = None
+    tax_class: str | None = None
     status: str
     is_deleted: bool | None = None
     created_at: datetime | None = None

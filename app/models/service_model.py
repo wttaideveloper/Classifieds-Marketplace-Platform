@@ -80,6 +80,7 @@ class Service(Base):
     package_price = Column(Float)
 
     currency = Column(String(3), default="USD")
+    tax_class = Column(String(50))                     # standard_product | professional_service | event_ticket ... (GET /tax/classes)
 
     cancellation_policy = Column(Text)
 

@@ -76,6 +76,7 @@ class Pricing:
     discount: Decimal = Decimal(0)              # coupon, item currency, before tax
     charge_discount: Decimal = Decimal(0)       # the same in the currency the customer pays in
     coupon: object | None = None                # coupon_service.Applied
+    billing: dict = field(default_factory=dict)  # what the tax was worked out for
 
 
 def build_pricing(db: Session, payable, billing: dict, charge_currency: str, payer_user_id: UUID | None, *, enforce_age: bool = True,
@@ -101,7 +102,10 @@ def build_pricing(db: Session, payable, billing: dict, charge_currency: str, pay
         customer_is_business=bool(billing.get("is_business")), tenant_id=payable.tenant_id, user_id=payer_user_id,
         prices_include_tax=payable.prices_include_tax,
     )
-    calc = tax_service.calculate(db, items, ctx)
+    from app.services import tax_engine
+
+    calc = tax_engine.calculate_checkout(db, items, ctx, billing=billing, purchase={"purchase_type": payable.purchase_type, "purchase_id": payable.purchase_id,
+                                                                                    "tenant_id": payable.tenant_id})
 
     rate, snapshot = currency_service.rate_between(db, item_currency, charge_currency, enforce_age=enforce_age)
     decimals = currency_service.decimals_for(db, charge_currency)
@@ -113,9 +117,11 @@ def build_pricing(db: Session, payable, billing: dict, charge_currency: str, pay
             amount_c = quantize(comp["tax_amount"] * rate, decimals)
             tax_c += amount_c
             comps.append({**comp, "tax_amount_charge": amount_c, "taxable_amount_charge": net_c})
-            key = (comp["tax_type"], comp["name"], comp["rate"])
-            row = breakdown_map.setdefault(key, {"tax_type": comp["tax_type"], "name": comp["name"], "rate": comp["rate"], "country": country,
-                                                 "state": billing.get("state") or payable.state, "taxable_amount": Decimal(0), "tax_amount": Decimal(0)})
+            where = comp.get("jurisdiction") or {"country": country, "state": billing.get("state") or payable.state,
+                                                  "level": "state" if (billing.get("state") or payable.state) else "country"}
+            key = (comp["tax_type"], comp["name"], comp["rate"], where.get("country"), where.get("state"))
+            row = breakdown_map.setdefault(key, {"tax_type": comp["tax_type"], "name": comp["name"], "rate": comp["rate"], "country": where.get("country") or country,
+                                                 "state": where.get("state"), "jurisdiction": where, "taxable_amount": Decimal(0), "tax_amount": Decimal(0)})
             row["taxable_amount"] += net_c
             row["tax_amount"] += amount_c
         lines.append({
@@ -136,8 +142,61 @@ def build_pricing(db: Session, payable, billing: dict, charge_currency: str, pay
         calc=calc, charge_currency=charge_currency, rate=rate, rate_snapshot=snapshot, base_rate=base_rate, base_currency=base, subtotal=subtotal, tax=tax,
         total=total, base_total=quantize(total * base_rate, currency_service.decimals_for(db, base)), lines=lines,
         breakdown=list(breakdown_map.values()), decimals=decimals, warnings=calc.get("warnings", []),
-        discount=discount, charge_discount=quantize(discount * rate, decimals) if coupon is not None else Decimal(0), coupon=coupon,
+        discount=discount, charge_discount=quantize(discount * rate, decimals) if coupon is not None else Decimal(0), coupon=coupon, billing=dict(billing),
     )
+
+
+def tax_snapshot(db: Session, pricing: Pricing, billing: dict, tenant_id) -> dict:
+    """What decided the tax, kept with the payment and copied onto its invoice, so a later rate or rule change never alters it."""
+    from app.models.payment_model import MerchantTaxProfile
+    from app.services import tax_engine
+
+    calc = pricing.calc
+    profile = db.get(MerchantTaxProfile, tenant_id) if tenant_id else None
+    return {
+        "provider": calc.get("provider") or "manual", "tax_source": calc.get("tax_source") or "manual", "calculation_id": calc.get("calculation_id"),
+        "provider_mode": calc.get("provider_mode"), "tax_lines": tax_engine.tax_lines(pricing.breakdown), "tax_currency": pricing.charge_currency,
+        "tax_exempt": bool(calc.get("is_exempt")), "reverse_charge": bool(calc.get("reverse_charge")), "fallback_reason": calc.get("fallback_reason"),
+        "customer_tax": {"is_business": bool(billing.get("is_business")), "tax_id": billing.get("tax_id"), "country": billing.get("country"), "state": billing.get("state")},
+        "merchant_tax": {"tax_id": profile.tax_id, "tax_id_type": profile.tax_id_type, "country": profile.country, "state": profile.state,
+                         "is_tax_registered": profile.is_tax_registered} if profile is not None else None,
+        "calculated_at": _now().replace(microsecond=0).isoformat() + "Z",
+    }
+
+
+def quote_expires_at(db: Session, pricing: Pricing) -> datetime:
+    from app.services import tax_config, tax_engine
+
+    return tax_engine.quote_expiry(pricing.calc, ttl_minutes=int(tax_config.current(db).get("quote_ttl_minutes") or 30))
+
+
+def quote_key(payable, billing: dict, pricing: Pricing, expires_at: datetime) -> str:
+    """Ties a quote to what decided its price. Changing the billing address, tax id, currency, coupon or the tax itself gives another key."""
+    import hashlib
+
+    epoch = int(expires_at.replace(tzinfo=None).timestamp()) if expires_at.tzinfo else int((expires_at - datetime(1970, 1, 1)).total_seconds())
+    parts = [payable.purchase_type, payable.purchase_id, pricing.charge_currency, format(pricing.tax, "f"), format(pricing.total, "f"),
+             getattr(getattr(pricing.coupon, "coupon", None), "code", "") or ""]
+    parts += [str(billing.get(k) or "").strip().lower() for k in ("country", "state", "postal_code", "address_line1", "tax_id", "is_business")]
+    digest = hashlib.sha256(("|".join(parts) + f"|{epoch}").encode()).hexdigest()[:24]
+    return f"{epoch}.{digest}"
+
+
+def check_quote_key(key: str | None, payable, billing: dict, pricing: Pricing) -> None:
+    """Optional on POST /payments: the quote the customer saw. An expired quote, or one whose billing address or tax changed since, is refused (409)
+    so the app shows the new price first."""
+    if not key:
+        return
+    try:
+        epoch = int(key.split(".", 1)[0])
+    except ValueError:
+        raise HTTPException(status_code=422, detail={"code": "quote_invalid", "message": "quote_key is not a key returned by POST /payments/quote"})
+    expires = datetime(1970, 1, 1) + timedelta(seconds=epoch)
+    if expires <= _now():
+        raise HTTPException(status_code=409, detail={"code": "quote_expired", "message": "The price shown has expired. Get a new quote"})
+    if quote_key(payable, billing, pricing, expires) != key:
+        raise HTTPException(status_code=409, detail={"code": "quote_invalidated",
+                                                     "message": "The billing details or the tax changed since the quote. Check the new price and confirm again"})
 
 
 def _coupon_for(db: Session, body, payable, payer, *, lock: bool = False):
@@ -298,6 +357,7 @@ def _create(db: Session, actor, payable, body, *, key: str | None, attempt_no: i
     applied = _coupon_for(db, body, payable, payer, lock=True)          # locks the coupon row until this payment is saved: its last use goes to one customer
     pricing = build_pricing(db, payable, billing, charge_currency, payer, coupon=applied)
     _check_payable_amount(db, pricing)
+    check_quote_key(getattr(body, "quote_key", None), payable, billing, pricing)
     saved = _saved_method(db, actor, getattr(body, "saved_method_id", None), provider)
     payment_routing.require_usable(provider, gateway_source)            # no silent fallback: an unusable gateway refuses the payment
     risk = payment_risk.assess(db, user_id=payer, email=payable.payer_email, base_amount=pricing.base_total, charge_currency=charge_currency, billing=billing)
@@ -311,7 +371,8 @@ def _create(db: Session, actor, payable, body, *, key: str | None, attempt_no: i
         exchange_rate=pricing.rate, base_currency=pricing.base_currency, base_total=pricing.base_total, base_rate=pricing.base_rate,
         rate_snapshot=finance_audit.jsonable(pricing.rate_snapshot), billing=billing, lines=finance_audit.jsonable(pricing.lines),
         tax_details=finance_audit.jsonable({"calc": pricing.calc, "breakdown": pricing.breakdown, "reverse_charge": pricing.calc["reverse_charge"],
-                                            "is_exempt": pricing.calc["is_exempt"], "note": pricing.calc["note"], "warnings": pricing.warnings}),
+                                            "is_exempt": pricing.calc["is_exempt"], "note": pricing.calc["note"], "warnings": pricing.warnings,
+                                            **tax_snapshot(db, pricing, billing, payable.tenant_id)}),
         risk_score=risk.score, risk_decision=risk.decision, risk_reasons=risk.reasons, expires_at=_now() + PAYABLE_LINK_LIFETIME,
         extra={"description": payable.description, "payable": payment_payables.to_stored(payable), "created_by": actor.id, "gateway_source": gateway_source,
                **({"coupon": {"code": applied.coupon.code, "coupon_id": str(applied.coupon.id), "discount_type": applied.coupon.discount_type,
@@ -440,6 +501,9 @@ def finalize_success(db: Session, payment: Payment) -> None:
     payment.captured_at = payment.captured_at or _now()
     calc = (payment.tax_details or {}).get("calc") or {}
     tax_service.record_transactions(db, payment, calc, charge_per_item=to_decimal(payment.exchange_rate))
+    from app.services import tax_engine
+
+    tax_engine.record_transaction(db, payment)            # Stripe Tax: the tax is recorded for filing (retried by the finance job on failure)
     invoice_service.issue_for_payment(db, payment)
     payment_payables.on_paid(db, payment)
     if (payment.extra or {}).get("coupon"):

@@ -10,8 +10,9 @@ from app.db.database import get_db
 from app.schemas.payment_report_schema import TaxReportOut
 from app.schemas.tax_schema import (
     ExemptionCreate, ExemptionDecision, ExemptionListResponse, ExemptionResponse, MerchantTaxProfileBody, MerchantTaxProfileResponse,
-    TaxCalcRequest, TaxCalcResponse, TaxHistoryResponse, TaxRuleBody, TaxRuleChange, TaxRuleListResponse, TaxRuleResponse,
-    TaxTransactionResponse, ValidateIdRequest, ValidateIdResponse,
+    TaxCalcRequest, TaxCalcResponse, TaxClassList, TaxHistoryResponse, TaxProviderConfigBody, TaxProviderConfigResponse, TaxProviderEventList,
+    TaxProviderEventOut, TaxRuleBody, TaxRuleChange, TaxRuleListResponse, TaxRuleResponse, TaxTestRequest, TaxTestResponse, TaxTransactionResponse,
+    ValidateIdRequest, ValidateIdResponse,
 )
 from app.services import currency_service, finance_audit, payment_export
 from app.services import tax_service as svc
@@ -89,22 +90,31 @@ def calculate_tax(payload: TaxCalcRequest = Body(...), db: Session = Depends(get
             description="FR-TAX-09. The tax of completed payments (refunds appear as negative rows). A customer sees their own, a merchant their business's, the platform all.")
 def get_tax_history(
     tenant_id: UUID | None = Query(None, description="Super Admin only"), payment_id: UUID | None = Query(None), country: str | None = Query(None, min_length=2, max_length=2),
-    tax_type: str | None = Query(None), date_from: datetime | None = Query(None), date_to: datetime | None = Query(None),
+    tax_type: str | None = Query(None, description="CGST, SGST, IGST, GST, VAT, SALES_TAX ..."), date_from: datetime | None = Query(None), date_to: datetime | None = Query(None),
+    tax_source: Literal["third_party", "manual_fallback", "manual"] | None = Query(None), provider: Literal["stripe_tax", "manual"] | None = Query(None),
+    state: str | None = Query(None), tax_exempt: bool | None = Query(None), reverse_charge: bool | None = Query(None),
     page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500), db: Session = Depends(get_db), actor: PayActor = Depends(get_pay_actor),
 ):
     rows, total = svc.tax_history(db, actor, tenant_id=tenant_id, payment_id=payment_id, country=country, tax_type=tax_type,
-                                  date_from=date_from, date_to=date_to, page=page, page_size=page_size)
+                                  date_from=date_from, date_to=date_to, page=page, page_size=page_size, tax_source=tax_source, provider=provider,
+                                  state=state, tax_exempt=tax_exempt, reverse_charge=reverse_charge)
     return TaxHistoryResponse(items=[TaxTransactionResponse.model_validate(r) for r in rows], total=total, page=page, page_size=page_size)
 
 
 @router.get("/reports", summary="Tax report", responses={200: {"model": TaxReportOut, "description": "Tax collected, net of refunds, grouped by `group_by`."}},
-            description="FR-TAX-08. Tax collected, net of refunds, grouped by tax_type, country, state, name, month or day. `format=csv` downloads it (Content-Type text/csv). A business sees its own, a Super Admin all (`tenant_id` narrows).")
+            description="FR-TAX-08. Tax collected, net of refunds, grouped by tax_type, country, state, name, month, day, tax_source, provider, tax_exempt or reverse_charge, "
+                        "and filtered by any of them. Provider failures are listed by GET /tax/provider-logs. `format=csv` downloads it (Content-Type text/csv). A business sees its own, a Super Admin all (`tenant_id` narrows).")
 def get_tax_report(
-    group_by: Literal["tax_type", "country", "state", "name", "month", "day"] = Query("tax_type"), tenant_id: UUID | None = Query(None, description="Super Admin only"),
+    group_by: Literal["tax_type", "country", "state", "name", "month", "day", "tax_source", "provider", "tax_exempt", "reverse_charge"] = Query("tax_type"),
+    tenant_id: UUID | None = Query(None, description="Super Admin only"),
     date_from: datetime | None = Query(None), date_to: datetime | None = Query(None), format: Literal["json", "csv"] = Query("json"),
+    tax_source: Literal["third_party", "manual_fallback", "manual"] | None = Query(None), provider: Literal["stripe_tax", "manual"] | None = Query(None),
+    country: str | None = Query(None, min_length=2, max_length=2), state: str | None = Query(None), tax_type: str | None = Query(None),
+    tax_exempt: bool | None = Query(None), reverse_charge: bool | None = Query(None),
     db: Session = Depends(get_db), actor: PayActor = Depends(require_merchant_or_admin),
 ):
-    report = svc.tax_report(db, actor, tenant_id=tenant_id, date_from=date_from, date_to=date_to, group_by=group_by)
+    report = svc.tax_report(db, actor, tenant_id=tenant_id, date_from=date_from, date_to=date_to, group_by=group_by, tax_source=tax_source, provider=provider,
+                            country=country, state=state, tax_type=tax_type, tax_exempt=tax_exempt, reverse_charge=reverse_charge)
     if format == "csv":
         rows = [{**r, "tax_amount_base": r["tax_amount_base"]} for r in report["rows"]]
         return payment_export.csv_response(rows, [group_by, "transactions", "taxable_amount", "tax_amount", "tax_amount_base", "reverse_charge_taxable", "exempt_taxable"], "tax-report.csv")
@@ -140,7 +150,8 @@ def list_exemptions(
 @router.patch("/exemptions/{exemption_id}", response_model=ExemptionResponse, summary="Approve, reject or revoke a registration (Super Admin)",
               description="Rejecting or revoking needs a note.")
 def decide_exemption(exemption_id: UUID, payload: ExemptionDecision = Body(...), db: Session = Depends(get_db), actor: PayActor = Depends(require_super_admin)):
-    return svc.decide_exemption(db, actor, exemption_id, payload.action, payload.note)
+    extra = payload.model_dump(include={"valid_until", "document_url", "document_ref", "issuer", "details"}, exclude_none=True)
+    return svc.decide_exemption(db, actor, exemption_id, payload.action, payload.note, extra)
 
 
 # ---------------------------------------------------------------- merchant tax profile
@@ -165,3 +176,104 @@ def get_merchant_profile(tenant_id: UUID | None = Query(None, description="Super
 def save_merchant_profile(payload: MerchantTaxProfileBody = Body(...), tenant_id: UUID | None = Query(None, description="Super Admin only"),
                           db: Session = Depends(get_db), actor: PayActor = Depends(require_merchant_or_admin)):
     return svc.save_profile(db, actor, _profile_tenant(actor, tenant_id), payload)
+
+
+# ---------------------------------------------------------------- tax provider (Platform Admin -> Tax & Payment Settings)
+
+@router.get("/provider-config", response_model=TaxProviderConfigResponse, summary="Tax provider settings (Super Admin)",
+            description="Who calculates tax (`stripe_tax` or `manual`), the mode, the fallback policy, the platform's registrations, the supported customer countries "
+                        "and the tax class -> Stripe tax code map. The Stripe key stays in the server environment: only whether it is set and its mode are shown.")
+def get_provider_config(db: Session = Depends(get_db), _a: PayActor = Depends(require_super_admin)):
+    from app.services import tax_config
+
+    return tax_config.view(db)
+
+
+@router.put("/provider-config", response_model=TaxProviderConfigResponse, summary="Change the tax provider settings (Super Admin)",
+            description="Only the fields sent change. `provider: stripe_tax` needs a Stripe key on the server whose mode matches `mode` (422 otherwise). "
+                        "`fallback_policy`: manual_fallback (a matching /tax/rules rule is used when Stripe Tax fails; Finance is alerted) or block_checkout "
+                        "(503 tax_calculation_unavailable). Audited.")
+def save_provider_config(payload: TaxProviderConfigBody = Body(...), db: Session = Depends(get_db), actor: PayActor = Depends(require_super_admin)):
+    from app.services import tax_config
+
+    return tax_config.save(db, actor, payload)
+
+
+@router.post("/provider-config/test", response_model=TaxTestResponse, summary="Try a tax calculation before activating (Super Admin)",
+             description="Runs one sample line through the provider (`provider` to try Stripe Tax before activating it) and returns the full breakdown: tax_source, "
+                         "provider, calculation_id, tax_lines, tax_total, tax_exempt, reverse_charge. `tax_id` (with is_business) is treated as an approved "
+                         "registration and `tax_exempt` as an approved certificate. Nothing is saved, nothing is charged and no alert is sent.")
+def test_provider_config(payload: TaxTestRequest = Body(...), db: Session = Depends(get_db), _a: PayActor = Depends(require_super_admin)):
+    from decimal import Decimal
+
+    from app.models.payment_model import TaxExemption
+    from app.services import tax_config, tax_engine
+
+    currency = payload.currency.strip().upper()
+    currency_service.require_active_currency(db, currency)
+    klass = tax_config.clean_class(db, payload.tax_class)
+    ctx = svc.build_context(db, currency=currency, customer_country=payload.country, customer_state=payload.state, customer_tax_id=None,
+                            customer_is_business=payload.is_business, tenant_id=payload.tenant_id, user_id=None, prices_include_tax=payload.prices_include_tax)
+    if payload.tenant_id is None:
+        ctx.warnings = [w for w in ctx.warnings if w != "supplier_tax_profile_missing"]
+        config = tax_config.current(db)
+        ctx.supplier_country, ctx.supplier_state = config.get("registration_country"), config.get("registration_state")
+    if payload.is_business and payload.tax_id:
+        ctx.customer_registration = TaxExemption(id_type="gstin" if payload.country == "IN" else "vat", number=payload.tax_id.strip().upper(),
+                                                 country=payload.country, status="validated")
+    if payload.tax_exempt:
+        ctx.customer_exemption = TaxExemption(id_type="exemption_certificate", number="TEST", country=payload.country, status="validated")
+    unit = (payload.amount / payload.quantity).quantize(Decimal("0.0001"))
+    item = svc.TaxItemIn(unit_amount=unit, quantity=payload.quantity, category=(tax_config.TAX_CLASSES.get(klass or "", {}).get("default_for") or ("service",))[0],
+                         description="Test item", ref="line-1", tax_class=klass)
+    try:
+        calc = tax_engine.calculate_checkout(db, [item], ctx, billing={"postal_code": payload.postal_code, "address_line1": payload.address_line1, "city": payload.city},
+                                             provider=payload.provider, allow_fallback=payload.allow_fallback, log=False)
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {"code": "error", "message": str(exc.detail)}
+        return TaxTestResponse(ok=False, currency=currency, provider=payload.provider or tax_config.current(db)["provider"], error=detail)
+    finally:
+        db.rollback()
+    return TaxTestResponse(ok=True, tax_source=calc["tax_source"], provider=calc["provider"], provider_mode=calc.get("provider_mode"),
+                           calculation_id=calc.get("calculation_id"), currency=currency, subtotal=calc["subtotal"], tax_total=calc["tax_total"], grand_total=calc["total"],
+                           tax_exempt=bool(calc["is_exempt"]), reverse_charge=bool(calc["reverse_charge"]), tax_lines=finance_audit.jsonable(calc["tax_lines"]),
+                           lines=finance_audit.jsonable(calc["lines"]), warnings=calc.get("warnings") or [])
+
+
+@router.get("/classes", response_model=TaxClassList, summary="The tax classes a product, service, event or training can have",
+            description="Each class with its Stripe Tax product tax code (txcd_...). Send `tax_class` on create / update of a product, service, event or training "
+                        "(an unknown class -> 422 invalid_tax_class). With `require_tax_class` on, a paid checkout of an item without one is refused (422 tax_class_missing).")
+def list_tax_classes(db: Session = Depends(get_db), _a: PayActor = Depends(get_pay_actor)):
+    from app.services import tax_config
+
+    return tax_config.classes_view(db)
+
+
+@router.get("/provider-logs", response_model=TaxProviderEventList, summary="Tax provider failures (Super Admin)",
+            description="Every time Stripe Tax failed: `fallback_used` (the manual rules priced the checkout), `blocked` (the checkout was refused), "
+                        "`transaction_failed` / `reversal_failed` (recording for filing failed; the finance job retries).")
+def tax_provider_logs(
+    event: Literal["fallback_used", "blocked", "transaction_failed", "reversal_failed"] | None = Query(None), error_code: str | None = Query(None),
+    country: str | None = Query(None, min_length=2, max_length=2), tenant_id: UUID | None = Query(None), date_from: datetime | None = Query(None),
+    date_to: datetime | None = Query(None), page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500), db: Session = Depends(get_db),
+    _a: PayActor = Depends(require_super_admin),
+):
+    from app.models.payment_model import TaxProviderEvent
+
+    query = db.query(TaxProviderEvent)
+    if event:
+        query = query.filter(TaxProviderEvent.event == event)
+    if error_code:
+        query = query.filter(TaxProviderEvent.error_code == error_code)
+    if country:
+        query = query.filter(TaxProviderEvent.country == country.upper())
+    if tenant_id:
+        query = query.filter(TaxProviderEvent.tenant_id == tenant_id)
+    if date_from:
+        query = query.filter(TaxProviderEvent.created_at >= date_from)
+    if date_to:
+        query = query.filter(TaxProviderEvent.created_at <= date_to)
+    total = query.count()
+    rows = query.order_by(TaxProviderEvent.created_at.desc(), TaxProviderEvent.id).offset((page - 1) * page_size).limit(page_size).all()
+    return TaxProviderEventList(items=[TaxProviderEventOut.model_validate(r) for r in rows], total=total, page=page, page_size=page_size)
+

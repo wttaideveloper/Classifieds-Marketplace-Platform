@@ -79,6 +79,7 @@ class Event(Base):
     pricing_type = Column(String(20), default="free", nullable=False, index=True)
     price = Column(String(50))
     currency = Column(String(3), default="INR")
+    tax_class = Column(String(50))                     # standard_product | professional_service | event_ticket ... (GET /tax/classes)
     ticket_types = Column(JSONB, default=list)
     # Backend-generated id of the Base Price default ticket (see app/utils/event_default_ticket.py), an option
     # independent of ticket_types. Nullable: existing Events are never backfilled automatically

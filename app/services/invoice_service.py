@@ -106,6 +106,25 @@ def _notes(payment: Payment) -> str | None:
     return ". ".join(notes) or None
 
 
+SNAPSHOT_KEYS = ("provider", "tax_source", "calculation_id", "provider_mode", "tax_lines", "tax_currency", "tax_exempt", "reverse_charge", "fallback_reason",
+                 "customer_tax", "merchant_tax", "calculated_at", "stripe_tax_transaction_id")
+
+
+def snapshot_of(payment: Payment) -> dict:
+    """The tax snapshot the payment kept (older payments: what can be read from their tax details)."""
+    details = payment.tax_details or {}
+    out = {key: details.get(key) for key in SNAPSHOT_KEYS}
+    out["provider"] = out["provider"] or "manual"
+    out["tax_source"] = out["tax_source"] or "manual"
+    out["tax_exempt"] = bool(details.get("tax_exempt", details.get("is_exempt")))
+    out["reverse_charge"] = bool(details.get("reverse_charge"))
+    if not out["tax_lines"]:
+        from app.services import tax_engine
+
+        out["tax_lines"] = tax_engine.tax_lines(details.get("breakdown") or [])
+    return out
+
+
 def issue_for_payment(db: Session, payment: Payment) -> Invoice:
     """The invoice of a paid payment. Called once, inside the transaction that marks the payment paid."""
     existing = db.query(Invoice).filter(Invoice.payment_id == payment.id, Invoice.doc_type == "invoice").first()
@@ -132,7 +151,7 @@ def issue_for_payment(db: Session, payment: Payment) -> Invoice:
         status="issued", currency=payment.charge_currency, item_currency=payment.item_currency, base_currency=payment.base_currency, exchange_rate=rate,
         base_rate=payment.base_rate, subtotal=payment.charge_subtotal, tax_total=payment.charge_tax, total=payment.charge_total, base_total=payment.base_total,
         lines=lines, tax_breakdown=(payment.tax_details or {}).get("breakdown", []), billing=payment.billing, supplier=_supplier(db, payment.tenant_id),
-        notes=_notes(payment), template_id=template["id"], issued_at=_now(), created_by="system",
+        notes=_notes(payment), template_id=template["id"], issued_at=_now(), created_by="system", tax_snapshot=snapshot_of(payment),
     )
     db.add(invoice)
     db.flush()
@@ -164,7 +183,8 @@ def issue_credit_note(db: Session, payment: Payment, refund) -> Invoice:
         base_total=quantize(amount * to_decimal(payment.base_rate), currency_service.decimals_for(db, payment.base_currency)),
         lines=[{"description": f"Refund against invoice {parent.number}" + (f": {refund.reason}" if refund.reason else ""), "category": "refund", "quantity": 1,
                 "unit_price": format(subtotal, "f"), "net": format(subtotal, "f"), "tax": format(tax_part, "f"), "gross": format(amount, "f"), "taxes": []}],
-        tax_breakdown=breakdown, billing=parent.billing, supplier=parent.supplier, notes=f"Credit note for {'full' if refund.refund_type == 'full' else 'partial'} refund",
+        tax_breakdown=breakdown, billing=parent.billing, supplier=parent.supplier,
+        tax_snapshot={**(parent.tax_snapshot or snapshot_of(payment)), "refund_id": str(refund.id), "tax_reversal_id": refund.tax_reversal_id}, notes=f"Credit note for {'full' if refund.refund_type == 'full' else 'partial'} refund",
         reason=refund.reason, template_id=parent.template_id, issued_at=_now(), created_by="system",
     )
     db.add(note)

@@ -63,6 +63,8 @@ def _validate_references(db: Session, enterprise_id: UUID, location_id: UUID | N
 def create_service_service(db: Session, service_data, *, access=None):
     validate_catalog_write(db, service_data.enterprise_id, service_data.tenant_id, access)
     currency_service.apply_listing_currency(db, service_data, creating=True)
+    from app.services import tax_config as _tax_config
+    _tax_config.apply_tax_class(db, service_data)
     _validate_references(db, service_data.enterprise_id, service_data.location_id)
     return ServiceResponse.model_validate(
         map_service_write(create_service(db, service_data))
@@ -131,6 +133,8 @@ def update_service_service(db: Session, service_id: UUID, update_data, *, access
 
     validate_catalog_write(db, service.enterprise_id, update_data.tenant_id, access)
     currency_service.apply_listing_currency(db, update_data, creating=False)
+    from app.services import tax_config as _tax_config
+    _tax_config.apply_tax_class(db, update_data)
     location_id = update_data.location_id if update_data.location_id is not None else service.location_id
     _validate_references(db, service.enterprise_id, location_id)
     _check_capacity_not_below_bookings(db, service, update_data)

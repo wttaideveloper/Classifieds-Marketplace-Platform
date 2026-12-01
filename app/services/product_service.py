@@ -63,6 +63,8 @@ def _validate_references(db: Session, enterprise_id: UUID, location_id: UUID | N
 def create_product_service(db: Session, product_data, *, access=None):
     validate_catalog_write(db, product_data.enterprise_id, product_data.tenant_id, access)
     currency_service.apply_listing_currency(db, product_data, creating=True)
+    from app.services import tax_config as _tax_config
+    _tax_config.apply_tax_class(db, product_data)
     _validate_references(db, product_data.enterprise_id, product_data.location_id)
     return ProductResponse.model_validate(
         map_product_write(create_product(db, product_data))
@@ -131,6 +133,8 @@ def update_product_service(db: Session, product_id: UUID, update_data, *, access
 
     validate_catalog_write(db, product.enterprise_id, update_data.tenant_id, access)
     currency_service.apply_listing_currency(db, update_data, creating=False)
+    from app.services import tax_config as _tax_config
+    _tax_config.apply_tax_class(db, update_data)
     location_id = update_data.location_id if update_data.location_id is not None else product.location_id
     _validate_references(db, product.enterprise_id, location_id)
 

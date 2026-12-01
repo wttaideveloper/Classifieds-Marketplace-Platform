@@ -52,6 +52,8 @@ class InvoiceResponse(BaseModel):
     tax_breakdown: list[InvoiceTaxRow] = Field(default_factory=list)
     billing: dict | None = None
     supplier: dict | None = None
+    tax_snapshot: dict | None = Field(None, description="Immutable: provider, tax_source, calculation_id, tax_lines, tax_exempt, reverse_charge, customer / merchant tax ids "
+                                                         "and the Stripe Tax transaction, as they were when the invoice was issued")
     notes: str | None = None
     reason: str | None = None
     issued_at: datetime
