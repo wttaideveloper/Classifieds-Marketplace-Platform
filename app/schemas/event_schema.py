@@ -262,6 +262,7 @@ class EventCreate(BaseModel):
     pricing_type: str = Field("free", description="free|paid")
     price: str | None = Field(None, description="Price")
     currency: str | None = Field(None, description="ISO 4217 code of any currency enabled on the platform. Omitted = the platform base currency")
+    tax_class: str | None = Field(None, max_length=50, description="Tax class (GET /tax/classes): standard_product, reduced_product, professional_service, event_ticket, digital_service, tax_exempt, zero_rated")
     ticket_types: list[EventTicketType] | list | None = Field(None, description="Ticket types with price/capacity/early-bird/promo")
     capacity: str | None = Field(None, description="Capacity")
     min_participants: str | None = None
@@ -426,6 +427,7 @@ class EventCreate(BaseModel):
             "pricing_type": self.pricing_type,
             "price": self.price,
             "currency": self.currency,
+            "tax_class": self.tax_class,
             "ticket_types": self._normalize_ticket_types(),
             "capacity": self.capacity,
             "min_participants": self.min_participants,
@@ -470,6 +472,7 @@ class EventUpdate(BaseModel):
     pricing_type: str | None = None
     price: str | None = None
     currency: str | None = None
+    tax_class: str | None = Field(None, max_length=50, description="Tax class (GET /tax/classes): standard_product, reduced_product, professional_service, event_ticket, digital_service, tax_exempt, zero_rated")
     ticket_types: list | None = None
     capacity: str | None = None
     min_participants: str | None = None
@@ -606,6 +609,7 @@ class EventResponse(BaseModel):
     pricing_type: str | None = Field(None, description="Stored Event pricing type: free|paid")
     price: str | None = None
     currency: str | None = None
+    tax_class: str | None = None
     ticket_types: list | None = Field(None, description=(
         "Configured tickets. On GET /events/{id} each also carries read-only inventory: sold_count, "
         "remaining_capacity (configured capacity minus sold; null = unlimited), sold_out (configured remaining is 0) "

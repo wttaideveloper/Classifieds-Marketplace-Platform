@@ -112,6 +112,8 @@ def create_training_service(db: Session, data, current_user: dict | None = None)
     _validate(db, data.enterprise_id, data.location_id, current_user)
     from app.services import currency_service
     currency_service.apply_listing_currency(db, data, creating=True)
+    from app.services import tax_config as _tax_config
+    _tax_config.apply_tax_class(db, data)
     payload = data.to_model_data()
     payload.update(form_meta)
     from app.services.training_curriculum import normalize_authoring
@@ -257,6 +259,8 @@ def update_training_service(db: Session, tid: UUID, data, current_user: dict | N
     _validate(db, obj.enterprise_id, lid)
     from app.services import currency_service
     currency_service.apply_listing_currency(db, data, creating=False)
+    from app.services import tax_config as _tax_config
+    _tax_config.apply_tax_class(db, data)
     final_delivery_mode = data.delivery_mode if getattr(data, "delivery_mode", None) is not None else obj.delivery_mode
     final_venue = data.venue if getattr(data, "venue", None) is not None else obj.venue
     final_meeting_link = data.meeting_link if getattr(data, "meeting_link", None) is not None else obj.meeting_link
@@ -2606,7 +2610,7 @@ def create_training_enrol_service(db: Session, tid: UUID, payload: dict, coupon_
         TrainingEnrolment.participant_email == participant_email,
         TrainingEnrolment.status.in_(ENROLMENT_CAPACITY_STATUSES),
     ).first()
-    if existing:
+    if existing and existing.status in ENROLMENT_CAPACITY_STATUSES:
         raise HTTPException(status_code=400, detail="Already enrolled on this training")
     # capacity — when full, optionally auto-add the learner to the waitlist
     if t.capacity:
@@ -2848,9 +2852,8 @@ def create_training_checkout_service(db: Session, tid: UUID, payload, current_us
         )
     except Exception:
         pass
-    out = training_holds.order_view(order)
-    out["enrolment_status"] = enrol.status
-    return out
+    order.enrolment_status = enrol.status          # shown by the endpoint (training_holds.order_view)
+    return order
 
 
 def _training_currency(db: Session, training) -> str:

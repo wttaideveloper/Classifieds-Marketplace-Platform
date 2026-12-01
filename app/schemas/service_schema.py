@@ -95,6 +95,7 @@ class ServiceCreate(BaseModel):
     duration_minutes: int = Field(..., description="Duration in minutes")
     price: float = Field(..., description="Service price")
     currency: str | None = Field(None, description="ISO 4217 code of any currency enabled on the platform. Omitted = the platform base currency")
+    tax_class: str | None = Field(None, max_length=50, description="Tax class (GET /tax/classes): standard_product, reduced_product, professional_service, event_ticket, digital_service, tax_exempt, zero_rated")
     availability: list[AvailabilityScheduleEntry] | None = Field(
         default_factory=list,
         description="Weekly availability schedule.",
@@ -182,6 +183,7 @@ class ServiceCreate(BaseModel):
             "service_price": self.price if self.price is not None else self.service_price,
             "duration": self.duration_minutes if self.duration_minutes is not None else self.duration,
             "currency": self.currency,
+            "tax_class": self.tax_class,
             "availability_schedule": schedule_payload,
             "availability_status": self.availability_status,
             "status": self.status,
@@ -220,6 +222,7 @@ class ServiceUpdate(BaseModel):
     duration_minutes: int | None = None
     price: float | None = None
     currency: str | None = None
+    tax_class: str | None = Field(None, max_length=50, description="Tax class (GET /tax/classes): standard_product, reduced_product, professional_service, event_ticket, digital_service, tax_exempt, zero_rated")
     availability: list[AvailabilityScheduleEntry] | None = None
     status: EntityStatus | None = None
     service_description: str | None = None
@@ -326,6 +329,7 @@ class ServiceResponse(BaseModel):
     duration_minutes: int
     price: float
     currency: str | None
+    tax_class: str | None = None
     availability: list[AvailabilityScheduleEntry] | None = None
     status: EntityStatus
     service_description: str | None = None

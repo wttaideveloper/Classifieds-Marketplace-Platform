@@ -492,6 +492,8 @@ def create_event_service(db: Session, event_data, current_user: dict | None = No
     form_meta = apply_form_configuration_to_event_data(db, event_data, current_user or {})
     from app.services import currency_service
     currency_service.apply_listing_currency(db, event_data, creating=True)
+    from app.services import tax_config as _tax_config
+    _tax_config.apply_tax_class(db, event_data)
     # Resolve enterprise_id from authenticated tenant if not provided
     if not event_data.enterprise_id and current_user:
         tenant_id = current_user.get("tenant_id") or current_user.get("tenant_id_claim")
@@ -727,6 +729,8 @@ def update_event_service(db: Session, event_id: UUID, update_data, current_user:
         raise HTTPException(status_code=400, detail="Status cannot be changed via PUT. Use PATCH /{event_id}/status.")
     from app.services import currency_service
     currency_service.apply_listing_currency(db, update_data, creating=False)
+    from app.services import tax_config as _tax_config
+    _tax_config.apply_tax_class(db, update_data)
 
     fields = update_data.model_fields_set
     _normalize_update_datetimes_to_event_zone(event, update_data)

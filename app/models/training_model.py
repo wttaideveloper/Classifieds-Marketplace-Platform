@@ -78,6 +78,7 @@ class Training(Base):
     capacity = Column(String(50))
     price = Column(String(50))
     currency = Column(String(3), default="INR")
+    tax_class = Column(String(50))                     # standard_product | professional_service | event_ticket ... (GET /tax/classes)
     promo_price = Column(String(50))
     coupon_code = Column(String(50))
     requires_approval = Column(Boolean, default=False)

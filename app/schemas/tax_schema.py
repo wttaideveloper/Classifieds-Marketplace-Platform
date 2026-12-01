@@ -213,6 +213,17 @@ class ExemptionCreate(BaseModel):
     state: str | None = Field(None, max_length=60)
     legal_name: str | None = Field(None, max_length=255)
     valid_until: date | None = None
+    document_url: str | None = Field(None, max_length=1000, description="Link to the uploaded certificate / registration document (https). Never base64")
+    document_ref: str | None = Field(None, max_length=120, description="The certificate's own number or reference")
+    issuer: str | None = Field(None, max_length=255, description="Who issued the certificate")
+    details: dict | None = Field(None, description="Other certificate metadata, e.g. {scope, categories, notes}")
+
+    @field_validator("document_url")
+    @classmethod
+    def _url(cls, value):
+        if value and not value.strip().lower().startswith(("https://", "http://")):
+            raise ValueError("document_url must be a link (https://...). Upload the file first; never send it inline")
+        return value.strip() if value else value
 
     @field_validator("country")
     @classmethod
@@ -223,6 +234,19 @@ class ExemptionCreate(BaseModel):
 class ExemptionDecision(BaseModel):
     action: Literal["approve", "reject", "revoke"]
     note: str | None = Field(None, max_length=255)
+    valid_until: date | None = Field(None, description="Optional: the expiry the reviewer read on the certificate")
+    document_url: str | None = Field(None, max_length=1000, description="Link to the uploaded certificate / registration document (https). Never base64")
+    document_ref: str | None = Field(None, max_length=120, description="The certificate's own number or reference")
+    issuer: str | None = Field(None, max_length=255, description="Who issued the certificate")
+    details: dict | None = Field(None, description="Other certificate metadata, e.g. {scope, categories, notes}")
+
+    @field_validator("document_url")
+    @classmethod
+    def _url(cls, value):
+        if value and not value.strip().lower().startswith(("https://", "http://")):
+            raise ValueError("document_url must be a link (https://...). Upload the file first; never send it inline")
+        return value.strip() if value else value
+
 
 
 class ExemptionResponse(BaseModel):
@@ -241,6 +265,10 @@ class ExemptionResponse(BaseModel):
     reviewed_by: str | None = None
     reviewed_at: datetime | None = None
     review_note: str | None = None
+    document_url: str | None = None
+    document_ref: str | None = None
+    issuer: str | None = None
+    details: dict | None = None
     created_at: datetime
 
 
@@ -291,11 +319,170 @@ class TaxTransactionResponse(BaseModel):
     charge_currency: str
     is_exempt: bool
     is_reverse_charge: bool
+    tax_source: str | None = Field(None, description="third_party | manual_fallback | manual (older rows: null = manual)")
+    provider: str | None = Field(None, description="stripe_tax | manual")
     created_at: datetime
 
 
 class TaxHistoryResponse(BaseModel):
     items: list[TaxTransactionResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+# ---------------------------------------------------------------- tax provider (Platform Admin -> Tax & Payment Settings)
+
+class TaxRegistration(BaseModel):
+    country: str = Field(..., description="Two-letter country code")
+    state: str | None = Field(None, max_length=60, description="For a state-level registration (US state, Indian state)")
+    type: str = Field(..., max_length=30, description="gstin | eu_vat | gb_vat | us_sales_tax | other")
+    number: str | None = Field(None, max_length=60)
+    valid_until: date | None = Field(None, description="Finance is told TAX_REGISTRATION_EXPIRY_NOTICE_DAYS before it")
+
+    @field_validator("country")
+    @classmethod
+    def _c(cls, value):
+        return _country(value)
+
+
+class TaxProviderConfigBody(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"example": {
+        "provider": "stripe_tax", "mode": "test", "fallback_policy": "manual_fallback", "registration_country": "IN", "registration_state": "Karnataka",
+        "registrations": [{"country": "IN", "type": "gstin", "number": "29ABCDE1234F1Z5", "valid_until": "2027-03-31"}],
+        "supported_countries": ["IN", "GB", "DE", "US"], "require_tax_class": True}})
+
+    provider: Literal["stripe_tax", "manual"] | None = Field(None, description="stripe_tax = Stripe Tax first; manual = the /tax/rules only")
+    mode: Literal["test", "live"] | None = Field(None, description="Must match the Stripe key on the server")
+    fallback_policy: Literal["manual_fallback", "block_checkout"] | None = None
+    timeout_seconds: int | None = Field(None, ge=2, le=30)
+    registration_country: str | None = None
+    registration_state: str | None = Field(None, max_length=60)
+    registrations: list[TaxRegistration] | None = None
+    supported_countries: list[str] | None = Field(None, description="Customer countries checkout accepts; [] = every country")
+    require_tax_class: bool | None = Field(None, description="true: a paid checkout of an item without a tax_class is refused (422 tax_class_missing)")
+    tax_codes: dict[str, str | None] | None = Field(None, description="{tax class: Stripe tax code (txcd_...)}; only the classes sent change")
+    quote_ttl_minutes: int | None = Field(None, ge=5, le=1440)
+
+    @field_validator("registration_country")
+    @classmethod
+    def _rc(cls, value):
+        return _country(value) if value else value
+
+    @field_validator("supported_countries")
+    @classmethod
+    def _sc(cls, value):
+        return [_country(v) for v in value] if value is not None else value
+
+    @field_validator("tax_codes")
+    @classmethod
+    def _codes(cls, value):
+        for name, code in (value or {}).items():
+            if code is not None and not str(code).startswith("txcd_"):
+                raise ValueError(f"{name}: a Stripe tax code starts with txcd_")
+        return value
+
+
+class TaxProviderConfigResponse(BaseModel):
+    provider: str
+    mode: str
+    fallback_policy: str
+    timeout_seconds: int
+    registration_country: str | None = None
+    registration_state: str | None = None
+    registrations: list[dict] = Field(default_factory=list)
+    supported_countries: list[str] = Field(default_factory=list)
+    require_tax_class: bool
+    tax_codes: dict[str, str | None]
+    quote_ttl_minutes: int
+    stripe_key_set: bool = Field(..., description="Whether a Stripe key is on the server. The key itself is never returned")
+    stripe_key_mode: str | None = Field(None, description="test | live | unknown, read from the key's prefix")
+    stripe_key_source: str | None = Field(None, description="Which server setting holds it: STRIPE_TAX_SECRET_KEY or STRIPE_SECRET_KEY")
+    editable: bool = True
+    secret_note: str
+    warnings: list[str] = Field(default_factory=list)
+
+
+class TaxTestRequest(BaseModel):
+    model_config = ConfigDict(json_schema_extra={"example": {"country": "IN", "state": "Karnataka", "postal_code": "560001", "tax_class": "professional_service",
+                                                              "amount": "1000.00", "currency": "INR", "is_business": False}})
+
+    country: str
+    state: str | None = Field(None, max_length=60)
+    postal_code: str | None = Field(None, max_length=20)
+    address_line1: str | None = Field(None, max_length=255)
+    city: str | None = Field(None, max_length=100)
+    tax_class: str | None = Field(None, max_length=50)
+    amount: Decimal = Field(..., gt=0, description="Line total, before tax unless prices_include_tax")
+    quantity: int = Field(1, ge=1, le=1000)
+    currency: str = Field(..., min_length=3, max_length=3)
+    is_business: bool = False
+    tax_id: str | None = Field(None, max_length=60, description="Treated as an approved registration for the test")
+    tax_exempt: bool = Field(False, description="Simulate a customer with an approved exemption certificate")
+    tenant_id: UUID | None = Field(None, description="A business whose tax profile is the origin; omitted = the platform registration")
+    prices_include_tax: bool = False
+    provider: Literal["stripe_tax", "manual"] | None = Field(None, description="Test a provider before activating it; omitted = the active one")
+    allow_fallback: bool = Field(False, description="false (default) shows Stripe Tax's own answer or error, without the manual fallback")
+
+    @field_validator("country")
+    @classmethod
+    def _c(cls, value):
+        return _country(value)
+
+
+class TaxTestResponse(BaseModel):
+    ok: bool
+    tax_source: str | None = None
+    provider: str | None = None
+    provider_mode: str | None = None
+    calculation_id: str | None = None
+    currency: str
+    subtotal: Money | None = None
+    tax_total: Money | None = None
+    grand_total: Money | None = None
+    tax_exempt: bool = False
+    reverse_charge: bool = False
+    tax_lines: list[dict] = Field(default_factory=list)
+    lines: list[dict] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    error: dict | None = Field(None, description="{code, message} when the calculation failed")
+
+
+class TaxClassOut(BaseModel):
+    tax_class: str
+    label: str
+    stripe_tax_code: str | None = None
+    stripe_tax_code_name: str | None = None
+    code_confirmed: bool = Field(..., description="false: Finance must confirm the Stripe code before Stripe Tax is used live")
+    zero_tax: bool
+    default_for: list[str] = Field(default_factory=list, description="Used for these modules' items when they have no tax class (only while require_tax_class is off)")
+
+
+class TaxClassList(BaseModel):
+    items: list[TaxClassOut]
+    require_tax_class: bool
+
+
+class TaxProviderEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    provider: str
+    event: str
+    error_code: str | None = None
+    message: str | None = None
+    mode: str | None = None
+    country: str | None = None
+    state: str | None = None
+    tenant_id: UUID | None = None
+    payment_id: UUID | None = None
+    purchase_type: str | None = None
+    purchase_id: str | None = None
+    created_at: datetime
+
+
+class TaxProviderEventList(BaseModel):
+    items: list[TaxProviderEventOut]
     total: int
     page: int
     page_size: int

@@ -125,6 +125,10 @@ class TaxExemption(Base):
     reviewed_by = Column(String(100))
     reviewed_at = Column(DateTime)
     review_note = Column(String(255))
+    document_url = Column(Text)                                    # the exemption certificate / registration document (a hosted file, never base64)
+    document_ref = Column(String(120))                             # the certificate's own number or reference
+    issuer = Column(String(255))                                   # who issued it
+    details = Column(JSONB)                                        # other certificate metadata (scope, categories ...)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     __table_args__ = (UniqueConstraint("user_id", "id_type", "number", name="uq_pay_tax_exemption"),)
@@ -153,6 +157,8 @@ class TaxTransaction(Base):
     charge_currency = Column(String(3), nullable=False)
     is_exempt = Column(Boolean, nullable=False, default=False)
     is_reverse_charge = Column(Boolean, nullable=False, default=False)
+    tax_source = Column(String(20), nullable=True, index=True)                # third_party | manual_fallback | manual (null on older rows = manual)
+    provider = Column(String(20), nullable=True, index=True)                  # stripe_tax | manual
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 
 
@@ -331,6 +337,7 @@ class Invoice(Base):
     tax_breakdown = Column(JSONB)
     billing = Column(JSONB)
     supplier = Column(JSONB)
+    tax_snapshot = Column(JSONB)                                             # immutable: provider, tax_source, calculation_id, tax_lines, exempt / reverse charge, tax ids
     notes = Column(Text)
     reason = Column(String(255))
     template_id = Column(UUID(as_uuid=True), nullable=True)
@@ -363,6 +370,8 @@ class Refund(Base):
     gateway_refund_id = Column(String(120))
     credit_note_id = Column(UUID(as_uuid=True), nullable=True)
     tax_refunded = Column(MONEY, nullable=False, default=0)                  # charge currency
+    tax_reversal_id = Column(String(120))                                    # the Stripe Tax reversal (tax_...), when the payment was taxed by Stripe Tax
+    tax_reversal_status = Column(String(16))                                 # recorded | pending_retry
     decided_by = Column(String(100))
     decided_at = Column(DateTime)
     decision_reason = Column(String(500))
@@ -497,4 +506,24 @@ class FinanceAuditLog(Base):
     before = Column(JSONB)
     after = Column(JSONB)
     reason = Column(String(500))
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class TaxProviderEvent(Base):
+    """A tax provider failure: the checkout used the manual fallback, was blocked, or a Stripe Tax transaction / reversal could not be recorded."""
+    __tablename__ = "pay_tax_provider_events"
+
+    id = _id()
+    provider = Column(String(20), nullable=False, default="stripe_tax")
+    event = Column(String(24), nullable=False, index=True)                  # fallback_used | blocked | transaction_failed | reversal_failed
+    error_code = Column(String(60))
+    message = Column(String(500))
+    mode = Column(String(8))
+    country = Column(String(2))
+    state = Column(String(60))
+    tenant_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    payment_id = Column(UUID(as_uuid=True), nullable=True)
+    purchase_type = Column(String(20))
+    purchase_id = Column(String(64))
+    details = Column(JSONB)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)

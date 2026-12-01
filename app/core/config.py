@@ -203,6 +203,9 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_SECRET: str = ""
     RAZORPAY_WEBHOOK_SECRET: str = ""
     STRIPE_SECRET_KEY: str = ""
+    # Stripe Tax: its own key when set, else STRIPE_SECRET_KEY. The provider, mode and fallback are set with PUT /tax/provider-config.
+    STRIPE_TAX_SECRET_KEY: str = ""
+    TAX_REGISTRATION_EXPIRY_NOTICE_DAYS: int = 30           # Finance is told this many days before a tax registration expires
     STRIPE_WEBHOOK_SECRET: str = ""
     # Signs the test gateway's webhooks; only used while PAYMENT_GATEWAY=test.
     TEST_GATEWAY_WEBHOOK_SECRET: str = "test-webhook-secret"

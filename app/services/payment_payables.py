@@ -164,10 +164,11 @@ def _event_order(db: Session, actor, body) -> Payable:
         raise HTTPException(status_code=409, detail="This order is not waiting for payment")
     event = order.event
     parts = [("Event registration", order.ticket_subtotal), ("Meals", order.meal_subtotal), ("Accommodation", order.accommodation_subtotal)]
-    lines = [PayLine(f"{label}: {event.title}" if event else label, to_decimal(value, Decimal(0)), 1, "event") for label, value in parts
+    klass = clean_tax_class(getattr(event, "tax_class", None))
+    lines = [PayLine(f"{label}: {event.title}" if event else label, to_decimal(value, Decimal(0)), 1, "event", klass) for label, value in parts
              if value is not None and to_decimal(value, Decimal(0)) > 0]
     if not lines:
-        lines = [PayLine(f"Registration: {event.title}" if event else "Event registration", to_decimal(order.amount, Decimal(0)), 1, "event")]
+        lines = [PayLine(f"Registration: {event.title}" if event else "Event registration", to_decimal(order.amount, Decimal(0)), 1, "event", klass)]
     country, state = business_place(db, getattr(event, "location_id", None), getattr(event, "enterprise_id", None)) if event else (None, None)
     return Payable(
         country=country, state=state,
@@ -205,7 +206,8 @@ def _service_order(db: Session, actor, body) -> Payable:
     return Payable(
         purchase_type="service_order", purchase_id=str(booking.id), tenant_id=booking.tenant_id, payer_user_id=booking.customer_user_id,
         payer_email=booking.customer_email or actor.email, currency=_currency(booking.currency, getattr(service, "currency", None)),
-        lines=[PayLine(f"{name} ({booking.reference or str(booking.id)[:8]})", (amount / participants).quantize(Decimal("0.0001")), participants, "service")],
+        lines=[PayLine(f"{name} ({booking.reference or str(booking.id)[:8]})", (amount / participants).quantize(Decimal("0.0001")), participants, "service",
+                      clean_tax_class(getattr(service, "tax_class", None)))],
         description=f"Booking {booking.reference or str(booking.id)[:8]}: {name}", country=country, state=state,
     )
 
@@ -237,7 +239,7 @@ def _training_order(db: Session, actor, body) -> Payable:
     return Payable(
         purchase_type="training_order", purchase_id=str(order.id), tenant_id=tenant, payer_user_id=actor.user_uuid if actor.role == "customer" else None,
         payer_email=(order.participant_email or "").strip().lower() or actor.email, currency=_currency(order.currency, getattr(training, "currency", None)),
-        lines=[PayLine(f"Training: {title}", (amount / quantity).quantize(Decimal("0.0001")), quantity, "training")], description=f"Training: {title}",
+        lines=[PayLine(f"Training: {title}", (amount / quantity).quantize(Decimal("0.0001")), quantity, "training", clean_tax_class(getattr(training, "tax_class", None)))], description=f"Training: {title}",
         country=country, state=state,
     )
 

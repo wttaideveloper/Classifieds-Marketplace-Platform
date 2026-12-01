@@ -18,6 +18,28 @@ def _q(db: Session, value, code: str):
     return None if value is None else quantize(to_decimal(value), currency_service.decimals_for(db, code))
 
 
+def _tax_summary(db: Session, *, source: str | None, provider: str | None, calculation_id, lines: list, currency: str, tax, subtotal, discount, total,
+                 exempt: bool, reverse: bool) -> dict:
+    from app.services import tax_engine
+
+    return {"tax_source": source or "manual", "provider": provider or "manual", "calculation_id": calculation_id,
+            "tax_lines": [{**l, "amount": _q(db, l.get("amount"), currency) if l.get("amount") is not None else None,
+                           "taxable_amount": _q(db, l.get("taxable_amount"), currency) if l.get("taxable_amount") is not None else None} for l in lines],
+            "tax_total": _q(db, tax, currency), "subtotal": _q(db, subtotal, currency), "discount": _q(db, discount or 0, currency),
+            "grand_total": _q(db, total, currency), "currency": currency, "tax_exempt": bool(exempt), "reverse_charge": bool(reverse)}
+
+
+def payment_tax(db: Session, payment: Payment) -> dict:
+    from app.services import tax_engine
+
+    details = payment.tax_details or {}
+    lines = details.get("tax_lines") or tax_engine.tax_lines(details.get("breakdown") or [])
+    discount = ((payment.extra or {}).get("coupon") or {}).get("charge_discount") or 0
+    return _tax_summary(db, source=details.get("tax_source"), provider=details.get("provider"), calculation_id=details.get("calculation_id"), lines=lines,
+                        currency=payment.charge_currency, tax=payment.charge_tax, subtotal=payment.charge_subtotal, discount=discount, total=payment.charge_total,
+                        exempt=details.get("is_exempt"), reverse=details.get("reverse_charge"))
+
+
 def payment_response(db: Session, payment: Payment, actor) -> PaymentResponse:
     manager = actor.is_super_admin or (actor.role == "merchant" and payment.tenant_id == actor.tenant_id)
     details = payment.tax_details or {}
@@ -39,12 +61,15 @@ def payment_response(db: Session, payment: Payment, actor) -> PaymentResponse:
         billing=payment.billing, risk=RiskOut(score=payment.risk_score, decision=payment.risk_decision, reasons=payment.risk_reasons or []) if manager else None,
         needs_reconciliation=bool(payment.needs_reconciliation), expires_at=payment.expires_at, authorized_at=payment.authorized_at, captured_at=payment.captured_at,
         failed_at=payment.failed_at, cancelled_at=payment.cancelled_at, created_at=payment.created_at, updated_at=payment.updated_at,
-        actions=payment_service.actions_for(actor, payment), coupon=(payment.extra or {}).get("coupon"),
+        actions=payment_service.actions_for(actor, payment), coupon=(payment.extra or {}).get("coupon"), tax=payment_tax(db, payment),
     )
 
 
-def quote_response(db: Session, pricing, payable) -> QuoteResponse:
+def quote_response(db: Session, pricing, payable, billing: dict | None = None) -> QuoteResponse:
+    from app.services import tax_engine
+
     calc = pricing.calc
+    expires = payment_service.quote_expires_at(db, pricing)
     updated = currency_service.rate_updated_at(db, payable.currency, pricing.charge_currency)
     row = currency_service.get_currency(db, pricing.charge_currency)
     return QuoteResponse(
@@ -57,6 +82,10 @@ def quote_response(db: Session, pricing, payable) -> QuoteResponse:
         discount_amount=pricing.discount if pricing.coupon is not None else None, charge_discount=pricing.charge_discount if pricing.coupon is not None else None,
         coupon={"code": pricing.coupon.coupon.code, "discount_type": pricing.coupon.coupon.discount_type, "value": format(pricing.coupon.coupon.value, "f")}
         if pricing.coupon is not None else None,
+        tax=_tax_summary(db, source=calc.get("tax_source"), provider=calc.get("provider"), calculation_id=calc.get("calculation_id"),
+                         lines=tax_engine.tax_lines(pricing.breakdown), currency=pricing.charge_currency, tax=pricing.tax, subtotal=pricing.subtotal,
+                         discount=pricing.charge_discount, total=pricing.total, exempt=calc.get("is_exempt"), reverse=calc.get("reverse_charge")),
+        quote_expires_at=expires, quote_key=payment_service.quote_key(payable, billing or pricing.billing, pricing, expires),
     )
 
 
