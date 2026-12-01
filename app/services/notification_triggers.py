@@ -311,19 +311,22 @@ def notify_registration_confirmation(db: Session, event, reg):
     )
 
 
-def notify_single_cancellation(db: Session, event, reg):
+def notify_single_cancellation(db: Session, event, reg, reason: str | None = None, by_organizer: bool = False):
     title = f"Registration Cancelled: {event.title}"
     msg = f"Hi {reg.participant_name}, your registration for {event.title} has been cancelled."
+    if by_organizer:
+        msg = f"Your registration for {event.title} has been cancelled by the organizer." + (f" Reason: {reason}" if reason else "")
     _safe_notify(
         db, title, msg, "event_cancelled", event.tenant_id,
-        {"event_id": str(event.id), "registration_id": str(reg.id)},
+        {"event_id": str(event.id), "registration_id": str(reg.id), "cancelled_by": "merchant" if by_organizer else "customer",
+         **({"reason": reason} if reason else {})},
         participant_email=reg.participant_email, channels=["in_app", "push", "email", "sms"],
     )
 
 
-def notify_event_cancelled(db: Session, event, previous_status: str):
+def notify_event_cancelled(db: Session, event, previous_status: str, reason: str | None = None):
     title = f"Event Cancelled: {event.title}"
-    msg = f"Event {event.title} has been cancelled (was {previous_status})."
+    msg = f"Event {event.title} has been cancelled (was {previous_status})." + (f" Reason: {reason}" if reason else "")
     _safe_notify(
         db, title, msg, "event_cancelled", event.tenant_id,
         {"event_id": str(event.id), "previous_status": previous_status},

@@ -2741,26 +2741,68 @@ def list_my_enrolments_service(db: Session, email: str, status_filter: str | Non
     return out
 
 
-def cancel_training_enrol_service(db: Session, tid: UUID, enrol_id: UUID, participant_email: str | None = None, access_token: str | None = None):
+def cancel_training_enrol_service(db: Session, tid: UUID, enrol_id: UUID, participant_email: str | None = None, access_token: str | None = None,
+                                  *, reason: str | None = None, by_staff: bool = False, actor_id: str | None = None):
+    """The learner cancels their own enrolment, or the business cancels one learner (`by_staff`, reason required: 422
+    CANCELLATION_REASON_REQUIRED). A business cancellation ("Cancelled by Merchant") refunds the training order in full when it was paid
+    online, closes an unpaid one, marks one paid outside the payments module refund_requested, and tells the learner why. The seat is
+    released and the waitlist moves up; learning history is kept."""
+    from datetime import datetime as _dt
     from app.models.training_model import TrainingEnrolment
+    reason = (reason or "").strip() or None
     q=db.query(TrainingEnrolment).filter(TrainingEnrolment.id==enrol_id, TrainingEnrolment.training_id==tid)
     if participant_email: q=q.filter(TrainingEnrolment.participant_email==participant_email)
     e=q.first()
     if not e: raise HTTPException(404, "Enrolment not found")
+    if by_staff and not reason and e.status != "cancelled":
+        raise HTTPException(status_code=422, detail={"code": "CANCELLATION_REASON_REQUIRED",
+                                                     "message": "Enter the reason for cancelling this enrolment. The learner will see it"})
     if e.status=="cancelled": return e
     e.status = "cancelled"
+    e.cancel_reason, e.cancelled_at, e.cancelled_by, e.cancelled_by_role = reason, _dt.utcnow(), actor_id, "merchant" if by_staff else "customer"
     db.commit()
     db.refresh(e)
+    refund = _settle_training_order_after_merchant_cancel(db, e, f"Enrolment cancelled by the organiser: {reason}") if by_staff else None
     promoted = _promote_waitlist(db, tid, access_token)
     try:
         from app.services import training_notifications
-        training_notifications.notify_enrolment_cancelled(_get_training_or_404(db, tid), e)
+        training_notifications.notify_enrolment_cancelled(_get_training_or_404(db, tid), e, reason=reason if by_staff else None)
     except Exception:
         pass
-    result = {"id": str(e.id), "status": e.status}
+    result = {"id": str(e.id), "status": e.status, "cancelled_by": f"cancelled_by_{e.cancelled_by_role}", "cancel_reason": e.cancel_reason, "refund": refund}
     if promoted:
         result["waitlist_promoted"] = promoted
     return result
+
+
+def _settle_training_order_after_merchant_cancel(db: Session, enrolment, reason: str):
+    import logging
+    from sqlalchemy import func
+    from app.models.training_model import TrainingOrder
+    from app.services import booking_refunds
+    order = (db.query(TrainingOrder).filter(TrainingOrder.enrolment_id == enrolment.id).order_by(TrainingOrder.created_at.desc()).first()
+             or db.query(TrainingOrder).filter(TrainingOrder.training_id == enrolment.training_id, TrainingOrder.enrolment_id.is_(None),
+                                               func.lower(TrainingOrder.participant_email) == (enrolment.participant_email or "").strip().lower(),
+                                               TrainingOrder.status.notin_(("cancelled", "refunded", "expired")))
+                                       .order_by(TrainingOrder.created_at.desc()).first())
+    if order is None or order.status in ("cancelled", "refunded", "expired"):
+        return None
+    try:
+        refund = booking_refunds.refund_purchase(db, "training_order", order.id, reason=reason)
+        if refund is None:
+            from decimal import Decimal as _D
+            if order.payment_status in ("pending", "failed"):
+                order.status, order.payment_status, order.hold_expires_at = "cancelled", "cancelled", None
+            elif _D(str(order.amount or "0")) > 0 and order.payment_status != "refunded":
+                order.status = "refund_requested"
+            else:
+                order.status = "cancelled"
+            db.commit()
+        return refund
+    except Exception:
+        db.rollback()
+        logging.getLogger(__name__).exception("could not settle training order %s after a cancellation", order.id)
+        return None
 
 def approve_training_enrol_service(db: Session, tid: UUID, enrol_id: UUID, action: str, reason: str | None = None, current_user: dict | None = None, access_token: str | None = None):
     from app.models.training_model import TrainingEnrolment

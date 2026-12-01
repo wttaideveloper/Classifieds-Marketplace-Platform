@@ -977,7 +977,7 @@ class TestDashboard:
         event = accommodation_event(env)
         registration = make_registration(env.db, event, "a@example.com", accommodation_selections=["private-room"])
         assert accommodation_counts(env, event)["private-room"] == 1
-        assert owner_client(env).delete(f"{API}/{event.id}/registrations/{registration.id}").status_code == 200
+        assert owner_client(env).delete(f"{API}/{event.id}/registrations/{registration.id}", params={"reason": "Organizer cancelled"}).status_code == 200
         assert accommodation_counts(env, event)["private-room"] == 0
 
     def test_a_refunded_registration_stops_counting(self, env):

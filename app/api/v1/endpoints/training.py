@@ -590,6 +590,9 @@ def list_enrolments(training_id: UUID, db: Session=Depends(get_db), current_user
             "checked_in_at": r.checked_in_at.isoformat() if r.checked_in_at else None,
             "checked_out_at": r.checked_out_at.isoformat() if r.checked_out_at else None,
             "created_at": r.created_at.isoformat(),
+            "cancel_reason": r.cancel_reason,
+            "cancelled_at": r.cancelled_at.isoformat() if r.cancelled_at else None,
+            "cancelled_by": f"cancelled_by_{r.cancelled_by_role}" if r.status == "cancelled" and r.cancelled_by_role else None,
             **extras[r.id],
         }
         for r in rows
@@ -618,15 +621,37 @@ def download_notes_pdf(training_id: UUID, db: Session = Depends(get_db), current
         headers={"Content-Disposition": f"attachment; filename=training_{training_id}_notes.pdf"},
     )
 
-@router.delete("/{training_id}/enrolments/{enrol_id}", summary="Cancel enrolment — access-expiry & waitlist")
-def cancel_enrol(request: Request, training_id: UUID, enrol_id: UUID, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+@router.delete("/{training_id}/enrolments/{enrol_id}", summary="Cancel enrolment — access-expiry & waitlist",
+               description="The learner cancels their own enrolment, or the business cancels one learner. The business must give `reason` (422 "
+                           "CANCELLATION_REASON_REQUIRED): the enrolment becomes cancelled_by_merchant, the order is fully refunded when it was paid "
+                           "online (`refund`), the learner is told why, and the seat goes to the waitlist. Also POST .../cancel with the reason in the body.")
+def cancel_enrol(request: Request, training_id: UUID, enrol_id: UUID, reason: str | None = Query(None, max_length=500), db: Session = Depends(get_db),
+                 current_user: dict = Depends(get_current_user)):
+    return _cancel_enrolment(request, training_id, enrol_id, reason, db, current_user)
+
+
+@router.post("/{training_id}/enrolments/{enrol_id}/cancel", summary="Cancel enrolment (with a reason in the body)",
+             description="Body `{\"reason\": \"...\"}`; required when the business cancels. See DELETE /{training_id}/enrolments/{enrol_id}.")
+def cancel_enrol_with_reason(request: Request, training_id: UUID, enrol_id: UUID, payload: dict = Body(default_factory=dict), db: Session = Depends(get_db),
+                             current_user: dict = Depends(get_current_user)):
+    reason = payload.get("reason") if isinstance(payload, dict) else None
+    return _cancel_enrolment(request, training_id, enrol_id, str(reason)[:500] if reason else None, db, current_user)
+
+
+def _cancel_enrolment(request: Request, training_id: UUID, enrol_id: UUID, reason: str | None, db: Session, current_user: dict):
+    from app.models.training_model import TrainingEnrolment
     from app.services.training_service import cancel_training_enrol_service
-    email=current_user.get("email")
-    # allow staff to cancel any enrolment — but only within their own tenant's training
+    email = (current_user.get("email") or "").strip().lower()
+    # allow staff to cancel any enrolment — but only within their own tenant's training. A member of staff cancelling their own
+    # enrolment is a learner cancelling.
     if current_user.get("role") in ["admin","provider","super_admin"]:
-        _require_tenant_ownership_if_staff(request, training_id, db, current_user)
-        return cancel_training_enrol_service(db, training_id, enrol_id, access_token=extract_access_token(request))
-    return cancel_training_enrol_service(db, training_id, enrol_id, participant_email=email, access_token=extract_access_token(request))
+        own = db.query(TrainingEnrolment).filter(TrainingEnrolment.id == enrol_id, TrainingEnrolment.training_id == training_id).first()
+        if own is None or (own.participant_email or "").strip().lower() != email:
+            _require_tenant_ownership_if_staff(request, training_id, db, current_user)
+            return cancel_training_enrol_service(db, training_id, enrol_id, access_token=extract_access_token(request), reason=reason, by_staff=True,
+                                                 actor_id=str(current_user.get("id")) if current_user.get("id") else None)
+    return cancel_training_enrol_service(db, training_id, enrol_id, participant_email=current_user.get("email"), access_token=extract_access_token(request),
+                                         reason=reason, actor_id=str(current_user.get("id")) if current_user.get("id") else None)
 
 @router.post("/{training_id}/enrolments/{enrol_id}/approve", summary="Approve/Reject enrolment with optional reason")
 def approve_enrol(request: Request, training_id: UUID, enrol_id: UUID, payload: dict, db: Session = Depends(get_db), current_user: dict = Depends(require_training_manager)):

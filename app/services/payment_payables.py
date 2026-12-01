@@ -306,7 +306,9 @@ def on_paid(db: Session, payment) -> None:
             from app.models.event_aux_models import EventOrder
 
             order = db.get(EventOrder, UUID(payment.purchase_id))
-            if order is not None:
+            if order is not None and order.status in ("cancelled", "refunded", "refund_requested"):
+                _paid_without_fulfilment(payment, f"the event order is {order.status}")      # cancelled meanwhile: flagged for refund
+            elif order is not None:
                 order.payment_status = "confirmed"
                 order.payment_provider = "marketplace"
     except Exception:

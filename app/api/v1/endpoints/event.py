@@ -551,7 +551,7 @@ def update_status(
     # Tenant ownership (an active Platform Super Admin passes across tenants). Runs before any
     # transition, so a cross-tenant caller can neither change nor probe another tenant's event.
     require_event_owner(db, event_id, current_user, access_token=token, include_deleted=True)
-    return update_event_status_service(db, event_id, payload.status, current_user, access_token=token)
+    return update_event_status_service(db, event_id, payload.status, current_user, notes=payload.reason, access_token=token)
 
 
 @router.post("/{event_id}/unpublish", response_model=EventResponse, status_code=status.HTTP_200_OK, summary="Unpublish Event")
@@ -616,11 +616,27 @@ def register(request: Request, event_id: UUID, payload: EventRegistrationCreate,
     return create_registration_service(db, event_id, payload, current_user, extract_access_token(request))
 
 
-@router.delete("/{event_id}/registrations/{reg_id}", summary="Cancel Registration")
-def cancel_registration(request: Request, event_id: UUID, reg_id: UUID, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+@router.delete("/{event_id}/registrations/{reg_id}", summary="Cancel Registration",
+               description="The attendee cancels their own registration, or the organizer cancels one attendee. The organizer must give `reason` "
+                           "(422 CANCELLATION_REASON_REQUIRED): the registration becomes cancelled_by_merchant, the seat is released, the order is fully "
+                           "refunded when it was paid online (`refund`) and the attendee is told the reason. Other attendees are not affected. "
+                           "The same as POST /{event_id}/registrations/{reg_id}/cancel.")
+def cancel_registration(request: Request, event_id: UUID, reg_id: UUID, reason: str | None = Query(None, max_length=500), db: Session = Depends(get_db),
+                        current_user: dict = Depends(get_current_user)):
     from app.services.event_service import cancel_registration_service
 
-    return cancel_registration_service(db, event_id, reg_id, current_user, access_token=extract_access_token(request))
+    return cancel_registration_service(db, event_id, reg_id, current_user, access_token=extract_access_token(request), reason=reason)
+
+
+@router.post("/{event_id}/registrations/{reg_id}/cancel", summary="Cancel Registration (with a reason in the body)",
+             description="Body `{\"reason\": \"...\"}`; required when the organizer cancels. See DELETE /{event_id}/registrations/{reg_id}.")
+def cancel_registration_with_reason(request: Request, event_id: UUID, reg_id: UUID, payload: dict = Body(default_factory=dict), db: Session = Depends(get_db),
+                                    current_user: dict = Depends(get_current_user)):
+    from app.services.event_service import cancel_registration_service
+
+    reason = payload.get("reason") if isinstance(payload, dict) else None
+    return cancel_registration_service(db, event_id, reg_id, current_user, access_token=extract_access_token(request),
+                                       reason=str(reason)[:500] if reason else None)
 
 
 @router.get(
