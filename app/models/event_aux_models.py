@@ -36,6 +36,10 @@ class EventRegistration(Base):
     # Accommodation option ids (Event.accommodation) the attendee selected (Phase 2.7): a JSON list of strings in the event's
     # option order. NULL = none selected, which is every row that predates the column.
     accommodation_selections = Column(JSONB, nullable=True)
+    cancel_reason = Column(Text, nullable=True)                 # required when the business cancels
+    cancelled_at = Column(DateTime, nullable=True)
+    cancelled_by = Column(String(100), nullable=True)           # the user id who cancelled
+    cancelled_by_role = Column(String(20), nullable=True)       # customer | merchant | system (whole event / training cancelled)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     event = relationship("Event", backref="registrations")

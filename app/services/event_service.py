@@ -982,9 +982,13 @@ def update_event_status_service(db: Session, event_id: UUID, new_status: str, cu
     if new_status == "cancelled":
         try:
             from app.services.notification_triggers import notify_event_cancelled
-            notify_event_cancelled(db, event, previous)
+            notify_event_cancelled(db, event, previous, reason=notes)
         except Exception:
             pass
+        try:   # after the attendees were told: cancel their registrations, release holds, refund paid orders
+            cancel_all_registrations(db, event, reason=notes, actor=_actor_id(current_user))
+        except Exception:
+            logger.exception("cancelling the registrations of event %s failed", event.id)
     from app.services.meeting_service import on_event_status
     on_event_status(db, event, previous, new_status)
     return EventResponse.model_validate(map_event_write(event))
@@ -3083,8 +3087,15 @@ def batch_checkin_service(db: Session, event_id: UUID, participants: list, curre
 # ---- Waitlist Auto-Promote ----
 
 
-def cancel_registration_service(db: Session, event_id: UUID, reg_id: UUID, current_user: dict, access_token: str | None = None):
-    """Cancel a registration: by the participant themself or by staff who own the Event."""
+def cancel_registration_service(db: Session, event_id: UUID, reg_id: UUID, current_user: dict, access_token: str | None = None,
+                                reason: str | None = None):
+    """Cancel a registration: by the participant themself or by staff who own the Event.
+
+    The business cancelling one attendee ("Cancelled by Merchant") must give a reason. The seat is released, the attendee's QR stops
+    working, the order is fully refunded when it was paid online (an unpaid one is closed, one paid outside the payments module is marked
+    refund_requested) and the attendee is told why. Other attendees and the Event itself are not affected."""
+    from datetime import datetime
+
     from app.models.event_aux_models import EventRegistration
 
     reg = db.query(EventRegistration).filter(EventRegistration.id == reg_id, EventRegistration.event_id == event_id).first()
@@ -3095,22 +3106,93 @@ def cancel_registration_service(db: Session, event_id: UUID, reg_id: UUID, curre
         db, event, reg.participant_email, current_user,
         access_token=access_token, forbidden_detail="Not authorized to cancel this registration",
     )
+    user_email = ((current_user or {}).get("email") or "").strip().lower()
+    by_customer = bool(user_email) and user_email == (reg.participant_email or "").strip().lower()
+    reason = (reason or "").strip() or None
+    if not by_customer and not reason:
+        raise HTTPException(status_code=422, detail={"code": "CANCELLATION_REASON_REQUIRED",
+                                                     "message": "Enter the reason for cancelling this registration. The attendee will see it"})
     if reg.status == "attended":
         raise HTTPException(status_code=400, detail="Cannot cancel: already attended (use refund flow)")
     if reg.status == "cancelled":
-        return {"message": "Registration already cancelled"}
+        return {"message": "Registration already cancelled", "cancelled_by": cancelled_by_label(reg)}
+    reg.cancel_reason, reg.cancelled_at = reason, datetime.utcnow()
+    reg.cancelled_by, reg.cancelled_by_role = _actor_id(current_user), "customer" if by_customer else "merchant"
     if event is not None:
-        _cancel_registration_and_release_seat(db, event, reg, actor=_actor_id(current_user), audit_action="registration_cancel")
+        _cancel_registration_and_release_seat(db, event, reg, actor=_actor_id(current_user), audit_action="registration_cancel",
+                                              notes=None if by_customer else f"Cancelled by the organizer: {reason}")
     else:  # orphaned registration of a removed event: nothing to promote into
         reg.status = "cancelled"
     db.commit()
+    refund = None
+    if not by_customer and event is not None:
+        refund = _settle_order_after_merchant_cancel(db, _linked_order_for_registration(db, reg), f"Registration cancelled by the organizer: {reason}")
     if event is not None:
         try:
             from app.services.notification_triggers import notify_single_cancellation
-            notify_single_cancellation(db, event, reg)
+            notify_single_cancellation(db, event, reg, reason=None if by_customer else reason, by_organizer=not by_customer)
         except Exception:
             logger.warning("Cancellation notification failed for registration %s", reg_id, exc_info=True)
-    return {"message": "Registration cancelled"}
+    return {"message": "Registration cancelled", "cancelled_by": cancelled_by_label(reg), "cancel_reason": reg.cancel_reason, "refund": refund}
+
+
+def cancelled_by_label(reg) -> str | None:
+    """cancelled_by_customer | cancelled_by_merchant | cancelled_by_system (null for a registration cancelled before this was recorded)."""
+    if getattr(reg, "status", None) != "cancelled" or not getattr(reg, "cancelled_by_role", None):
+        return None
+    return f"cancelled_by_{reg.cancelled_by_role}"
+
+
+def _settle_order_after_merchant_cancel(db: Session, order, reason: str) -> dict | None:
+    """After the business cancelled: an online payment is refunded in full; an unpaid order is closed; an order paid outside the payments
+    module is marked refund_requested so the business refunds it (POST /events/{id}/orders/{order_id}/refund)."""
+    if order is None or order.status in ("cancelled", "refunded"):
+        return None
+    from decimal import Decimal
+
+    from app.services import booking_refunds
+
+    try:
+        refund = booking_refunds.refund_purchase(db, "event_order", order.id, reason=reason)
+        if refund is None:
+            paid = Decimal(str(order.amount or "0")) > 0
+            if order.payment_status in ("pending", "failed"):
+                order.status, order.payment_status = "cancelled", "cancelled"
+            elif paid and order.payment_status != "refunded":
+                order.status, order.refund_reason = "refund_requested", reason[:500]
+            else:
+                order.status = "cancelled"
+        else:
+            order.refund_reason = reason[:500]
+        db.commit()
+        return refund
+    except Exception:
+        db.rollback()
+        logger.exception("could not settle event order %s after a cancellation", order.id)
+        return None
+
+
+def cancel_all_registrations(db: Session, event, *, reason: str | None, actor: str | None) -> dict:
+    """The whole Event is cancelled: every active registration is cancelled (by the organizer, with the reason), seat holds and waitlist
+    offers are released, open payments are closed and paid orders refunded. Attendance already recorded is kept."""
+    from datetime import datetime
+
+    from app.models.event_aux_models import EventOrder, EventRegistration, EventWaitlist
+
+    reason = (reason or "").strip() or "The event was cancelled"
+    now = datetime.utcnow()
+    regs = db.query(EventRegistration).filter(EventRegistration.event_id == event.id, EventRegistration.status == "confirmed").all()
+    for reg in regs:
+        reg.status, reg.cancel_reason, reg.cancelled_at, reg.cancelled_by, reg.cancelled_by_role = "cancelled", reason, now, actor, "merchant"
+    waiting = db.query(EventWaitlist).filter(EventWaitlist.event_id == event.id, EventWaitlist.status.in_(("waiting", "payment_pending"))).all()
+    for entry in waiting:
+        entry.status = "cancelled"
+    _log_audit(db, event.id, "event_cancel_registrations", None, {"registrations_cancelled": len(regs), "waitlist_closed": len(waiting), "reason": reason},
+               changed_by=actor, notes=reason, commit=False)
+    db.commit()
+    orders = db.query(EventOrder).filter(EventOrder.event_id == event.id, EventOrder.status.in_(("confirmed", "pending"))).all()
+    refunds = [r for r in (_settle_order_after_merchant_cancel(db, order, f"Event cancelled: {reason}") for order in orders) if r]
+    return {"registrations_cancelled": len(regs), "waitlist_closed": len(waiting), "orders": len(orders), "refunds": len(refunds)}
 
 
 def _try_promote_from_waitlist(db: Session, event_id: UUID, event=None):

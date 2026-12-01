@@ -61,6 +61,11 @@ def sessions_fixture():
 
 @pytest.fixture
 def env(monkeypatch):
+    # These tests cover walk-ins with paid events and outside the public window: both are off by default (revised booking document) and are
+    # switched on here. The defaults are covered by tests/test_booking_admin_cancellations.py.
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "EVENT_WALK_IN_PAID_ENABLED", True)
+    monkeypatch.setattr(settings, "EVENT_WALK_IN_AFTER_REGISTRATION_CLOSE", True)
     apply_async = silence_side_effects(monkeypatch)
     db = make_session()
     tenant = uuid4()
@@ -728,7 +733,7 @@ class TestPayment:
         event = paid_event(env, capacity="1")
         data = walk_in(env, body(ticket_type_id="general"), event=event).json()
         reg_id = data["registration"]["registration_id"]
-        assert owner_client(env).delete(f"{API}/{event.id}/registrations/{reg_id}").status_code == 200
+        assert owner_client(env).delete(f"{API}/{event.id}/registrations/{reg_id}", params={"reason": "Organizer cancelled"}).status_code == 200
         assert walk_in(env, body(ticket_type_id="general"), event=event).status_code == 201  # the seat came back
 
     def test_a_pending_walk_in_can_be_checked_in_only_by_the_explicit_existing_endpoint(self, env):
@@ -1163,7 +1168,7 @@ class TestAttendeeAndDashboardIntegration:
 
     def test_a_cancelled_walk_in_still_counts_as_a_walk_in_but_not_as_active(self, env, mixed):
         reg_id = self.unchecked_walk_in(env)["registration"]["registration_id"]
-        assert owner_client(env).delete(f"{API}/{env.event.id}/registrations/{reg_id}").status_code == 200
+        assert owner_client(env).delete(f"{API}/{env.event.id}/registrations/{reg_id}", params={"reason": "Organizer cancelled"}).status_code == 200
         registrations = dashboard(env)["registrations"]
         assert (registrations["total"], registrations["active"], registrations["walk_in"], registrations["online"]) == (4, 3, 2, 2)
         assert dashboard(env)["capacity"]["seats_taken"] == 3  # the cancelled one released its seat

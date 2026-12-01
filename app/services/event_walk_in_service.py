@@ -97,6 +97,25 @@ def _assert_event_open_for_walk_in(event) -> None:
         raise HTTPException(status_code=400, detail="Walk-in registrations are closed — the event has finished")
 
 
+def _assert_manual_registration_allowed(event, paid: bool) -> None:
+    """Manual registration (Enterprise Admin -> Add Attendee) is for physical participation in free Events:
+        virtual Event                           never (422 VIRTUAL_MANUAL_REGISTRATION_NOT_ALLOWED); a hybrid Event is registered as physical
+        paid Event                              only with EVENT_WALK_IN_PAID_ENABLED (off: manual payments are on hold) - 422 PAID_MANUAL_REGISTRATION_NOT_AVAILABLE
+        outside the registration window         only with EVENT_WALK_IN_AFTER_REGISTRATION_CLOSE (an approved walk-in rule) - 400 as online registration"""
+    from app.core.config import settings
+
+    if (getattr(event, "delivery_mode", None) or "").lower() in ("online", "virtual"):
+        raise HTTPException(status_code=422, detail={"code": "VIRTUAL_MANUAL_REGISTRATION_NOT_ALLOWED",
+                                                     "message": "Attendees cannot be added manually to a virtual event. They register themselves in the app"})
+    if paid and not settings.EVENT_WALK_IN_PAID_ENABLED:
+        raise HTTPException(status_code=422, detail={"code": "PAID_MANUAL_REGISTRATION_NOT_AVAILABLE",
+                                                     "message": "Manual registration is currently available only for free events"})
+    if not settings.EVENT_WALK_IN_AFTER_REGISTRATION_CLOSE:
+        from app.utils.event_utils import validate_registration_window
+
+        validate_registration_window(event)
+
+
 def _resolve_walk_in_ticket(event, ticket_type_id: str | None, paid: bool, db=None):
     """The ticket the walk-in buys. Reuses the checkout's lookup; a ticket type must belong to THIS event."""
     if ticket_type_id:
@@ -245,6 +264,7 @@ def create_walk_in_service(db: Session, event_id: UUID, payload, current_user: d
     event = _get_event_or_404(db, event_id)
     _assert_event_open_for_walk_in(event)
     paid = _event_is_paid(event)
+    _assert_manual_registration_allowed(event, paid)
     email = payload.participant_email.strip().lower()
 
     if payload.session_id:

@@ -138,6 +138,10 @@ class TrainingEnrolment(Base):
     checked_in_at = Column(DateTime, nullable=True)
     checked_out_at = Column(DateTime, nullable=True)
     checked_in_by = Column(UUID(as_uuid=True), nullable=True)  # user id of the admin/provider who scanned them in
+    cancel_reason = Column(Text, nullable=True)                 # required when the business cancels
+    cancelled_at = Column(DateTime, nullable=True)
+    cancelled_by = Column(String(100), nullable=True)           # the user id who cancelled
+    cancelled_by_role = Column(String(20), nullable=True)       # customer | merchant | system (whole event / training cancelled)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 

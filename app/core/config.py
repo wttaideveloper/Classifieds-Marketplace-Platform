@@ -111,6 +111,10 @@ class Settings(BaseSettings):
     # Paid training checkout leaves the order unpaid (payment_status pending, enrolment pending_payment) to be paid with POST /payments
     # (purchase_type training_order). Off: the existing behaviour (the order is recorded as confirmed at once, no payment taken).
     TRAINING_CHECKOUT_REQUIRES_PAYMENT: bool = False
+    # Manual Event registration (Add Attendee / walk-in). Both off as in the revised booking document: paid manual registration is on hold
+    # until manual payments are finalised, and a walk-in outside the registration window needs a separately approved rule.
+    EVENT_WALK_IN_PAID_ENABLED: bool = False
+    EVENT_WALK_IN_AFTER_REGISTRATION_CLOSE: bool = False
     TRAINING_PAYMENT_HOLD_MINUTES: int = 30                 # a paid checkout holds the seat this long for the payment (policy value pending client confirmation)
     TRAINING_REMINDER_INTERVAL_SECONDS: int = 900
     # "Complete your training before the deadline" reminders go to learners who have not finished, this many days before their

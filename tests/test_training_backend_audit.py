@@ -238,7 +238,7 @@ def test_staff_cancel_enrol_same_tenant_allowed(audit, role):
         enrol = TrainingEnrolment(training_id=tid, participant_name='Learner', participant_email='learner@example.com', status='enrolled')
         db.add(enrol); db.commit(); db.refresh(enrol)
         enrol_id = enrol.id
-    response = client.delete(f'/api/v1/trainings/{tid}/enrolments/{enrol_id}')
+    response = client.delete(f'/api/v1/trainings/{tid}/enrolments/{enrol_id}', params={'reason': 'Organiser cancelled'})
     assert response.status_code == 200, response.text
     with sessions() as db:
         assert db.get(TrainingEnrolment, enrol_id).status == 'cancelled'
@@ -254,7 +254,7 @@ def test_staff_cancel_enrol_cross_tenant_rejected(audit, role):
         enrol = TrainingEnrolment(training_id=foreign, participant_name='Learner', participant_email='learner@example.com', status='enrolled')
         db.add(enrol); db.commit(); db.refresh(enrol)
         enrol_id = enrol.id
-    response = client.delete(f'/api/v1/trainings/{foreign}/enrolments/{enrol_id}')
+    response = client.delete(f'/api/v1/trainings/{foreign}/enrolments/{enrol_id}', params={'reason': 'Organiser cancelled'})
     assert response.status_code == 403, response.text
     with sessions() as db:
         assert db.get(TrainingEnrolment, enrol_id).status == 'enrolled'
@@ -268,7 +268,7 @@ def test_super_admin_cancel_enrol_cross_tenant_still_allowed(audit):
         enrol = TrainingEnrolment(training_id=foreign, participant_name='Learner', participant_email='learner@example.com', status='enrolled')
         db.add(enrol); db.commit(); db.refresh(enrol)
         enrol_id = enrol.id
-    response = client.delete(f'/api/v1/trainings/{foreign}/enrolments/{enrol_id}')
+    response = client.delete(f'/api/v1/trainings/{foreign}/enrolments/{enrol_id}', params={'reason': 'Organiser cancelled'})
     assert response.status_code == 200, response.text
 
 
@@ -280,7 +280,7 @@ def test_learner_can_still_cancel_own_enrolment(audit):
         enrol = TrainingEnrolment(training_id=tid, participant_name='Learner', participant_email='learner@example.com', status='enrolled')
         db.add(enrol); db.commit(); db.refresh(enrol)
         enrol_id = enrol.id
-    assert client.delete(f'/api/v1/trainings/{tid}/enrolments/{enrol_id}').status_code == 200
+    assert client.delete(f'/api/v1/trainings/{tid}/enrolments/{enrol_id}', params={'reason': 'Organiser cancelled'}).status_code == 200
 
 
 def test_learner_cannot_cancel_someone_elses_enrolment(audit):
@@ -291,7 +291,7 @@ def test_learner_cannot_cancel_someone_elses_enrolment(audit):
         enrol = TrainingEnrolment(training_id=tid, participant_name='Other', participant_email='other@example.com', status='enrolled')
         db.add(enrol); db.commit(); db.refresh(enrol)
         enrol_id = enrol.id
-    assert client.delete(f'/api/v1/trainings/{tid}/enrolments/{enrol_id}').status_code == 404
+    assert client.delete(f'/api/v1/trainings/{tid}/enrolments/{enrol_id}', params={'reason': 'Organiser cancelled'}).status_code == 404
 
 
 def test_foreign_training_enrol_id_pair_cannot_be_used_against_own_tenant(audit):
@@ -304,7 +304,7 @@ def test_foreign_training_enrol_id_pair_cannot_be_used_against_own_tenant(audit)
         enrol = TrainingEnrolment(training_id=foreign, participant_name='Learner', participant_email='learner@example.com', status='enrolled')
         db.add(enrol); db.commit(); db.refresh(enrol)
         enrol_id = enrol.id
-    response = client.delete(f'/api/v1/trainings/{tid}/enrolments/{enrol_id}')
+    response = client.delete(f'/api/v1/trainings/{tid}/enrolments/{enrol_id}', params={'reason': 'Organiser cancelled'})
     assert response.status_code == 404, response.text
 
 

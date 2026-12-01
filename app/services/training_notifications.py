@@ -218,13 +218,17 @@ def notify_enrollment_rejected(training, enrolment, reason: str | None, *, decis
     )
 
 
-def notify_enrolment_cancelled(training, enrolment) -> None:
+def notify_enrolment_cancelled(training, enrolment, reason: str | None = None) -> None:
+    """reason: given when the business cancelled the enrolment; the learner sees it."""
+    message = f"Hi {enrolment.participant_name}, your enrolment in {training.title} has been cancelled."
+    if reason:
+        message = f"Your enrolment in {training.title} has been cancelled. Reason: {reason}"
     _send(
         training, _person(enrolment),
         title=f"Enrolment Cancelled: {training.title}",
-        message=f"Hi {enrolment.participant_name}, your enrolment in {training.title} has been cancelled.",
+        message=message,
         category="enrolment_cancelled",
-        metadata={"status": "cancelled", "enrolment_id": str(enrolment.id)},
+        metadata={"status": "cancelled", "enrolment_id": str(enrolment.id), **({"cancelled_by": "merchant", "reason": reason} if reason else {})},
     )
 
 
