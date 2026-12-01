@@ -875,7 +875,10 @@ def _participant_emails(db: Session, target: dict) -> set:
 
 
 def _notify_participants(kind: str, target: dict, category: str, title: str, message: str) -> None:
-    """Tell the people registered or enrolled. The message carries no link: they open the listing (the link needs a login)."""
+    """Tell the people registered or enrolled. The message carries no link: they open the listing (the link needs a login).
+    Service bookings pass no target: their customers hear through the booking's own notifications."""
+    if not target:
+        return
     from app.db.database import SessionLocal
     from app.services import notification_service
     from app.services.notification_triggers import _resolve_user_id_from_email
@@ -898,6 +901,12 @@ def _target_for_row(db: Session, row: MeetingLink) -> Target | None:
     from app.models.event_model import Event
     from app.models.training_model import Training, TrainingLiveSession
 
+    if row.resource_type in ("service_booking", "service_slot"):
+        from app.services import service_meetings
+
+        return service_meetings.target_for_row(db, row)
+    if row.resource_type == "service":
+        return None
     if row.resource_type in (KIND_EVENT, KIND_EVENT_SESSION):
         event = db.get(Event, row.resource_id)
         if event is None or event.is_deleted or event.status != "published":

@@ -29,7 +29,10 @@ from app.services import service_booking_notifications as notify
 from app.services import service_booking_slots as slot_rules
 
 TZ = ZoneInfo("Asia/Kolkata")
-TABLES = [Enterprise, EnterpriseLocation, Service, ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule, Payment, Refund, Notification, UserNotification, NotificationLog, NotificationEventLog]
+from app.models.meeting_model import MeetingAudit, MeetingConnection, MeetingLink, MeetingMerchantSettings, MeetingProviderSetting  # noqa: E402
+
+TABLES = [Enterprise, EnterpriseLocation, Service, ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule, Payment, Refund, Notification, UserNotification, NotificationLog, NotificationEventLog,
+          MeetingLink, MeetingConnection, MeetingMerchantSettings, MeetingProviderSetting, MeetingAudit]
 WEEK = [{"day": d, "is_available": True, "start_time": "09:00", "end_time": "12:00", "slot_length": "60"}
         for d in ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")]
 
@@ -691,7 +694,7 @@ def test_the_meeting_link_opens_shortly_before_the_start_and_staff_always_see_it
     now_open = w.as_user(w.people.priya).get(f"{API}/{b['id']}").json()
     assert now_open["can_join"] is True and now_open["join_blocked_reason"] is None
     assert now_open["meeting"] == {"provider": "zoom", "joins_at": now_open["meeting"]["joins_at"], "available": True, "url": "https://meet.example/xyz", "passcode": "4455",
-                                   "instructions": "Join from a quiet room"}
+                                   "instructions": "Join from a quiet room", "link_source": "manual"}        # the Service's pasted link (no generated meeting)
     row = booking_row(w, b["id"])
     row.starts_at, row.ends_at = datetime.utcnow() - timedelta(hours=3), datetime.utcnow() - timedelta(hours=2)
     w.db.commit()

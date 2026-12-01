@@ -1,4 +1,5 @@
 """Service booking request / response shapes. The contract is explained in docs/service-bookings.md."""
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -117,7 +118,8 @@ class HistoryItem(BaseModel):
 class BookingDetail(BookingListItem):
     duration_minutes: int
     venue: dict | None = Field(None, description="in_person and hybrid: name, line1, line2, city, state, postal_code, country, lat, lng, phone, instructions.")
-    meeting: dict | None = Field(None, description="virtual and hybrid: provider, joins_at, available, and url / passcode / instructions once the link opens (staff always).")
+    meeting: dict | None = Field(None, description="virtual and hybrid: provider, joins_at, available, link_source (generated | manual | none), and url / passcode / "
+                                                   "instructions once the link opens (staff always; staff also get status, last_error, attempts, dial_in, needs_attention).")
     cancel_blocked_reason: str | None = None
     join_blocked_reason: str | None = None
     calendar_ics_path: str | None = Field(None, description="GET it for an .ics file (Add to calendar); the same entry is updated on reschedule / cancellation")
@@ -319,3 +321,28 @@ class CalendarFeed(BaseModel):
     timezone: str
     range_starts_at: str
     range_ends_at: str
+
+
+class ServiceBookingMeeting(BaseModel):
+    """GET /service-bookings/{id}/meeting: the Enterprise Admin, the assigned Provider and the Super Admin (read). Never the customer: the customer
+    sees the link in the booking detail (`meeting`) during the joining window."""
+    booking_id: str
+    virtual: bool = Field(..., description="false for an in-person appointment (everything else empty, status not_applicable)")
+    status: Literal["created", "failed", "manual", "none", "not_applicable"] = Field(
+        ..., description="created = generated meeting; failed = generation failed (see last_error; the pasted link is used if there is one); "
+                         "manual = the Service's pasted link is used; none = no link yet")
+    link_source: Literal["generated", "manual", "none"]
+    meeting_link: str | None = Field(None, description="The actual link customers join")
+    provider: str | None = Field(None, description="zoom | google_meet | teams (or the pasted link's provider label)")
+    provider_label: str | None = None
+    passcode: str | None = Field(None, description="Where the provider gives one (Zoom)")
+    dial_in: dict | list | None = None
+    instructions: str | None = Field(None, description="The Service's meeting instructions")
+    auto_generate: bool = Field(..., description="Whether links are created automatically for this Service")
+    shared_with_slot: bool = Field(..., description="true: one meeting for every participant of the slot (the Service takes more than one per slot)")
+    connection_status: str | None = Field(None, description="connected | reconnect_needed | not_connected for the chosen provider")
+    last_error: str | None = Field(None, description="Why the last attempt failed (no secrets)")
+    attempts: int = 0
+    needs_attention: bool = Field(..., description="Generation failed: show \"Meeting link not created\" with Retry, or ask for a pasted link")
+    generated_at: datetime | None = None
+    manual_fallback: str | None = Field(None, description="The Service's pasted link, used whenever there is no generated meeting")

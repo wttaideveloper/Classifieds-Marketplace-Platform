@@ -63,9 +63,9 @@ class MeetingLink(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
-    resource_type = Column(String(30), nullable=False)                         # event | event_session | training_session
-    resource_id = Column(UUID(as_uuid=True), nullable=False)                   # the event, or the training's live session
-    scope = Column(String(100), nullable=False, default="")                    # the session id for one session of an event; "" otherwise
+    resource_type = Column(String(30), nullable=False)                         # event | event_session | training_session | service | service_booking | service_slot
+    resource_id = Column(UUID(as_uuid=True), nullable=False)                   # the event, the training's live session, the service, or the service booking
+    scope = Column(String(100), nullable=False, default="")                    # the session id for one session of an event; the slot start for a shared service slot; "" otherwise
     provider = Column(String(20))                                              # the provider chosen for this listing
     auto_generate = Column(Boolean, nullable=True)                              # null = follow the business default
     manual_link = Column(Text)

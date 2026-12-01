@@ -31,3 +31,12 @@ def _no_background_review_notifications(monkeypatch):
     from app.services import review_notifications
 
     monkeypatch.setattr(review_notifications, "_dispatch", lambda fn, *args, **kwargs: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_background_calendar_sync(monkeypatch):
+    """Calendar sync and customer invitations run in a background thread after every booking / event / training change. Tests that cover
+    them call the work directly (tests/test_calendar_sync_and_invites.py); everywhere else they must not reach Google, Microsoft or SMTP."""
+    from app.services import scheduling_sync
+
+    monkeypatch.setattr(scheduling_sync, "_dispatch", lambda fn, *args, **kwargs: None)

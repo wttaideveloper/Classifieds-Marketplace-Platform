@@ -393,6 +393,8 @@ def create_walk_in_service(db: Session, event_id: UUID, payload, current_user: d
             pass
 
     registration = get_attendee_service(db, event_id, reg.id)
+    from app.services import scheduling_sync
+    scheduling_sync.event_changed(event_id)
     message = "Walk-in registered"
     if check_in_result.performed:
         message += " and checked in"

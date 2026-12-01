@@ -1,0 +1,198 @@
+# Scheduling, final release: service meetings, unified calendar, calendar sync and customer invitations
+
+Status: implemented on branch `shree`, uncommitted. **Tested with fake Zoom / Google / Microsoft / SMTP sessions on SQLite only.** Nothing has
+been run against real Google, Microsoft or Zoom accounts, a real mail server, PostgreSQL or staging.
+Deploy: `alembic upgrade heads` (new migration `b8d1e4f7a0c3`, after `a7c0d3e6f9b2`: four new tables, nothing existing changes).
+Machine-readable contract: `docs/scheduling-final-release.openapi.json` (14 paths, 22 schemas, extracted from the app's OpenAPI).
+
+---
+
+## 1. Automatic virtual meetings for Service bookings
+
+Reuses the Meetings infrastructure of Events and Trainings: the same providers (Zoom, Google Meet, Teams), the business's OAuth connection
+(`/api/v1/meetings/providers/...`), encrypted tokens, retries and `meeting_link_failed` alerts.
+
+**Behaviour:**
+- **When a meeting is created:** a confirmed online appointment gets its own meeting when automatic links are on. "Confirmed" means a free
+  booking, a verified payment, a manual booking, or an admin confirming.
+- **Group Services** (`max_participants > 1`): one shared meeting per slot. Cancelling one participant keeps it for the others; it is
+  deleted when the last one leaves.
+- **Reschedule:** a 1:1 meeting is moved at the provider (same link). A group booking joins the new slot's meeting.
+- **Cancel:** the booking's own meeting is deleted at the provider.
+- **Manual fallback, unchanged:** the Service's pasted `meeting_url`, `meeting_passcode` and `meeting_instructions` are used whenever there is
+  no generated meeting (automatic off, no provider connected, or generation failed). Editing the Service still edits them.
+- **Failures:** never affect the booking. The appointment is `failed` with `last_error`; the Enterprise Admin is alerted
+  (`meeting_link_failed`); the background retry tries up to `MEETING_GENERATION_MAX_ATTEMPTS`; the pasted link is used meanwhile.
+- **Customers:** they still see the link only in the joining window, in the booking detail (`meeting`, now with `link_source`). It is never
+  in a push.
+
+| Endpoint | Who | Purpose |
+|---|---|---|
+| `GET /api/v1/service-bookings/{booking_id}/meeting` | Enterprise Admin, the assigned Provider, Super Admin (read). Customer → 403 | Actual `meeting_link`, `provider`, `passcode`, `dial_in`, `status` (`created` \| `failed` \| `manual` \| `none` \| `not_applicable`), `link_source`, `last_error`, `attempts`, `needs_attention`, `manual_fallback`, `shared_with_slot`, `connection_status` |
+| `POST /api/v1/service-bookings/{booking_id}/meeting/generate` | Enterprise Admin (Provider / Super Admin → 403) | Create now / Retry. 409 with a reason when no provider is chosen, connected or enabled. 422 for in-person |
+| `GET /api/v1/meetings/services/{service_id}` | Enterprise Admin; Provider (own service) and Super Admin read | `provider`, `auto_generate`, `connection_status`, `manual_link` / `manual_passcode` / `manual_instructions`, `shared_per_slot`, `failed_upcoming` |
+| `PUT /api/v1/meetings/services/{service_id}` | Enterprise Admin | Set `provider` (`zoom` \| `google_meet` \| `teams` \| null = business default), `auto_generate`, `manual_link`, `manual_passcode`, `manual_instructions`. Changing the pasted details notifies upcoming online appointments (`service_booking_meeting_updated`) |
+
+Staff now also get `status`, `last_error`, `attempts`, `dial_in` and `needs_attention` inside the booking detail's `meeting` block.
+
+---
+
+## 2. Unified calendar: `GET /api/v1/calendar`
+
+**Query parameters:**
+- `date_from`, `date_to` (local days, inclusive, at most 62) and `timezone` (IANA, default Asia/Kolkata).
+- `modules=service,event,training`.
+- Filters: `enterprise_id`, `tenant_id` (Super Admin), `provider_id`, `service_id`, `event_id`, `training_id`, `include_cancelled`.
+
+**Who sees what is decided by role:**
+
+| Role | Sees |
+|---|---|
+| Enterprise Admin | Everything of their business (`scope: business`) |
+| Provider | Only their own appointments (`provider_user_id`) and live sessions of trainings they instruct (`instructor_id`) (`scope: assigned`). **No Events: an Event has no assigned-Provider field** (decision needed below) |
+| Super Admin | Every business, read only (`scope: platform`) |
+| Customer | 403 (use My Bookings) |
+
+**Entries (`kind`):**
+- `service_appointment`: one per 1:1 booking, with the customer and reference.
+- `service_group_slot`: one per slot of a group Service.
+- `event`: an Event without sessions.
+- `event_session`: one per session.
+- `training_session`: one per live session. Self-paced Trainings have none.
+
+**Fields of each entry:**
+- **Attendees:** `attendees {registered, capacity, pending_payment, available}`, so there is no line per participant.
+- **Display:** `status`, `color_key` (with `legend` in the response), `meeting {online, link_ready, link_source}` (the link itself is never
+  in the feed), and `detail_path`.
+
+**Errors:** 422 `RANGE_TOO_LONG`, `TOO_MANY_ENTRIES` (over 3000), `INVALID_TIMEZONE`, `INVALID_MODULES`.
+
+The existing Service-only feeds (`/service-bookings/assigned/calendar`, `/enterprises/{id}/service-bookings/calendar`) are unchanged.
+
+---
+
+## 3. Google Calendar / Microsoft Outlook sync (merchant)
+
+**One way:** confirmed appointments and scheduled sessions go into the business's calendar. Changes made in that calendar never change a
+booking.
+
+**What is synced:**
+- 1:1 appointments.
+- Group slots, as one entry with the booked count.
+- Event sessions, or the whole Event when it has no sessions.
+- Training live sessions.
+- Never: pending-payment bookings or self-paced Trainings.
+
+**Lifecycle:**
+- Created on confirm, updated on reschedule, schedule or venue change, removed on cancellation.
+- Repeating is safe: there are no duplicates (Google uses our own event id; Outlook uses `transactionId`).
+
+| Endpoint | Who | Purpose |
+|---|---|---|
+| `GET /api/v1/calendar-sync/status` | Enterprise Admin; Super Admin with `tenant_id` | Connection, chosen calendar, `customer_invitations`, provider availability, counts of `synced` / `failed` / `missing_externally` |
+| `POST /api/v1/calendar-sync/connect/{google\|microsoft}` | Enterprise Admin | `authorization_url` (OAuth). Callback redirects to `{FRONTEND_URL}/settings/calendar?calendar_provider=…&calendar_connected=true\|false[&reason=…]`. One account per business (409 `ALREADY_CONNECTED`); 409 `PROVIDER_NOT_SET_UP` until credentials exist |
+| `GET /api/v1/calendar-sync/calendars` | Enterprise Admin | Writable calendars of the connected account (`selected` flag). 409 `RECONNECT_NEEDED` |
+| `PUT /api/v1/calendar-sync/settings` | Enterprise Admin | `calendar_id` (null = primary), `customer_invitations` |
+| `POST /api/v1/calendar-sync/resync?days=60` | Enterprise Admin | Write every upcoming appointment and session (after connecting or reconnecting) |
+| `GET /api/v1/calendar-sync/items?status=` | Enterprise Admin; Super Admin | The integration log: external id, status, attempts, last error |
+| `POST /api/v1/calendar-sync/items/{id}/retry` | Enterprise Admin | Sync again; also recreates an entry deleted externally |
+| `DELETE /api/v1/calendar-sync/connection` | Enterprise Admin | Disconnect. Bookings untouched; external events left in place |
+| `GET /api/v1/calendar-sync/admin/overview` | Super Admin | Connections, reconnects needed, failures per business |
+
+**Failure handling:**
+- **Failed write:** the item becomes `failed`, is retried by the scheduled `calendar` finance job (`CALENDAR_SYNC_MAX_ATTEMPTS`, default 5),
+  and the Enterprise Admins get **`calendar_sync_failed`**: "Calendar synchronization failed for {ref}. The booking remains confirmed. Please
+  review the integration."
+- **Expired or revoked authorization:** the connection becomes `reconnect_needed` and admins get **`calendar_reconnect_needed`** ("Reconnect
+  your calendar…"). Bookings continue; sync pauses.
+- **Event deleted in the external calendar:** the item becomes `missing_externally` and admins get **`calendar_event_missing`**. It is never
+  recreated silently; use retry to recreate it.
+
+## 4. Customer calendar invitations (email)
+
+An email with an iCalendar invitation goes over the platform SMTP settings. It contains a `text/calendar; method=REQUEST|CANCEL` part, which
+Gmail and Outlook show as an invitation, plus an `invite.ics` attachment.
+
+**When invitations are sent:**
+- **REQUEST:** when a booking, registration or enrolment is confirmed, or when its date, time, title or venue changes. The UID stays the same
+  and SEQUENCE increases, so the customer's calendar updates the same entry. A Service booking uses the same UID as its
+  `/service-bookings/{id}/calendar.ics`.
+- **CANCEL:** when it, or the whole Event or Training, is cancelled.
+- **Nothing:** for a pending payment, past entries, self-paced Trainings, or when the business switched invitations off.
+- **Scope:** works with or without a connected merchant calendar.
+
+**Content and replies:**
+- No meeting link in the invitation; customers open the app.
+- `RSVP=FALSE`; a customer's Accept or Decline never changes the booking.
+
+**Settings, log and retries:**
+- **Per business:** `PUT /calendar-sync/settings {"customer_invitations": true|false}`. The platform default is
+  `CALENDAR_INVITES_DEFAULT=true`.
+- **Log:** `GET /api/v1/calendar-sync/invites?status=failed`.
+- **Retries:** failed sends are retried by the `calendar` finance job (`CALENDAR_INVITE_MAX_ATTEMPTS`).
+
+---
+
+## Credentials and configuration still needed (nothing here is a key in chat)
+
+### A. Google: Calendar sync, plus Google Meet (already used by Meetings)
+1. **Google Cloud project:**
+   - Enable the **Google Calendar API**.
+   - OAuth consent screen: External; app name, support email, privacy-policy and terms URLs, authorised domain.
+   - Add scopes `https://www.googleapis.com/auth/calendar.events`, `https://www.googleapis.com/auth/calendar.calendarlist.readonly`,
+     `https://www.googleapis.com/auth/userinfo.email`.
+   - **These are sensitive scopes.** Google must verify the app before more than about 100 outside accounts can connect. Allow time for this.
+2. **OAuth client** (type Web application). Authorised redirect URIs:
+   - `https://<api-host>/api/v1/calendar-sync/oauth/callback/google`
+   - (Meet, already) `https://<api-host>/api/v1/meetings/oauth/callback/google_meet`
+3. **Server `.env`:**
+   - `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET`.
+   - Or leave them empty to reuse `GOOGLE_MEET_CLIENT_ID` / `_SECRET`; that client then needs both redirect URIs and the extra scopes.
+
+### B. Microsoft: Outlook / Microsoft 365 calendar sync, plus Teams (already used by Meetings)
+1. **Microsoft Entra ID (Azure AD) app registration:**
+   - Supported account types: any organisational directory + personal accounts if consumers' Outlook.com should work. That corresponds to
+     tenant `common`.
+   - **Delegated** Microsoft Graph permissions: `offline_access`, `User.Read`, `Calendars.ReadWrite` (Teams already needs
+     `OnlineMeetings.ReadWrite`).
+   - Some organisations require **admin consent** for `Calendars.ReadWrite`.
+2. **Redirect URIs (Web):**
+   - `https://<api-host>/api/v1/calendar-sync/oauth/callback/microsoft`
+   - (Teams, already) `https://<api-host>/api/v1/meetings/oauth/callback/teams`
+   - Create a **client secret** (note its expiry date).
+3. **Server `.env`:**
+   - `MICROSOFT_CALENDAR_CLIENT_ID`, `MICROSOFT_CALENDAR_CLIENT_SECRET`, `MICROSOFT_CALENDAR_TENANT` (default `common`).
+   - Or leave them empty to reuse `MICROSOFT_CLIENT_ID` / `_SECRET` / `MICROSOFT_TENANT`; add the calendar permission and redirect URI to that
+     app.
+
+### C. Zoom (Meetings; needed for Zoom links on Service bookings)
+- **App:** a Zoom Marketplace **General app** (user-managed OAuth). Its scopes must allow reading the user (`GET /users/me`) and creating,
+  updating and deleting their meetings (`POST /users/me/meetings`, `PATCH` / `DELETE /meetings/{id}`). In Zoom's granular scopes that is
+  likely `user:read:user`, `meeting:write:meeting`, `meeting:update:meeting`, `meeting:delete:meeting`; confirm the exact names on the
+  app's Scopes page.
+- **Redirect:** `https://<api-host>/api/v1/meetings/oauth/callback/zoom`.
+- **Server `.env`:** `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET`.
+
+### D. Common to all OAuth integrations
+- **`MEETING_TOKEN_ENCRYPTION_KEY`:** long random text that encrypts all stored tokens (meetings and calendars). Set it once and keep it;
+  changing it forces every business to reconnect.
+- **`CALENDAR_OAUTH_REDIRECT_BASE` / `MEETING_OAUTH_REDIRECT_BASE`:** the public `https://<api-host>`, or set `PUBLIC_API_BASE_URL`.
+- **`FRONTEND_URL`:** where admins land after OAuth. The frontend needs `/settings/calendar` and `/settings/meetings` pages that read the
+  query parameters.
+
+### E. Email (customer invitations)
+- **Today:** `SMTP_HOST`, `SMTP_PORT`, `email_user`, `email_pass` (default smtp.gmail.com:587 with STARTTLS).
+- **For production volumes:** use a transactional provider's SMTP (Amazon SES, SendGrid, Postmark, Mailgun) instead of a Gmail mailbox.
+- **`CALENDAR_INVITE_FROM`:** a sender on your own domain (e.g. `bookings@<your-domain>`), with **SPF, DKIM and DMARC** records for that
+  domain, or invitations will land in spam or be rejected.
+- **Optional:** `CALENDAR_INVITES_DEFAULT` (default true).
+
+---
+
+## Decisions needed
+1. **Provider calendar and Events.** Events have no assigned-Provider field, so Providers see no Events in `/calendar`. Should Events get
+   one (e.g. a host Provider), or should Providers see all Events of their business?
+2. **Invitation default.** Invitations are ON by default for every business (`CALENDAR_INVITES_DEFAULT=true`). Confirm, or default to off
+   until each business opts in.
+3. **Content of the business's calendar entries.** Entries include the customer name and booking reference (the merchant's own calendar).
+   Confirm this is acceptable, since external calendars may be shared inside the business.

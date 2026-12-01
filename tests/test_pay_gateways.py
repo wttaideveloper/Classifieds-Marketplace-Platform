@@ -190,8 +190,19 @@ def test_stripe_signature_accepts_any_of_several_v1_values_while_a_secret_is_rol
 
 
 def test_stripe_form_encoding_nests_the_way_stripe_expects():
-    assert form({"amount": 1000, "metadata": {"payment_id": "p1"}, "automatic_payment_methods": {"enabled": True}, "expand": ["a", "b"], "skip": None}) == {
-        "amount": 1000, "metadata[payment_id]": "p1", "automatic_payment_methods[enabled]": "true", "expand": ["a", "b"]}
+    assert form({"amount": 1000, "metadata": {"payment_id": "p1"}, "automatic_payment_methods": {"enabled": True}, "expand": ["a", "b"], "skip": None,
+                 "line_items": [{"amount": 5, "tax_ids": ["x"]}]}) == {
+        "amount": 1000, "metadata[payment_id]": "p1", "automatic_payment_methods[enabled]": "true", "expand[0]": "a", "expand[1]": "b",
+        "line_items[0][amount]": 5, "line_items[0][tax_ids][0]": "x"}
+
+
+def test_verify_reads_the_payment_intent_with_a_valid_expand_array():
+    """Regression: verify sent expand=... and Stripe answered 422 "Invalid array"."""
+    session = FakeSession(FakeResponse(200, intent("succeeded")))
+    StripeGateway("sk_test_x", "whsec_x", session).confirm(request(gateway_order_id="pi_1"), {"payment_intent_id": "pi_1"})
+    method, url, kwargs = session.calls[0]
+    assert (method, url) == ("GET", "https://api.stripe.com/v1/payment_intents/pi_1")
+    assert kwargs["params"] == {"expand[0]": "latest_charge.balance_transaction"} and "expand" not in kwargs["params"]
 
 
 def intent(status="requires_payment_method", **extra):
@@ -241,7 +252,7 @@ def test_stripe_reads_every_state_of_an_intent():
     assert sdk.next_action["type"] == "sdk" and held.status == gw.AUTHORIZED
     assert failed.status == gw.FAILED and failed.failure_code == "card_declined" and failed.failure_message == "Your card was declined."
     assert cancelled.status == gw.CANCELLED and processing.status == gw.PROCESSING
-    assert gateway.session.calls[0][2]["params"] == {"expand": ["latest_charge.balance_transaction"]}
+    assert gateway.session.calls[0][2]["params"] == {"expand[0]": "latest_charge.balance_transaction"}
 
 
 def test_stripe_confirm_refuses_another_orders_intent_and_refunds_map_their_status():

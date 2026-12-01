@@ -33,12 +33,17 @@ def _flatten(prefix: str, value: Any, out: dict) -> None:
     if isinstance(value, dict):
         for key, inner in value.items():
             _flatten(f"{prefix}[{key}]" if prefix else key, inner, out)
+    elif isinstance(value, (list, tuple)):
+        # Stripe takes arrays as indexed keys (expand[0]=..., line_items[0][amount]=...), as its own libraries send them. A bare
+        # repeated key (expand=a&expand=b) is refused with "Invalid array".
+        for index, inner in enumerate(value):
+            _flatten(f"{prefix}[{index}]", inner, out)
     elif value is not None:
         out[prefix] = str(value).lower() if isinstance(value, bool) else value
 
 
 def form(payload: dict) -> dict:
-    """Stripe takes nested fields as metadata[key]=value."""
+    """Stripe takes nested fields as metadata[key]=value and arrays as expand[0]=value."""
     out: dict = {}
     _flatten("", payload, out)
     return out

@@ -82,6 +82,10 @@ _safe_include("app.api.v1.endpoints.blog_engagement", prefix="/cms/blogs", tags=
 
 # Virtual meeting providers (Zoom, Google Meet, Microsoft Teams)
 _safe_include("app.api.v1.endpoints.meeting", prefix="/meetings", tags=["Virtual Meetings"])
+# Unified calendar: Service appointments, Event sessions and Training live sessions
+_safe_include("app.api.v1.endpoints.unified_calendar", prefix="/calendar", tags=["Calendar"])
+# Merchant calendar sync (Google / Outlook) and customer calendar invitations
+_safe_include("app.api.v1.endpoints.calendar_sync", prefix="/calendar-sync", tags=["Calendar Sync"])
 
 # Payments, multi-currency, tax, invoices, refunds and merchant settlement
 _safe_include("app.api.v1.endpoints.currency", prefix="/currencies", tags=["Currency"])

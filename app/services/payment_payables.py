@@ -365,6 +365,12 @@ def after_paid(payment) -> None:
                     if booking is not None and booking.status == "confirmed":
                         notify.to_staff(db, booking, booking.service, "service_booking_new", "New appointment",
                                         f"A new appointment has been booked and paid for {booking.service.service_name} on {notify._when(booking, booking.service)}.")
+                        from app.services import service_meetings
+
+                        service_meetings.on_confirmed(db, booking)     # paid online appointment: its meeting, once the payment is verified
+                        from app.services import scheduling_sync
+
+                        scheduling_sync.booking_changed(booking.id)
                 else:
                     from app.models.training_model import Training, TrainingEnrolment, TrainingOrder
                     from app.services import training_workflow_notifications
@@ -376,6 +382,10 @@ def after_paid(payment) -> None:
                                  .order_by(TrainingEnrolment.created_at.desc()).first()) if order is not None else None
                     if training is not None and enrolment is not None and enrolment.status == "enrolled":
                         training_workflow_notifications.notify_enrollment_confirmed_to_admins(training, enrolment)
+                    if training is not None:
+                        from app.services import scheduling_sync
+
+                        scheduling_sync.training_changed(training.id)      # the paid learner's live-session invitations
         except Exception:
             logger.exception("notification after payment %s failed", payment_id)
 
