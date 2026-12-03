@@ -41,15 +41,31 @@ FALLBACK_POLICIES = ("manual_fallback", "block_checkout")
 # and can be changed with PUT /tax/provider-config (tax_codes). A class without a code cannot be sent to Stripe Tax.
 TAX_CLASSES: dict[str, dict] = {
     "standard_product": {"label": "Standard product", "code": "txcd_99999999", "stripe_name": "General - Tangible Goods", "confirmed": True,
-                         "zero_tax": False, "default_for": ("product",)},
-    "reduced_product": {"label": "Reduced-rate product", "code": None, "stripe_name": None, "confirmed": False, "zero_tax": False, "default_for": ()},
+                         "zero_tax": False, "default_for": ("product",),
+                         "note": "Confirmed in Stripe's tax code table: General - Tangible Goods, the standard rate where a tax applies."},
+    "reduced_product": {"label": "Reduced-rate product", "code": None, "stripe_name": None, "confirmed": False, "zero_tax": False, "default_for": (),
+                        "note": "No code. Stripe has no generic reduced-rate code: reduced rates come from specific product categories (food, books, "
+                                "children's clothing ...). Finance must choose the specific txcd_ code(s) from Stripe's list and set them (PUT /tax/provider-config "
+                                "tax_codes). Until then an item with this class is refused (503 tax_code_missing) or priced by the manual rules."},
     "professional_service": {"label": "Professional service", "code": "txcd_20060000", "stripe_name": "Professional Services", "confirmed": False,
-                             "zero_tax": False, "default_for": ("service", "training")},
-    "event_ticket": {"label": "Event ticket", "code": None, "stripe_name": None, "confirmed": False, "zero_tax": False, "default_for": ("event",)},
+                             "zero_tax": False, "default_for": ("service", "training"),
+                             "note": "Likely Stripe's Professional Services code, but it was only seen in a summary of the table, not verified word for word. Confirm it "
+                                     "(POST /tax/provider-config/verify-codes) or choose a more specific code, e.g. Training or Medical Professional Services. "
+                                     "Stripe's own guidance: if nothing specific fits, use the General - Services code txcd_20030000."},
+    "event_ticket": {"label": "Event ticket", "code": None, "stripe_name": None, "confirmed": False, "zero_tax": False, "default_for": ("event",),
+                     "note": "No code. Stripe's event admission codes (e.g. Admission to Amusement, Entertainment & Recreation Venues, txcd_50010001) need a "
+                             "performance location on each line, which this platform does not collect, and cannot be a default code. Finance must decide: use "
+                             "General - Services (txcd_20030000) or another code that needs no location. Until then every event purchase is refused (503) or "
+                             "priced by the manual rules."},
     "digital_service": {"label": "Digital service", "code": "txcd_10000000", "stripe_name": "General - Electronically Supplied Services", "confirmed": True,
-                        "zero_tax": False, "default_for": ()},
-    "tax_exempt": {"label": "Tax exempt", "code": "txcd_00000000", "stripe_name": "Nontaxable", "confirmed": True, "zero_tax": True, "default_for": ()},
-    "zero_rated": {"label": "Zero rated", "code": "txcd_00000000", "stripe_name": "Nontaxable", "confirmed": False, "zero_tax": True, "default_for": ()},
+                        "zero_tax": False, "default_for": (),
+                        "note": "Confirmed in Stripe's tax code table: General - Electronically Supplied Services. Consider a more specific digital code (software, "
+                                "streaming ...) where one fits."},
+    "tax_exempt": {"label": "Tax exempt", "code": "txcd_00000000", "stripe_name": "Nontaxable", "confirmed": True, "zero_tax": True, "default_for": (),
+                   "note": "Confirmed: Nontaxable, which Stripe documents as ensuring no tax is applied even where a tax is imposed."},
+    "zero_rated": {"label": "Zero rated", "code": "txcd_00000000", "stripe_name": "Nontaxable", "confirmed": False, "zero_tax": True, "default_for": (),
+                   "note": "Stripe has no separate zero-rated code; Nontaxable (txcd_00000000) gives 0 tax but does not distinguish zero-rated from exempt supplies "
+                           "in reports and filings. Finance must confirm this is acceptable for zero-rated sales."},
 }
 ZERO_TAX_CLASSES = tuple(k for k, v in TAX_CLASSES.items() if v["zero_tax"])
 
@@ -109,7 +125,11 @@ def known_classes(db: Session) -> set[str]:
     """The canonical classes, plus any class an active manual rule is written for (applies_to), which older products may use."""
     from app.models.payment_model import TaxRule
 
-    extra = {r[0].lower() for r in db.query(TaxRule.applies_to).filter(TaxRule.is_active.is_(True)).distinct().all() if r[0]}
+    try:
+        with db.begin_nested():            # an unreadable rules table must never break a listing edit: the canonical classes alone are accepted then
+            extra = {r[0].lower() for r in db.query(TaxRule.applies_to).filter(TaxRule.is_active.is_(True)).distinct().all() if r[0]}
+    except Exception:
+        extra = set()
     return set(TAX_CLASSES) | (extra - {"all", "product", "service", "event", "training"})
 
 
@@ -133,11 +153,47 @@ def apply_tax_class(db: Session, data) -> None:
 
 def classes_view(db: Session | None = None) -> dict:
     config = current(db)
-    return {"items": [{"tax_class": name, "label": meta["label"], "stripe_tax_code": config["tax_codes"].get(name),
-                       "stripe_tax_code_name": meta["stripe_name"] if config["tax_codes"].get(name) == meta["code"] else None,
-                       "code_confirmed": bool(meta["confirmed"] and config["tax_codes"].get(name) == meta["code"]),
-                       "zero_tax": meta["zero_tax"], "default_for": list(meta["default_for"])} for name, meta in TAX_CLASSES.items()],
-            "require_tax_class": bool(config["require_tax_class"])}
+    out = []
+    for name, meta in TAX_CLASSES.items():
+        code = config["tax_codes"].get(name)
+        default = code == meta["code"]
+        confirmed = bool(meta["confirmed"] and default)
+        out.append({"tax_class": name, "label": meta["label"], "stripe_tax_code": code, "stripe_tax_code_name": meta["stripe_name"] if default else None,
+                    "code_confirmed": confirmed, "needs_confirmation": not confirmed, "zero_tax": meta["zero_tax"], "default_for": list(meta["default_for"]),
+                    "note": meta["note"] if default else "A code set by Finance (PUT /tax/provider-config); confirm it with POST /tax/provider-config/verify-codes."})
+    return {"items": out, "require_tax_class": bool(config["require_tax_class"])}
+
+
+def verify_codes(db: Session, session=None) -> dict:
+    """Asks Stripe, with the server's own key, whether each tax code in use exists in its authoritative list (GET /v1/tax_codes/{id}), and what
+    Stripe calls it, so Finance can compare it with the class. Read only: nothing is charged, saved or changed. Does not decide for Finance whether
+    a code is the right one for the class."""
+    from app.services import stripe_tax
+
+    config = current(db)
+    key, _ = stripe_key()
+    if not key:
+        raise _err(422, "stripe_key_missing", "A Stripe key is needed on the server to check the codes (STRIPE_TAX_SECRET_KEY or STRIPE_SECRET_KEY)")
+    client = stripe_tax.StripeTax(key, timeout=float(config.get("timeout_seconds") or 8), session=session)
+    rows, seen = [], {}
+    for name in TAX_CLASSES:
+        code = config["tax_codes"].get(name)
+        if not code:
+            rows.append({"tax_class": name, "stripe_tax_code": None, "exists_at_stripe": None, "stripe_name": None, "stripe_description": None,
+                         "result": "no_code", "message": "No code is set for this class"})
+            continue
+        if code not in seen:
+            try:
+                body = client.get(f"/tax_codes/{code}")
+                seen[code] = {"exists": True, "name": body.get("name"), "description": body.get("description")}
+            except stripe_tax.TaxProviderError as exc:
+                seen[code] = {"exists": False if exc.code == "unknown_tax_code" else None, "error": exc.message, "code": exc.code}
+        info = seen[code]
+        result = "found" if info["exists"] else ("unknown_code" if info["exists"] is False else "could_not_check")
+        rows.append({"tax_class": name, "stripe_tax_code": code, "exists_at_stripe": info["exists"], "stripe_name": info.get("name"),
+                     "stripe_description": info.get("description"), "result": result, "message": info.get("error")})
+    return {"checked_at": datetime.utcnow().replace(microsecond=0).isoformat() + "Z", "items": rows,
+            "note": "'found' means the code exists in Stripe's list and shows its name; Finance still decides whether it is the right code for the class."}
 
 
 # ---------------------------------------------------------------- view and save

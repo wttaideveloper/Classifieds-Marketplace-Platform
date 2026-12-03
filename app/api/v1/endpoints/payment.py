@@ -60,17 +60,21 @@ async def payment_webhook(provider: str, request: Request, db: Session = Depends
 
 
 @router.get("", response_model=PaymentListResponse, summary="Payment history",
-            description="FR-PAY-03. A customer sees their own payments, a business the payments made to it, the platform all. Newest first.")
+            description="FR-PAY-03. A customer sees their own payments, a business the payments made to it, the platform all. Newest first. "
+                        "This lists every attempt (created, requires_action, failed, cancelled, expired ...), each with `status` and `status_label`. "
+                        "A **My Transactions / purchase history** screen should send `paid_only=true`: only money actually taken "
+                        "(succeeded, partially_refunded, refunded). A price quote (POST /payments/quote) never appears here: it creates nothing.")
 def payment_history(
     status_filter: str | None = Query(None, alias="status"), currency: str | None = Query(None, min_length=3, max_length=3), purchase_type: str | None = Query(None),
     purchase_id: str | None = Query(None), tenant_id: UUID | None = Query(None, description="Super Admin only"), customer_user_id: UUID | None = Query(None, description="Super Admin only"),
     needs_reconciliation: bool | None = Query(None, description="Business / platform: payments waiting to be checked with the gateway"),
+    paid_only: bool = Query(False, description="true: only payments that were taken (succeeded, partially_refunded, refunded). For purchase history"),
     date_from: datetime | None = Query(None), date_to: datetime | None = Query(None), page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=200),
     db: Session = Depends(get_db), actor: PayActor = Depends(get_pay_actor),
 ):
     rows, total = payment_service.list_payments(db, actor, status=status_filter, currency=currency, purchase_type=purchase_type, purchase_id=purchase_id, tenant_id=tenant_id,
                                                 customer_user_id=customer_user_id, date_from=date_from, date_to=date_to, needs_reconciliation=needs_reconciliation,
-                                                page=page, page_size=page_size)
+                                                paid_only=paid_only, page=page, page_size=page_size)
     return PaymentListResponse(items=[payment_view.payment_response(db, p, actor) for p in rows], total=total, page=page, page_size=page_size)
 
 

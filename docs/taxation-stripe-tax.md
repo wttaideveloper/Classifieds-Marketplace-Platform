@@ -60,7 +60,7 @@ products keep working.
 | `standard_product` | `txcd_99999999` (General – Tangible Goods) | yes | products |
 | `reduced_product` | **none yet** | – | |
 | `professional_service` | `txcd_20060000` (Professional Services) | **no** | services, trainings |
-| `event_ticket` | **none yet** | – | events |
+| `event_ticket` | **none** (see the verification pass) | – | events |
 | `digital_service` | `txcd_10000000` (General – Electronically Supplied Services) | yes | |
 | `tax_exempt` | `txcd_00000000` (Nontaxable) | yes | |
 | `zero_rated` | `txcd_00000000` (Nontaxable) | **no** (Stripe has no separate zero-rated code) | |
@@ -141,6 +141,46 @@ Coded errors use `detail: {code, message, …}`.
 **Alerts (bell + push) to the Super Admins (Finance):**
 - `tax_provider_failure` and `tax_fallback_used`: at most one per hour per kind of failure.
 - `tax_registration_expiring`: once per registration and expiry date, from the finance job `tax`.
+
+## Verification pass (2026-12-03)
+
+**Stripe tax codes, checked against Stripe's own documentation** (codes are opaque strings: none was guessed):
+
+| tax_class | Code | Status |
+|---|---|---|
+| `standard_product` | `txcd_99999999` General - Tangible Goods | **Confirmed** (word for word in Stripe's table) |
+| `digital_service` | `txcd_10000000` General - Electronically Supplied Services | **Confirmed** |
+| `tax_exempt` | `txcd_00000000` Nontaxable | **Confirmed** ("ensures no tax is applied") |
+| `professional_service` | `txcd_20060000` Professional Services | **Not confirmed**: only seen in a summary of the table. Confirm with the check below, or pick a more specific code (Training, Medical Professional Services); Stripe's guidance when nothing specific fits is General - Services `txcd_20030000` |
+| `zero_rated` | `txcd_00000000` Nontaxable | **Finance decision**: Stripe has no separate zero-rated code; Nontaxable gives 0 tax but does not distinguish zero-rated from exempt in reports and filings |
+| `reduced_product` | none | **No code**: Stripe has no generic reduced-rate code; reduced rates come from specific product categories (food, books, children's clothing ...). Finance picks the specific code(s) |
+| `event_ticket` | none | **No code**: Stripe's event admission codes (e.g. `txcd_50010001`) need a `performance_location` on every line and cannot be a default code; this platform does not collect one. Finance decides, e.g. General - Services `txcd_20030000` |
+
+- **`POST /tax/provider-config/verify-codes`** (Super Admin): asks Stripe, read only with the server's own key
+  (`GET /v1/tax_codes/{code}`), whether each configured code exists and what Stripe calls it. `GET /tax/classes` now returns `needs_confirmation`
+  and a `note` per class.
+- **Setting a code:** `PUT /tax/provider-config {"tax_codes": {"event_ticket": "txcd_..."}}`.
+- **Until a class has a code:** a purchase of it is priced by the manual rules if they really cover it, otherwise refused (503), never priced at 0.00.
+
+**Fixed in this pass:**
+- **Fallback coverage:** the manual fallback used to count as covering a checkout whenever the country had any manual rule, so a product in a
+  country with only service rules was priced at **0.00**. Now each line must be matched by a rule (or be legitimately untaxed); otherwise 503
+  `tax_calculation_unavailable`.
+- **Older product classes:** a product saved with an older free-text class ("standard", "General") that the platform never mapped is priced as the
+  default for its kind, with warning `tax_class_unmapped:<name>`, instead of failing with `tax_code_missing`.
+- **Tax preview tenant:** `POST /tax/calculate` ignored the caller's business: a business could name another business's tenant. A business now
+  always calculates as itself (403 if it names another).
+- **Class lookup:** the class check reads the rules table; if that table cannot be read it now accepts the canonical classes instead of failing the
+  edit with a 500.
+
+**Verified by test** (`tests/test_tax_verification.py`, `tests/test_listing_tax_class.py`):
+- Each module (cart, service, training, event) sends its own `tax_class` and currency to Stripe Tax.
+- A listing without a class uses the default of its kind.
+- Exact decimals across a 3-decimal item currency (KWD) and a 0-decimal charge currency (JPY).
+- Events, Trainings, Services and Products each validate, save and return `tax_class`.
+- The calculator keeps the requested currency, accepts `tax_id: null`, and creates no payment, tax transaction, provider log or alert.
+- The `registrations` array round-trips unchanged.
+- A business cannot see, report on or calculate as another business.
 
 ## Decisions needed
 

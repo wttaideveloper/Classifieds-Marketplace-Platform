@@ -84,15 +84,18 @@ def calculate_checkout(db: Session, items: list[tax_service.TaxItemIn], ctx: tax
         if log:
             log_event("blocked", exc.code, exc.message, context)
         raise _err(503, "tax_calculation_unavailable", "Tax could not be calculated right now, so payment cannot continue. Please try again shortly",
-                   retryable=exc.retryable, provider="stripe_tax", provider_error=exc.code)
+                   retryable=exc.retryable, provider="stripe_tax", provider_error=exc.code, provider_message=exc.message[:200])
 
 
 def _manual_covers(db: Session, items, ctx) -> bool:
+    """Whether the manual rules can really price this checkout when Stripe Tax cannot: every line is matched by at least one rule (for its
+    category / tax class, the customer's place and the supplier's place), or is legitimately untaxed (an approved exemption certificate, a seller
+    not registered for tax, a tax_exempt / zero_rated class). Rules that exist for the country but match none of the items do NOT cover them:
+    the checkout is refused instead of being priced at 0.00."""
     if ctx.customer_exemption is not None or not ctx.supplier_registered:
         return True
-    if all((i.tax_class or "") in tax_config.ZERO_TAX_CLASSES for i in items):
-        return True
-    return bool(tax_service.rules_in_force(db, ctx.customer_country, ctx.at))
+    calc = tax_service.calculate(db, items, ctx)
+    return all((item.tax_class or "") in tax_config.ZERO_TAX_CLASSES or bool(line["taxes"]) for item, line in zip(items, calc["lines"]))
 
 
 def annotate(calc: dict, *, source: str, provider: str, calculation_id: str | None = None, expires_at: datetime | None = None,
@@ -123,10 +126,17 @@ def _stripe(db: Session, items, ctx, billing: dict, config: dict) -> dict:
     lines, sent = [], {}
     for index, item in enumerate(items):
         ref = item.ref or f"line-{index + 1}"
-        klass = item.tax_class or tax_config.default_class(item.category)
+        klass = item.tax_class
+        if klass and klass not in (config.get("tax_codes") or {}):
+            # An older free-text class (a product saved with "standard", "General" ...) that the platform never mapped: treated as not set, so the
+            # item is priced as the default class of its kind (a product: standard_product). The quote says so in `warnings`.
+            ctx.warnings.append(f"tax_class_unmapped:{klass}")
+            klass = None
+        klass = klass or tax_config.default_class(item.category)
         code = tax_config.tax_code_for(config, klass)
         if not code:
-            raise TaxProviderError(f"The tax class {klass or '(none)'} has no Stripe tax code", code="tax_code_missing", retryable=False)
+            raise TaxProviderError(f"The tax class {klass or '(none)'} has no Stripe tax code yet. Finance sets it with PUT /tax/provider-config (tax_codes)",
+                                   code="tax_code_missing", retryable=False)
         total = quantize(to_decimal(item.unit_amount) * item.quantity, decimals)
         sent[ref] = (item, klass, total)
         if total > 0:

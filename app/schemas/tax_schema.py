@@ -453,7 +453,9 @@ class TaxClassOut(BaseModel):
     label: str
     stripe_tax_code: str | None = None
     stripe_tax_code_name: str | None = None
-    code_confirmed: bool = Field(..., description="false: Finance must confirm the Stripe code before Stripe Tax is used live")
+    code_confirmed: bool = Field(..., description="true only where the code was checked word for word against Stripe's tax code table")
+    needs_confirmation: bool = Field(..., description="true: no code yet, or a code Finance must confirm before Stripe Tax is used live")
+    note: str | None = Field(None, description="Why: what was verified, what is missing, and what Finance has to decide")
     zero_tax: bool
     default_for: list[str] = Field(default_factory=list, description="Used for these modules' items when they have no tax class (only while require_tax_class is off)")
 
@@ -486,3 +488,20 @@ class TaxProviderEventList(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class TaxCodeCheck(BaseModel):
+    tax_class: str
+    stripe_tax_code: str | None = None
+    exists_at_stripe: bool | None = Field(None, description="null when there is no code or Stripe could not be asked")
+    stripe_name: str | None = None
+    stripe_description: str | None = None
+    result: Literal["found", "unknown_code", "no_code", "could_not_check"]
+    message: str | None = None
+
+
+class TaxCodeCheckResult(BaseModel):
+    checked_at: str
+    items: list[TaxCodeCheck]
+    note: str
+

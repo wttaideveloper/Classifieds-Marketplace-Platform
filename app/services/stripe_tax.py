@@ -88,6 +88,26 @@ class StripeTax:
                                    retryable=False)
         return body
 
+    def get(self, path: str, params: dict | None = None) -> dict:
+        """A read call (GET). Used to check a tax code against Stripe's own list."""
+        if not self.secret_key:
+            raise TaxProviderError("Stripe Tax is not configured (no Stripe key on the server)", code="not_configured", retryable=False)
+        try:
+            response = self.session.request("GET", f"{BASE_URL}{path}", params=form(params or {}), headers={"Authorization": f"Bearer {self.secret_key}"}, timeout=self.timeout)
+        except requests.Timeout as exc:
+            raise TaxProviderError("Stripe did not answer in time", code="timeout") from exc
+        except requests.RequestException as exc:
+            raise TaxProviderError(f"Could not reach Stripe: {type(exc).__name__}", code="network_error") from exc
+        if response.status_code >= 500:
+            raise TaxProviderError("Stripe had a problem", code="provider_unavailable")
+        body = response.json() if response.content else {}
+        if response.status_code == 404:
+            raise TaxProviderError("Stripe does not know this tax code", code="unknown_tax_code", retryable=False)
+        if response.status_code >= 400:
+            error = body.get("error") or {}
+            raise TaxProviderError(error.get("message") or "Stripe refused the request", code=error.get("code") or "provider_rejected", retryable=False)
+        return body
+
     def calculate(self, request: StripeTaxRequest) -> dict:
         address = {"country": request.country, "state": request.state, "postal_code": request.postal_code, "city": request.city, "line1": request.line1}
         payload: dict = {
