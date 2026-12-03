@@ -99,8 +99,8 @@ class GoogleCalendar(CalendarProvider):
     api = "https://www.googleapis.com/calendar/v3"
 
     def __init__(self, session=None):
-        super().__init__(settings.GOOGLE_CALENDAR_CLIENT_ID or settings.GOOGLE_MEET_CLIENT_ID,
-                         settings.GOOGLE_CALENDAR_CLIENT_SECRET or settings.GOOGLE_MEET_CLIENT_SECRET, session)
+        client_id, client_secret, _source = credentials("google")
+        super().__init__(client_id, client_secret, session)
 
     def authorize_url(self, state: str, redirect_uri: str) -> str:
         return f"{self.authorize}?" + urlencode({"client_id": self.client_id, "redirect_uri": redirect_uri, "response_type": "code", "scope": self.scopes,
@@ -160,8 +160,8 @@ class OutlookCalendar(CalendarProvider):
     api = "https://graph.microsoft.com/v1.0"
 
     def __init__(self, session=None):
-        super().__init__(settings.MICROSOFT_CALENDAR_CLIENT_ID or settings.MICROSOFT_CLIENT_ID,
-                         settings.MICROSOFT_CALENDAR_CLIENT_SECRET or settings.MICROSOFT_CLIENT_SECRET, session)
+        client_id, client_secret, _source = credentials("microsoft")
+        super().__init__(client_id, client_secret, session)
         tenant = (settings.MICROSOFT_CALENDAR_TENANT or settings.MICROSOFT_TENANT or "common").strip()
         self.authorize = f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize"
         self.token = f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
@@ -203,6 +203,20 @@ class OutlookCalendar(CalendarProvider):
             call(self.session, "DELETE", f"{self.api}/me/events/{quote(external_id, safe='')}", headers=self._headers(tokens), expect_json=False)
         except NotFoundExternally:
             return
+
+
+def credentials(key: str) -> tuple[str, str, str]:
+    """(client id, client secret, source). The calendar app's ID and secret are used only as a PAIR: when both are set they are the calendar app
+    ("own"); otherwise the meeting app's pair ("meeting_app"); an ID from one app is never combined with the secret of the other."""
+    own = {"google": (settings.GOOGLE_CALENDAR_CLIENT_ID, settings.GOOGLE_CALENDAR_CLIENT_SECRET),
+           "microsoft": (settings.MICROSOFT_CALENDAR_CLIENT_ID, settings.MICROSOFT_CALENDAR_CLIENT_SECRET)}[key]
+    shared = {"google": (settings.GOOGLE_MEET_CLIENT_ID, settings.GOOGLE_MEET_CLIENT_SECRET),
+              "microsoft": (settings.MICROSOFT_CLIENT_ID, settings.MICROSOFT_CLIENT_SECRET)}[key]
+    if all(v.strip() for v in own):
+        return own[0].strip(), own[1].strip(), "own"
+    if all(v.strip() for v in shared):
+        return shared[0].strip(), shared[1].strip(), "meeting_app"
+    return "", "", "none"
 
 
 PROVIDERS = {"google": GoogleCalendar, "microsoft": OutlookCalendar}

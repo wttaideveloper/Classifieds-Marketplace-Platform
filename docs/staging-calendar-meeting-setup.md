@@ -85,6 +85,14 @@ Restart/recreate the relevant runtime processes after injecting environment valu
 Ensure meeting/calendar database migrations are applied. Preserve existing application
 secrets and databases. No dependency upgrade is required just to add credentials.
 
+Platform readiness (Super Admin), the first thing to call after setting the environment:
+GET /api/v1/integrations/readiness
+For each of the five integrations it returns configured / can_connect, the NAMES of any missing settings (never values), the exact redirect_uri the
+backend will send (register that string, character for character), the scopes requested and the Super Admin switch; plus the token key, the frontend
+address, the SMTP sender for customer invitations and any missing database tables. A warning that the redirect base "is guessed from the request"
+means CALENDAR_OAUTH_REDIRECT_BASE / MEETING_OAUTH_REDIRECT_BASE is not set: set it, or the address behind the proxy will not match what was registered.
+The calendar apps' client id and secret are used ONLY as a pair; a half-set pair is ignored (the meeting app's pair is used instead).
+
 Meeting provider Super Admin checks:
 GET /api/v1/meetings/admin/providers
 Expect configured=true, and enabled=true for each provider intended for testing.
@@ -95,7 +103,7 @@ configured means only that ID and secret are present, not that provider consent 
 Enterprise Admin checks:
 GET /api/v1/meetings/providers
 GET /api/v1/calendar-sync/status
-POST /api/v1/meetings/connect/{zoom|google_meet|teams}
+POST /api/v1/meetings/providers/{zoom|google_meet|teams}/connect
 POST /api/v1/calendar-sync/connect/{google|microsoft}
 Open the returned authorization URL as that admin and complete provider consent.
 Validate exact redirect_uri and scope, without logging code/state/tokens.
