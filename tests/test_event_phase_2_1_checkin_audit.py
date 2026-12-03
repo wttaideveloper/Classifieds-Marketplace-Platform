@@ -265,7 +265,7 @@ class TestAuditActor:
         staff.post(f"{API}/{env.event.id}/uncheck-in", json={"registration_id": str(reg.id)})
         staff.post(f"{API}/{env.event.id}/batch-check-in", json={"participants": [{"registration_id": str(reg.id)}]})
         other = make_registration(env.db, env.event, "leaver@example.com")  # attended registrations cannot be cancelled
-        staff.delete(f"{API}/{env.event.id}/registrations/{other.id}")
+        staff.delete(f"{API}/{env.event.id}/registrations/{other.id}", params={"reason": "Organizer cancelled"})
         rows = audits(env.db)
         assert {r.action for r in rows} == {"check_in", "check_out", "uncheck_in", "batch_check_in", "registration_cancel"}
         assert all(r.changed_by == env.owner["id"] for r in rows), [(r.action, r.changed_by) for r in rows]

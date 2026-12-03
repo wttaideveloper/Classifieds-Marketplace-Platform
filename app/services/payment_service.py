@@ -666,7 +666,7 @@ def decide_review(db: Session, actor, payment_id: UUID, action: str, note: str |
 def list_payments(db: Session, actor, *, status: str | None = None, currency: str | None = None, purchase_type: str | None = None,
                   purchase_id: str | None = None, tenant_id: UUID | None = None, customer_user_id: UUID | None = None,
                   date_from: datetime | None = None, date_to: datetime | None = None, needs_reconciliation: bool | None = None,
-                  page: int = 1, page_size: int = 20) -> tuple[list[Payment], int]:
+                  page: int = 1, page_size: int = 20, paid_only: bool = False) -> tuple[list[Payment], int]:
     query = db.query(Payment)
     if actor.role == "customer":
         query = query.filter(Payment.customer_user_id == actor.user_uuid)
@@ -677,6 +677,8 @@ def list_payments(db: Session, actor, *, status: str | None = None, currency: st
             query = query.filter(Payment.tenant_id == tenant_id)
         if customer_user_id:
             query = query.filter(Payment.customer_user_id == customer_user_id)
+    if paid_only:
+        query = query.filter(Payment.status.in_(PAID))
     if status:
         query = query.filter(Payment.status == status)
     if currency:

@@ -10,7 +10,7 @@ from app.db.database import get_db
 from app.schemas.payment_report_schema import TaxReportOut
 from app.schemas.tax_schema import (
     ExemptionCreate, ExemptionDecision, ExemptionListResponse, ExemptionResponse, MerchantTaxProfileBody, MerchantTaxProfileResponse,
-    TaxCalcRequest, TaxCalcResponse, TaxClassList, TaxHistoryResponse, TaxProviderConfigBody, TaxProviderConfigResponse, TaxProviderEventList,
+    TaxCalcRequest, TaxCalcResponse, TaxClassList, TaxCodeCheckResult, TaxHistoryResponse, TaxProviderConfigBody, TaxProviderConfigResponse, TaxProviderEventList,
     TaxProviderEventOut, TaxRuleBody, TaxRuleChange, TaxRuleListResponse, TaxRuleResponse, TaxTestRequest, TaxTestResponse, TaxTransactionResponse,
     ValidateIdRequest, ValidateIdResponse,
 )
@@ -75,10 +75,14 @@ def deactivate_tax_rule(request: Request, rule_id: UUID, reason: str | None = Qu
                          "breakdown by component (CGST / SGST / IGST / VAT ...), exemption and reverse charge.")
 def calculate_tax(payload: TaxCalcRequest = Body(...), db: Session = Depends(get_db), actor: PayActor = Depends(get_pay_actor)):
     currency_service.require_active_currency(db, payload.currency)
+    if actor.role == "merchant" and payload.merchant_tenant_id not in (None, actor.tenant_id):
+        raise HTTPException(status_code=403, detail="You can only calculate tax for your own business")
+    # a business always calculates as itself (never a tenant named in the body); the platform may name one; a customer previewing a purchase names the seller
+    tenant = actor.tenant_id if actor.role == "merchant" else payload.merchant_tenant_id
     items = [svc.TaxItemIn(unit_amount=i.amount, quantity=i.quantity, category=i.category, description=i.description, tax_class=i.tax_class) for i in payload.items]
     ctx = svc.build_context(
         db, currency=payload.currency, customer_country=payload.customer.country, customer_state=payload.customer.state,
-        customer_tax_id=payload.customer.tax_id, customer_is_business=payload.customer.is_business, tenant_id=payload.merchant_tenant_id,
+        customer_tax_id=payload.customer.tax_id, customer_is_business=payload.customer.is_business, tenant_id=tenant,
         user_id=actor.user_uuid, prices_include_tax=payload.prices_include_tax,
     )
     return svc.calculate(db, items, ctx)
@@ -238,6 +242,15 @@ def test_provider_config(payload: TaxTestRequest = Body(...), db: Session = Depe
                            calculation_id=calc.get("calculation_id"), currency=currency, subtotal=calc["subtotal"], tax_total=calc["tax_total"], grand_total=calc["total"],
                            tax_exempt=bool(calc["is_exempt"]), reverse_charge=bool(calc["reverse_charge"]), tax_lines=finance_audit.jsonable(calc["tax_lines"]),
                            lines=finance_audit.jsonable(calc["lines"]), warnings=calc.get("warnings") or [])
+
+
+@router.post("/provider-config/verify-codes", response_model=TaxCodeCheckResult, summary="Check the Stripe tax codes against Stripe's own list (Super Admin)",
+             description="Asks Stripe (read only, the server's own key) whether each class's tax code exists in its authoritative list and what Stripe calls it, so Finance "
+                         "can confirm the mapping. A class with no code reports `no_code`. Nothing is saved or charged. 422 stripe_key_missing without a key.")
+def verify_tax_codes(db: Session = Depends(get_db), _a: PayActor = Depends(require_super_admin)):
+    from app.services import tax_config, tax_engine
+
+    return tax_config.verify_codes(db, tax_engine._session)
 
 
 @router.get("/classes", response_model=TaxClassList, summary="The tax classes a product, service, event or training can have",

@@ -600,12 +600,12 @@ class TestCustomerIdor:
         assert snapshot(world.db) == before
 
     def test_same_tenant_staff_can_cancel(self, world):
-        assert client_for(world.db, world.owner).delete(f"{API}/{world.event.id}/registrations/{world.reg.id}").status_code == 200
+        assert client_for(world.db, world.owner).delete(f"{API}/{world.event.id}/registrations/{world.reg.id}", params={"reason": "Organizer cancelled"}).status_code == 200
 
     def test_staff_can_still_cancel_their_own_registration_at_another_tenants_event(self, world):
         provider = staff_user(world.tenant_a, "provider", email="dual@example.com")
         mine = make_registration(world.db, world.event, "dual@example.com")
-        assert client_for(world.db, provider).delete(f"{API}/{world.event.id}/registrations/{mine.id}").status_code == 200
+        assert client_for(world.db, provider).delete(f"{API}/{world.event.id}/registrations/{mine.id}", params={"reason": "Organizer cancelled"}).status_code == 200
 
     def test_attended_registration_still_cannot_be_cancelled(self, world):
         attended = make_registration(world.db, world.event, "here@example.com", status="attended")

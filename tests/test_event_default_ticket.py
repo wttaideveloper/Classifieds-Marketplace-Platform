@@ -32,6 +32,11 @@ from event_sql_support import (
 
 @pytest.fixture
 def env(monkeypatch):
+    # These suites cover every purchase channel with paid tickets, walk-ins included: paid manual registration is off by default (revised
+    # booking document) and is switched on here. The default is covered by tests/test_booking_admin_cancellations.py.
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "EVENT_WALK_IN_PAID_ENABLED", True)
+    monkeypatch.setattr(settings, "EVENT_WALK_IN_AFTER_REGISTRATION_CLOSE", True)
     silence_side_effects(monkeypatch)
     db = make_session()
     tenant = uuid4()

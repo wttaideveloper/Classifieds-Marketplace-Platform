@@ -86,6 +86,8 @@ _safe_include("app.api.v1.endpoints.meeting", prefix="/meetings", tags=["Virtual
 _safe_include("app.api.v1.endpoints.unified_calendar", prefix="/calendar", tags=["Calendar"])
 # Merchant calendar sync (Google / Outlook) and customer calendar invitations
 _safe_include("app.api.v1.endpoints.calendar_sync", prefix="/calendar-sync", tags=["Calendar Sync"])
+# Platform readiness of the calendar and meeting integrations (Super Admin)
+_safe_include("app.api.v1.endpoints.integrations", prefix="/integrations", tags=["Integrations"])
 
 # Payments, multi-currency, tax, invoices, refunds and merchant settlement
 _safe_include("app.api.v1.endpoints.currency", prefix="/currencies", tags=["Currency"])

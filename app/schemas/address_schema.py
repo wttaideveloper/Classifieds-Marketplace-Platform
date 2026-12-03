@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class AddressCreate(BaseModel):
@@ -31,6 +31,36 @@ class AddressCreate(BaseModel):
     zip: str = Field(..., min_length=1, max_length=20, description="ZIP / postal code")
     country: str = Field(..., min_length=1, max_length=100)
     is_default: bool = Field(False, description="Set as the default address; unsets any other default.")
+
+
+class AddressUpdate(BaseModel):
+    """Only the fields sent change. A required field cannot be set to null."""
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"example": {"line2": "Flat 4B", "phone": "+91 98765 43210", "is_default": True}})
+
+    label: str | None = Field(None, max_length=50, description="Address label, e.g. Home/Work. null clears it")
+    full_name: str | None = Field(None, min_length=1, max_length=120)
+    phone: str | None = Field(None, min_length=7, max_length=20)
+    line1: str | None = Field(None, min_length=1, max_length=255)
+    line2: str | None = Field(None, max_length=255, description="null clears it")
+    city: str | None = Field(None, min_length=1, max_length=100)
+    state: str | None = Field(None, min_length=1, max_length=100)
+    zip: str | None = Field(None, min_length=1, max_length=20)
+    country: str | None = Field(None, min_length=1, max_length=100)
+    is_default: bool | None = Field(None, description="true makes it the default (the previous default is unset). false just unsets it")
+
+    @model_validator(mode="after")
+    def _required_not_null(self):
+        for name in ("full_name", "phone", "line1", "city", "state", "zip", "country", "is_default"):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self
+
+
+class AddressDeleted(BaseModel):
+    id: UUID
+    deleted: bool = True
+    new_default_id: UUID | None = Field(None, description="When the default address was deleted: the address that became the default (the most recently updated "
+                                                          "remaining one). null when the deleted address was not the default, or none is left")
 
 
 class AddressResponse(BaseModel):

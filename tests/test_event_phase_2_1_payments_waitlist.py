@@ -389,7 +389,8 @@ class TestRefundReleasesTheRegistration:
 
     def test_customer_cancellation_frees_the_seat_but_does_not_invent_a_refund(self, env, sold):
         resp = client_for(env.db, customer_user("victim@example.com")).delete(f"{API}/{sold.event.id}/registrations/{sold.reg.id}")
-        assert resp.status_code == 200 and resp.json() == {"message": "Registration cancelled"}
+        assert resp.status_code == 200 and resp.json()["message"] == "Registration cancelled" and resp.json()["refund"] is None
+        assert resp.json()["cancelled_by"] == "cancelled_by_customer"
         env.db.expire_all()
         assert env.db.get(EventRegistration, sold.reg.id).status == "cancelled"
         assert env.db.get(EventOrder, sold.order.id).status == "confirmed"

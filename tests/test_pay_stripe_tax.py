@@ -10,7 +10,7 @@ import requests
 from app.core.config import settings
 from app.models.payment_model import Invoice, Payment, TaxProviderEvent, TaxTransaction
 from app.services import tax_config, tax_engine
-from tests.pay_support import cart_order, india_gst, notices_of, world  # noqa: F401
+from tests.pay_support import TENANT_A, cart_order, india_gst, notices_of, world  # noqa: F401
 
 BILLING = {"country": "IN", "state": "Karnataka", "postal_code": "560001"}
 KEY = "sk_test_never_shown_1234"
@@ -241,3 +241,48 @@ def test_a_tax_exempt_class_is_not_taxed_by_the_general_manual_rules(world):
     calc = tax_engine.calculate_checkout(world.db, [tax_service.TaxItemIn(unit_amount=Decimal("100"), category="product", tax_class="tax_exempt"),
                                                     tax_service.TaxItemIn(unit_amount=Decimal("100"), category="product")], ctx)
     assert [l["tax_amount"] for l in calc["lines"]] == [Decimal("0.00"), Decimal("18.00")] and calc["tax_source"] == "manual"
+
+
+def test_an_older_free_text_tax_class_is_priced_as_the_default_class_and_a_class_without_a_code_says_which(world, stripe):
+    from app.services import tax_service
+
+    def run(tax_class, fallback=True):
+        ctx = tax_service.build_context(world.db, currency="INR", customer_country="IN", customer_state="Karnataka", customer_tax_id=None, customer_is_business=False,
+                                        tenant_id=TENANT_A, user_id=None)
+        return tax_engine.calculate_checkout(world.db, [tax_service.TaxItemIn(unit_amount=Decimal("1000"), category="product", tax_class=tax_class)], ctx,
+                                             billing={"postal_code": "560001"}, log=False, allow_fallback=fallback)
+
+    calc = run("standard")                                                     # a product saved with a free-text class the platform never mapped
+    assert calc["tax_source"] == "third_party" and "tax_class_unmapped:standard" in calc["warnings"] and calc["lines"][0]["tax_class"] == "standard_product"
+    assert stripe.calls[-1][1]["line_items[0][tax_code]"] == "txcd_99999999"
+    assert run(None)["tax_source"] == "third_party"                            # no class at all: the default for a product
+
+    with pytest.raises(Exception) as err:                                      # a real class that has no Stripe code yet (Finance must set one)
+        run("reduced_product", fallback=False)                                 # with manual rules for the country and the fallback on, those price it instead
+    detail = err.value.detail
+    assert err.value.status_code == 503 and detail["provider_error"] == "tax_code_missing" and "reduced_product" in detail["provider_message"]
+
+
+
+def test_a_quote_creates_nothing_and_a_failed_quote_leaves_the_order_unpaid_and_out_of_the_purchase_history(world, stripe):
+    from app.models.cart_model import Order
+
+    w = world
+    order = cart_order(w, w.people.priya)
+    stripe.fail = "500"
+    world.as_user(world.people.root).put("/tax/provider-config", json={"fallback_policy": "block_checkout"})
+    failed = quote(w, order)
+    assert failed.status_code == 503
+    assert w.db.query(Payment).count() == 0                                                  # a quote is a preview: no payment row, even when it fails
+    w.db.expire_all()
+    assert (w.db.get(Order, order.id).status, w.db.get(Order, order.id).payment_status if hasattr(Order, "payment_status") else None) in (("pending", None), ("pending", "unpaid"))
+    stripe.fail = None
+    assert quote(w, order).status_code == 200 and w.db.query(Payment).count() == 0          # a good quote does not create one either
+
+    made = create(w, order)                                                                  # POST /payments starts a payment (still not paid)
+    assert made.status_code == 201
+    mine = w.as_user(w.people.priya)
+    assert mine.get("/payments").json()["total"] == 1 and mine.get("/payments", params={"paid_only": "true"}).json()["total"] == 0
+    assert w.as_user(w.people.priya).post(f"/payments/{made.json()['payment']['id']}/verify", json={"test_token": "tok_success"}).status_code == 200
+    paid = mine.get("/payments", params={"paid_only": "true"}).json()
+    assert paid["total"] == 1 and paid["items"][0]["status"] == "succeeded"
