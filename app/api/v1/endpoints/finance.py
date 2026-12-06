@@ -79,7 +79,7 @@ def resolve_item(item_id: UUID, payload: ResolveBody = Body(...), db: Session = 
 
 
 class JobsBody(BaseModel):
-    jobs: list[Literal["rates", "payments", "refunds", "settlements", "reminders", "gateway", "holds", "tax", "calendar"]] = Field(default_factory=lambda: list(payment_jobs.JOBS))
+    jobs: list[Literal["rates", "payments", "subscriptions", "refunds", "clearing", "settlements", "reminders", "gateway", "holds", "tax", "calendar"]] = Field(default_factory=lambda: list(payment_jobs.JOBS))
 
 
 @router.post("/jobs/run", summary="Run the finance jobs now (Super Admin)",

@@ -25,6 +25,7 @@ def test_the_super_admin_assigns_a_gateway_per_business_and_new_payments_follow_
     shown = root().get(f"/settlements/config?tenant_id={TENANT_A}").json()
     assert shown["payment_gateway"] is None and shown["effective_payment_gateway"] == "test" and shown["payment_gateway_source"] == "platform_default"
     assert w.as_user(w.people.asha).put("/settlements/config", json={"payment_gateway": "stripe"}).status_code == 403
+    root().put("/billing/policy", json={"platform_gateway": "test", "enterprise_gateway_selection": True})
     monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "")
     refused = root().put(f"/settlements/config?tenant_id={TENANT_A}", json={"payment_gateway": "stripe"})
     assert refused.status_code == 422 and "STRIPE_SECRET_KEY" in refused.json()["detail"]

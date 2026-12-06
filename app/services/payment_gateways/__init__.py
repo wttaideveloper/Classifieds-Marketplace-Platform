@@ -19,4 +19,10 @@ def get_gateway(name: str | None = None) -> PaymentGateway:
         from app.services.payment_gateways.stripe_gateway import StripeGateway
 
         return StripeGateway()
+    if name == "paypal":
+        from app.services.payment_gateways.paypal_gateway import PayPalGateway
+        return PayPalGateway()
+    if name == "plaid":
+        from app.services.payment_gateways.plaid_gateway import PlaidGateway
+        return PlaidGateway()
     raise GatewayError(f"Unknown payment gateway: {name}", code="not_configured")

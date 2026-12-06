@@ -7,10 +7,11 @@ stored: a saved payment method is only the gateway's token plus brand / last fou
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.db.database import Base
+from app.db.encrypted_types import EncryptedJSON, EncryptedBytes
 
 MONEY = Numeric(20, 4)
 RATE = Numeric(24, 10)
@@ -171,6 +172,7 @@ class Payment(Base):
     tenant_id = Column(UUID(as_uuid=True), nullable=True, index=True)          # the merchant who is paid
     customer_user_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     customer_email = Column(String(255), index=True)
+    customer_name = Column(String(255))                                         # who paid, as the purchase names them; kept so the history never changes
     purchase_type = Column(String(30), nullable=False)                         # event_order | cart_order | custom
     purchase_id = Column(String(64), nullable=False, index=True)
     attempt_no = Column(Integer, nullable=False, default=1)
@@ -205,7 +207,7 @@ class Payment(Base):
     gateway_fee = Column(MONEY, nullable=True)                                 # charge currency
     settlement_id = Column(UUID(as_uuid=True), nullable=True, index=True)
 
-    billing = Column(JSONB)
+    billing = Column(EncryptedJSON("payment.billing"))
     lines = Column(JSONB)
     tax_details = Column(JSONB)
     risk_score = Column(Integer)
@@ -280,6 +282,8 @@ class SavedPaymentMethod(Base):
     holder_name = Column(String(120))
     is_default = Column(Boolean, nullable=False, default=False)
     is_active = Column(Boolean, nullable=False, default=True)
+    recurring_ready = Column(Boolean, nullable=False, default=False)
+    bank_link_id = Column(UUID(as_uuid=True), ForeignKey("pay_bank_links.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
@@ -335,7 +339,7 @@ class Invoice(Base):
     base_total = Column(MONEY, nullable=False)
     lines = Column(JSONB)
     tax_breakdown = Column(JSONB)
-    billing = Column(JSONB)
+    billing = Column(EncryptedJSON("invoice.billing"))
     supplier = Column(JSONB)
     tax_snapshot = Column(JSONB)                                             # immutable: provider, tax_source, calculation_id, tax_lines, exempt / reverse charge, tax ids
     notes = Column(Text)
@@ -527,3 +531,136 @@ class TaxProviderEvent(Base):
     purchase_id = Column(String(64))
     details = Column(JSONB)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class PaymentEvidence(Base):
+    __tablename__ = "pay_payment_evidence"
+    payment_id = Column(UUID(as_uuid=True), ForeignKey("pay_payments.id"), primary_key=True)
+    fulfilled_at = Column(DateTime)
+    clearing_status = Column(String(16), nullable=False, default="pending")
+    cleared_at = Column(DateTime)
+    source = Column(String(30))
+    reference = Column(String(200))
+    disputed = Column(Boolean, nullable=False, default=False)
+    updated_by = Column(String(100))
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class PaymentAgreement(Base):
+    __tablename__ = "pay_agreements"
+    id = _id()
+    tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    title = Column(String(200), nullable=False)
+    terms = Column(Text, nullable=False)
+    commission_terms = Column(Text, nullable=False)
+    settlement_terms = Column(Text, nullable=False)
+    version = Column(Integer, nullable=False, default=1)
+    supersedes_id = Column(UUID(as_uuid=True), ForeignKey("pay_agreements.id"))
+    status = Column(String(16), nullable=False, default="draft")
+    content_hash = Column(String(64))
+    issued_by = Column(String(100))
+    issued_at = Column(DateTime)
+    signed_by = Column(String(100))
+    signer_name = Column(String(200))
+    signed_at = Column(DateTime)
+    signature_ip = Column(String(64))
+    pdf = Column(EncryptedBytes("agreement.pdf"))
+    pdf_hash = Column(String(64))
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class SubscriptionPlan(Base):
+    __tablename__ = "pay_subscription_plans"
+    id = _id()
+    tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    kind = Column(String(16), nullable=False)
+    item_reference = Column(String(100), nullable=False)
+    amount = Column(MONEY, nullable=False)
+    currency = Column(String(3), nullable=False)
+    interval = Column(String(8), nullable=False)
+    interval_count = Column(Integer, nullable=False, default=1)
+    active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class BillingSubscription(Base):
+    __tablename__ = "pay_subscriptions"
+    id = _id()
+    plan_id = Column(UUID(as_uuid=True), ForeignKey("pay_subscription_plans.id"), nullable=False)
+    tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    customer_user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    customer_email = Column(String(255))
+    creation_key = Column(String(100), nullable=False, unique=True)
+    saved_method_id = Column(UUID(as_uuid=True), ForeignKey("pay_saved_methods.id"), nullable=False)
+    provider = Column(String(20), nullable=False)
+    status = Column(String(20), nullable=False, default="pending")
+    billing = Column(EncryptedJSON("subscription.billing"), nullable=False)
+    shipping = Column(EncryptedJSON("subscription.shipping"))
+    plan_snapshot = Column(JSONB, nullable=False)
+    next_billing_at = Column(DateTime, nullable=False, index=True)
+    anchor_at = Column(DateTime, nullable=False)
+    cancel_at_period_end = Column(Boolean, nullable=False, default=False)
+    cancelled_at = Column(DateTime)
+    consent_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class SubscriptionCycle(Base):
+    __tablename__ = "pay_subscription_cycles"
+    id = _id()
+    subscription_id = Column(UUID(as_uuid=True), ForeignKey("pay_subscriptions.id"), nullable=False, index=True)
+    period_start = Column(DateTime, nullable=False)
+    period_end = Column(DateTime, nullable=False)
+    payment_id = Column(UUID(as_uuid=True), ForeignKey("pay_payments.id"))
+    fulfillment_order_id = Column(UUID(as_uuid=True), ForeignKey("orders.id"), unique=True)
+    completed_at = Column(DateTime)
+    status = Column(String(20), nullable=False, default="pending")
+    attempts = Column(Integer, nullable=False, default=0)
+    retry_at = Column(DateTime)
+    __table_args__ = (UniqueConstraint("subscription_id", "period_start", name="uq_pay_subscription_cycle"),)
+
+
+class PaymentMethodSetup(Base):
+    __tablename__ = "pay_method_setups"
+    id = _id()
+    user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    provider = Column(String(20), nullable=False)
+    gateway_customer_id = Column(String(120))
+    gateway_setup_id = Column(String(160), nullable=False, unique=True)
+    status = Column(String(16), nullable=False, default="pending")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class BankLink(Base):
+    __tablename__ = "pay_bank_links"
+    id = _id()
+    user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    provider = Column(String(20), nullable=False, default="plaid")
+    item_id = Column(String(160), nullable=False, unique=True)
+    encrypted_access_token = Column(JSONB, nullable=False)
+    active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class GatewayConnection(Base):
+    __tablename__ = "pay_gateway_connections"
+    id = _id()
+    tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    provider = Column(String(20), nullable=False)
+    account_id = Column(String(160), nullable=True, unique=True)
+    status = Column(String(20), nullable=False, default="pending")
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    __table_args__ = (UniqueConstraint("tenant_id", "provider", name="uq_pay_gateway_connection"),)
+
+
+class PayoutAttempt(Base):
+    __tablename__ = "pay_payout_attempts"
+    id = _id()
+    settlement_id = Column(UUID(as_uuid=True), ForeignKey("pay_settlements.id"), nullable=False, unique=True)
+    provider = Column(String(20), nullable=False)
+    destination = Column(String(160), nullable=False)
+    status = Column(String(20), nullable=False, default="pending")
+    gateway_reference = Column(String(160))
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)

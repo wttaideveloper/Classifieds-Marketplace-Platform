@@ -1,0 +1,13 @@
+# Include inside the TLS-terminating nginx server block after configuring certificates.
+# Never expose the application port publicly; trust forwarded headers only from this proxy.
+ssl_protocols TLSv1.2 TLSv1.3;
+ssl_session_tickets off;
+add_header Strict-Transport-Security "max-age=31536000" always;
+
+# In the HTTP server block, redirect to the configured HTTPS hostname:
+# return 308 https://$host$request_uri;
+
+# PostgreSQL application and Alembic connections:
+# DATABASE_SSL_MODE=verify-full
+# DATABASE_SSL_ROOT_CERT=/run/secrets/database-ca.pem
+# Production defaults to verify-full; provide the database server CA before rollout.

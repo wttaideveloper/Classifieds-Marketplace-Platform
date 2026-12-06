@@ -19,9 +19,9 @@ class CalendarMeetingState(BaseModel):
 
 
 class UnifiedCalendarEntry(BaseModel):
-    id: str = Field(..., description="Stable per entry: service_booking:{id} | service_slot:{service_id}:{start} | event:{id} | event_session:{event_id}:{session_id} | training_session:{id}")
+    id: str = Field(..., description="Stable per entry: service_booking:{id} | service_slot:{service_id}:{start} | event:{id} | event_session:{event_id}:{session_id} | training:{id} (the Training's whole scheduled period) | training_session:{id} (one live session)")
     module: Literal["service", "event", "training"]
-    kind: Literal["service_appointment", "service_group_slot", "event", "event_session", "training_session"]
+    kind: Literal["service_appointment", "service_group_slot", "event", "event_session", "training", "training_session"]
     title: str | None = None
     subtitle: str | None = Field(None, description="The customer (an appointment), the event / training title (a session), or 'N booked' (a group slot)")
     starts_at: str = Field(..., description="ISO-8601 in the requested `timezone`")

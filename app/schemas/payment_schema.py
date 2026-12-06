@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.schemas.currency_schema import Money
 from app.schemas.tax_schema import TaxBreakdownRow
 
-PurchaseType = Literal["cart_order", "event_order", "service_order", "training_order", "custom"]
+PurchaseType = Literal["cart_order", "event_order", "service_order", "training_order", "custom", "subscription_cycle"]
 
 
 class Billing(BaseModel):
@@ -157,6 +157,8 @@ class PaymentResponse(BaseModel):
     tenant_id: UUID | None = None
     customer_user_id: UUID | None = None
     customer_email: str | None = None
+    customer_name: str | None = Field(None, description="Who paid: the billing name, else the name on the purchase (shipping name, booking customer, participant). "
+                                                        "null only when no name is known anywhere; show the e-mail then")
     provider: str
     capture_method: str
     # what the item costs, in the currency it is priced in
@@ -258,7 +260,7 @@ class SavedMethodCreate(BaseModel):
     token: str = Field(..., min_length=3, max_length=160, description="The token the gateway's SDK returned. Never a card number")
     set_default: bool = False
     holder_name: str | None = Field(None, max_length=120)
-    provider: Literal["stripe", "razorpay", "test"] | None = Field(
+    provider: Literal["stripe", "razorpay", "paypal", "plaid", "test"] | None = Field(
         None, description="The gateway whose SDK issued the token. Omitted = the platform default (PAYMENT_GATEWAY). A saved method can only pay "
                           "businesses that use the same gateway")
 
@@ -282,6 +284,7 @@ class SavedMethodResponse(BaseModel):
     exp_year: int | None = None
     holder_name: str | None = None
     is_default: bool
+    recurring_ready: bool = False
     is_expired: bool = False
     created_at: datetime
 

@@ -19,6 +19,8 @@ class Cart(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
+    checkout_order_id = Column(UUID(as_uuid=True), nullable=True)      # the unpaid order made from this cart by POST /cart/checkout; the cart is cleared when it is paid
+
     items = relationship("CartItem", back_populates="cart", cascade="all, delete-orphan")
 
     __table_args__ = (

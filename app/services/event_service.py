@@ -85,8 +85,13 @@ def _validate_complete_currency_configuration(event, update_data, event_currency
     normalize_child_currencies(accommodation, event_currency, "Accommodation")
 
 
-def _validate_references(db: Session, enterprise_id: UUID | None, location_id: UUID | None, current_user: dict | None = None):
+def _validate_references(db: Session, enterprise_id: UUID | None, location_id: UUID | None, current_user: dict | None = None, access_token: str | None = None,
+                         supplied_tenant_id=None, known_tenant: str | None = None):
+    from app.core.tenant_scope import enforce_single_tenant
+
     if not enterprise_id:
+        enforce_single_tenant(db, current_user, enterprise=None, location_id=location_id, supplied_tenant_id=supplied_tenant_id, access_token=access_token,
+                              known_tenant=known_tenant)
         # Tenant-owned event — validate location_id independently if supplied (non-breaking, previously skipped)
         if location_id:
             location = (
@@ -107,11 +112,9 @@ def _validate_references(db: Session, enterprise_id: UUID | None, location_id: U
     )
     if not enterprise:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Enterprise not found")
-    # Tenant ownership: non-admin must own enterprise tenant
-    if current_user and current_user.get("role") not in ("admin", "super_admin"):
-        user_tid = current_user.get("tenant_id")
-        if user_tid and str(enterprise.tenant_id) != str(user_tid):
-            raise HTTPException(status_code=403, detail="Not authorized for this enterprise/tenant")
+    # Tenant ownership: an Enterprise Admin / Provider is single-tenant, judged on the tenant the SERVER derives, never a body field (an admin used to skip this)
+    enforce_single_tenant(db, current_user, enterprise=enterprise, location_id=location_id, supplied_tenant_id=supplied_tenant_id, access_token=access_token,
+                          known_tenant=known_tenant)
     # Must be under approved business/profile
     if enterprise.status in ("draft", "pending", "inactive"):
         raise HTTPException(
@@ -489,6 +492,13 @@ def _sync_event_media_quietly(db: Session, event, before: set) -> None:
 def create_event_service(db: Session, event_data, current_user: dict | None = None, access_token: str | None = None):
     from app.services.event_form_config_service import apply_form_configuration_to_event_data
 
+    # the tenant check comes first: nothing of another business is touched before it. Then an Event without an enterprise is saved under the caller's own business
+    from app.core.tenant_scope import enforce_single_tenant
+    own_tenant = enforce_single_tenant(db, current_user, enterprise=None, supplied_tenant_id=getattr(event_data, "tenant_id", None), access_token=access_token)
+    _validate_references(db, event_data.enterprise_id, event_data.location_id, current_user, access_token, getattr(event_data, "tenant_id", None), known_tenant=own_tenant)
+    if own_tenant:                                       # a tenant_id in the body is ignored: the event is the caller's own
+        from uuid import UUID as _U
+        event_data.tenant_id = _U(own_tenant)
     form_meta = apply_form_configuration_to_event_data(db, event_data, current_user or {})
     from app.services import currency_service
     currency_service.apply_listing_currency(db, event_data, creating=True)
@@ -496,7 +506,7 @@ def create_event_service(db: Session, event_data, current_user: dict | None = No
     _tax_config.apply_tax_class(db, event_data)
     # Resolve enterprise_id from authenticated tenant if not provided
     if not event_data.enterprise_id and current_user:
-        tenant_id = current_user.get("tenant_id") or current_user.get("tenant_id_claim")
+        tenant_id = own_tenant or current_user.get("tenant_id") or current_user.get("tenant_id_claim")
         if tenant_id:
             try:
                 from app.models.enterprise_model import Enterprise
@@ -509,7 +519,7 @@ def create_event_service(db: Session, event_data, current_user: dict | None = No
     allowed_create_status = ("draft", "pending_approval")
     if event_data.status not in allowed_create_status:
         event_data.status = "draft"
-    _validate_references(db, event_data.enterprise_id, event_data.location_id, current_user)
+    _validate_references(db, event_data.enterprise_id, event_data.location_id, current_user, access_token, known_tenant=own_tenant)      # again: the enterprise may have been resolved above
     _check_category(db, getattr(event_data, "category", None), getattr(event_data, "subcategory", None))
     _validate_event_config_for_create(event_data)
     # auto-create meeting link if needed
@@ -756,7 +766,7 @@ def update_event_service(db: Session, event_id: UUID, update_data, current_user:
         raise HTTPException(status_code=422, detail=str(exc))
 
     location_id = update_data.location_id if update_data.location_id is not None else event.location_id
-    _validate_references(db, event.enterprise_id, location_id, current_user)
+    _validate_references(db, event.enterprise_id, location_id, None)     # an edit keeps the event's own enterprise (ownership was checked at the route): only the location is checked
     # category validation if provided
     if getattr(update_data, "category", None) is not None or getattr(update_data, "subcategory", None) is not None:
         _check_category(db, getattr(update_data, "category", None) or event.category, getattr(update_data, "subcategory", None))

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from app.models.payment_model import ExchangeRate, FinanceAuditLog, Payment, ReconciliationItem
+from app.models.payment_model import ExchangeRate, FinanceAuditLog, Payment, PaymentEvidence, ReconciliationItem
 from app.services import currency_service
 from app.services.payment_gateways import test_gateway
 from tests.pay_support import TENANT_A, TENANT_B, cart_order, india_gst, notices_of, pay, world  # noqa: F401
@@ -15,7 +15,13 @@ REPORTS = "/payment-reports"
 
 def sale(world, user=None, total="1000", tenant=TENANT_A, **extra):
     user = user or world.people.priya
-    return pay(world, user, cart_order(world, user, total=total, tenant=tenant), **extra).json()
+    order = cart_order(world, user, total=total, tenant=tenant)
+    result = pay(world, user, order, **extra).json()
+    order.status, order.delivered_at = "delivered", datetime.utcnow() - timedelta(days=8)
+    world.db.add(PaymentEvidence(payment_id=UUID(result["id"]), clearing_status="cleared", cleared_at=datetime.utcnow() - timedelta(days=8),
+                                 source="gateway_report", reference="test-clearing-evidence"))
+    world.db.commit()
+    return result
 
 
 def setup_sales(world):
@@ -79,6 +85,10 @@ def test_a_csv_cell_that_looks_like_a_formula_is_kept_as_text(world):
 
 def test_the_refund_report_shows_turnaround_and_open_ones(world):
     a, b, c = setup_sales(world)
+    from app.models.cart_model import Order
+    payment = world.db.get(Payment, UUID(b["id"]))
+    world.db.get(Order, UUID(payment.purchase_id)).delivered_at = datetime.utcnow() - timedelta(days=1)
+    world.db.commit()
     open_one = world.as_user(world.people.ravi).post("/refunds", json={"payment_id": b["id"], "amount": "5", "reason": "Please"}).json()
 
     report = world.as_user(world.people.asha).get(f"{REPORTS}/refunds").json()
@@ -274,11 +284,12 @@ def test_the_audit_log_cannot_be_changed_through_the_api(world):
 
 def test_the_jobs_run_by_hand_and_report_what_they_did(world, monkeypatch):
     setup_sales(world)
+    world.as_user(world.people.root).put("/billing/policy", json={"platform_gateway": "test", "settlement_mode": "automatic"})
     monkeypatch.setattr(currency_service, "fetch_provider_rates", lambda base, quotes: {"USD": Decimal("0.0125")})
 
     out = world.as_user(world.people.root).post("/finance/jobs/run", json={}).json()
 
-    assert set(out) == {"rates", "payments", "refunds", "settlements", "reminders", "gateway", "holds", "tax", "calendar"}
+    assert set(out) == {"rates", "payments", "subscriptions", "clearing", "refunds", "settlements", "reminders", "gateway", "holds", "tax", "calendar"}
     assert out["rates"]["updated"] == ["USD"] and out["rates"]["missing"] == ["EUR", "JPY", "KWD"]
     assert out["payments"] == {"checked": 0, "paid": 0, "failed": 0, "expired": 0, "review": 0, "unreachable": 0}
     assert out["refunds"] == {"retried": 0, "escalated": 0} and out["reminders"] == {"sent": 0}

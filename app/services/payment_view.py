@@ -40,14 +40,61 @@ def payment_tax(db: Session, payment: Payment) -> dict:
                         exempt=details.get("is_exempt"), reverse=details.get("reverse_charge"))
 
 
-def payment_response(db: Session, payment: Payment, actor) -> PaymentResponse:
+def customer_names(db: Session, payments: list[Payment]) -> dict:
+    """payment id -> who paid, for a page of payments. The stored name wins; older payments (made before it was stored) take the name of the purchase
+    they paid for, in one query per kind of purchase. A custom payment's billing name is the admin who created it, so it is never used."""
+    names = {p.id: " ".join(str(p.customer_name or "").split()) or None for p in payments}
+    missing = [p for p in payments if not names[p.id]]
+    if not missing:
+        return names
+    from uuid import UUID as _UUID
+
+    def ids(kind):
+        out = {}
+        for p in missing:
+            if p.purchase_type == kind:
+                try:
+                    out.setdefault(_UUID(str(p.purchase_id)), []).append(p.id)
+                except ValueError:
+                    pass
+        return out
+
+    def fill(kind, model, column):
+        wanted = ids(kind)
+        if not wanted:
+            return
+        try:
+            with db.begin_nested():
+                for row_id, value in db.query(model.id, column).filter(model.id.in_(list(wanted))).all():
+                    for payment_id in wanted.get(row_id, []):
+                        names[payment_id] = " ".join(str(value or "").split()) or None
+        except Exception:                      # a module's table that is not there: that kind just has no name
+            pass
+
+    from app.models.cart_model import Order
+    from app.models.event_aux_models import EventOrder
+    from app.models.service_booking_model import ServiceBooking
+    from app.models.training_model import TrainingOrder
+
+    fill("cart_order", Order, Order.shipping_full_name)
+    fill("service_order", ServiceBooking, ServiceBooking.customer_name)
+    fill("training_order", TrainingOrder, TrainingOrder.participant_name)
+    fill("event_order", EventOrder, EventOrder.participant_name)
+    for p in missing:
+        if not names[p.id] and p.purchase_type != "custom":
+            names[p.id] = " ".join(str((p.billing or {}).get("name") or "").split()) or None
+    return names
+
+
+def payment_response(db: Session, payment: Payment, actor, names: dict | None = None) -> PaymentResponse:
     manager = actor.is_super_admin or (actor.role == "merchant" and payment.tenant_id == actor.tenant_id)
     details = payment.tax_details or {}
     paid = payment.status in ("succeeded", "partially_refunded")
     return PaymentResponse(
         id=payment.id, status=payment.status, status_label=payment_service.STATUS_LABELS.get(payment.status, payment.status), purchase_type=payment.purchase_type,
         purchase_id=payment.purchase_id, attempt_no=payment.attempt_no, retry_of_id=payment.retry_of_id, tenant_id=payment.tenant_id, customer_user_id=payment.customer_user_id,
-        customer_email=payment.customer_email, provider=payment.provider, capture_method=payment.capture_method, item_currency=payment.item_currency,
+        customer_email=payment.customer_email, customer_name=(names if names is not None else customer_names(db, [payment])).get(payment.id),
+        provider=payment.provider, capture_method=payment.capture_method, item_currency=payment.item_currency,
         subtotal_amount=_q(db, payment.subtotal_amount, payment.item_currency), tax_amount=_q(db, payment.tax_amount, payment.item_currency),
         total_amount=_q(db, payment.total_amount, payment.item_currency), charge_currency=payment.charge_currency,
         charge_subtotal=_q(db, payment.charge_subtotal, payment.charge_currency), charge_tax=_q(db, payment.charge_tax, payment.charge_currency),
@@ -143,6 +190,8 @@ def config_response(config, db: Session | None = None) -> SettlementConfigRespon
 
     out.effective_payment_gateway = config.payment_gateway or settings.PAYMENT_GATEWAY
     out.payment_gateway_source = payment_routing.SOURCE_ENTERPRISE if config.payment_gateway else payment_routing.SOURCE_PLATFORM
+    if db is not None:
+        out.effective_payment_gateway, out.payment_gateway_source = payment_routing.for_tenant(db, config.tenant_id)
     out.payment_gateway_configured = payment_routing.is_configured(out.effective_payment_gateway)[0]
     return out
 

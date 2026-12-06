@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.models.cart_model import Cart
+from app.models.cart_model import Cart, Order
 from app.models.product_model import Product
 from app.repository.cart_repo import (
     add_order_item,
@@ -73,10 +73,18 @@ def _map_cart(cart: Cart | None) -> CartResponse:
                 "stock_quantity": stock_qty,
             }
         )
+    pending = None
+    if getattr(cart, "checkout_order_id", None):
+        from sqlalchemy.orm import object_session
+
+        session = object_session(cart)
+        order = session.get(Order, cart.checkout_order_id) if session is not None else None
+        pending = order.id if order is not None and order.status == "pending" else None
     return CartResponse(
         id=cart.id,
         user_id=cart.user_id,
         tenant_id=cart.tenant_id,
+        pending_order_id=pending,
         status=cart.status,
         items=items,  # type: ignore
         subtotal=round(subtotal, 2),
@@ -225,10 +233,57 @@ def _order_shipping_address(order) -> dict | None:
     }
 
 
+def _replace_previous_checkout(db: Session, cart: Cart, user_id: UUID) -> None:
+    """The cart already made an order that was never paid (the customer went back from the payment screen): it is cancelled and its stock given back,
+    so checking out again never reserves the stock twice or leaves two unpaid orders for one basket. Nothing commits here: it is part of the new checkout.
+    A payment that is really in flight (processing, authorized, in review) is never replaced: 409 CHECKOUT_PAYMENT_IN_PROGRESS."""
+    if not cart.checkout_order_id:
+        return
+    from app.models.payment_model import Payment
+    from app.services import order_service
+    now_utc = order_service.now_utc
+
+    order = db.query(Order).filter(Order.id == cart.checkout_order_id, Order.user_id == user_id).with_for_update().first()
+    cart.checkout_order_id = None
+    if order is None or order.status != "pending":
+        return                                               # paid, cancelled or moved on: nothing to replace
+    attempts = db.query(Payment).filter(Payment.purchase_type == "cart_order", Payment.purchase_id == str(order.id)).all()
+    if any(p.status in order_service.PAID_PAYMENT for p in attempts):
+        return
+    if any(p.status in ("processing", "authorized", "review") for p in attempts):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
+            "message": "A payment for your previous checkout is still being processed. Wait for its result before checking out again.",
+            "code": "CHECKOUT_PAYMENT_IN_PROGRESS", "order_id": str(order.id)})
+    for p in attempts:
+        if p.status in ("created", "requires_action"):       # the payment screen left open: its attempt is closed so it cannot be paid later
+            p.status, p.cancelled_at = "cancelled", now_utc()
+    order.cancel_reason, order.cancelled_at, order.cancelled_by, order.cancelled_by_role = "Replaced by a new checkout", now_utc(), user_id, "system"
+    order_service.restock(db, order)
+    order_service._move(db, order, "cancelled", "cancelled", user_id, "system", "Replaced by a new checkout")
+    db.flush()
+
+
+def clear_paid_from_cart(db: Session, order: Order) -> None:
+    """The order was paid: take what it bought out of the cart it came from (a quantity added since stays). Called from the payment flow."""
+    cart = db.query(Cart).filter(Cart.checkout_order_id == order.id).first()
+    if cart is None:
+        return
+    bought = {item.product_id: int(item.quantity or 0) for item in order.items}
+    for line in list(cart.items):
+        left = int(line.quantity or 0) - bought.get(line.product_id, 0)
+        if line.product_id in bought:
+            if left > 0:
+                line.quantity = left
+            else:
+                db.delete(line)
+    cart.checkout_order_id = None
+
+
 def checkout_service(db: Session, user_id: UUID, payload: CheckoutRequest) -> OrderResponse:
     cart = db.query(Cart).filter(Cart.user_id == user_id, Cart.status == "active", Cart.is_deleted.is_(False)).with_for_update().first()
     if not cart or not cart.items:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cart is empty")
+    _replace_previous_checkout(db, cart, user_id)          # an earlier unpaid checkout of this cart is cancelled and its stock released first
 
     total = 0.0
     currency = _base_currency()
@@ -277,11 +332,9 @@ def checkout_service(db: Session, user_id: UUID, payload: CheckoutRequest) -> Or
             line.stock_debited = it.quantity
             order.stock_reduced = True
 
-    # mark cart converted and empty it
-    cart.status = "converted"
-    # keep items for history until deleted? delete them to start fresh active cart
-    for it in list(cart.items):
-        db.delete(it)
+    # The cart is KEPT until the order is paid (the customer may leave the payment screen): it remembers its unpaid order, and the paid order takes its
+    # items out of the cart (clear_paid_from_cart). Going back without paying leaves the cart as it was.
+    cart.checkout_order_id = order.id
 
     db.commit()
     db.refresh(order)

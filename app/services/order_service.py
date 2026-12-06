@@ -121,7 +121,11 @@ def payment_of(db: Session, order: Order):
     """The order's payment (the one that was paid if any, else the latest) and its latest refund."""
     from app.models.payment_model import Payment, Refund
 
-    payments = db.query(Payment).filter(Payment.purchase_type == "cart_order", Payment.purchase_id == str(order.id)).order_by(Payment.created_at.desc()).all()
+    from app.models.payment_model import SubscriptionCycle
+    from sqlalchemy import or_, and_
+    cycle_ids = [str(id) for (id,) in db.query(SubscriptionCycle.id).filter_by(fulfillment_order_id=order.id)]
+    payments = db.query(Payment).filter(or_(and_(Payment.purchase_type == "cart_order", Payment.purchase_id == str(order.id)),
+        and_(Payment.purchase_type == "subscription_cycle", Payment.purchase_id.in_(cycle_ids)))).order_by(Payment.created_at.desc()).all()
     payment = next((p for p in payments if p.status in PAID_PAYMENT), payments[0] if payments else None)
     refund = db.query(Refund).filter(Refund.payment_id == payment.id).order_by(Refund.created_at.desc()).first() if payment is not None else None
     return payment, refund

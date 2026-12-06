@@ -10,7 +10,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from xml.sax.saxutils import escape
 
 from app.utils.money import quantize, to_decimal
@@ -60,7 +60,11 @@ def render(invoice: dict, template: dict, decimals: int, base_decimals: int) -> 
     story = []
 
     supplier = invoice.get("supplier") or {}
-    left = [Paragraph(safe(template.get("display_name") or supplier.get("name") or "Seller"), name_style)]
+    left = []
+    logo = _logo_image(template.get("logo_png"))
+    if logo is not None:
+        left += [logo, Spacer(1, 2 * mm)]
+    left.append(Paragraph(safe(template.get("display_name") or supplier.get("name") or "Seller"), name_style))
     for line in (template.get("address") or supplier.get("address") or "").splitlines():
         left.append(Paragraph(safe(line), small))
     if supplier.get("tax_id"):
@@ -136,3 +140,19 @@ def _rate(value) -> str:
     text = format(rate.normalize(), "f")
     whole, _, frac = text.partition(".")
     return f"{whole}.{frac.ljust(6, '0')}"
+
+
+def _logo_image(png: bytes | None):
+    """The business's logo scaled to fit a 48 x 20 mm box, keeping its proportions; None when there is none or it cannot be drawn."""
+    if not png:
+        return None
+    try:
+        from PIL import Image as PILImage
+
+        width, height = PILImage.open(io.BytesIO(png)).size
+        scale = min(48 * mm / width, 20 * mm / height)
+        picture = Image(io.BytesIO(png), width=width * scale, height=height * scale)
+        picture.hAlign = "LEFT"
+        return picture
+    except Exception:
+        return None

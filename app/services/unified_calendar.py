@@ -14,7 +14,9 @@ Entries:
     service_group_slot      one per slot of a Service that takes several participants: attendee count and the bookings in it
     event                   an Event without sessions: one entry for its whole duration
     event_session           one per session of an Event
-    training_session        one per live session of a Training (self-paced Trainings have no calendar entries)
+    training                a published Training's overall scheduled period (start_date to end_date, possibly many days), whatever its enrolment, with the
+                            enrolment counts. Shown whether or not it has live sessions
+    training_session        one per live session of a Training, shown in addition to the Training's own entry
 Group entries carry `attendees` {registered, capacity, available, pending_payment} instead of a line per participant. Times are ISO-8601 in the
 requested `timezone`; `source_timezone` is the listing's own. No meeting link is in the feed (`meeting.link_ready` says whether there is one);
 the link comes from the entry's detail. The range is at most MAX_DAYS local days and MAX_ENTRIES entries (422 otherwise, never cut short).
@@ -22,6 +24,7 @@ the link comes from the entry's detail. The range is at most MAX_DAYS local days
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+from datetime import time as clock_time
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -129,6 +132,7 @@ def feed(db: Session, actor, *, date_from: date, date_to: date, tz_name: str | N
     if "event" in wanted and not scope.provider and service_id is None and training_id is None and provider_id is None:
         items += _events(db, scope, start, end, tz, event_id=event_id, include_cancelled=include_cancelled)
     if "training" in wanted and service_id is None and event_id is None:
+        items += _training_ranges(db, scope, start, end, tz, training_id=training_id, provider_id=provider_id, include_cancelled=include_cancelled)
         items += _trainings(db, scope, start, end, tz, training_id=training_id, provider_id=provider_id, include_cancelled=include_cancelled)
     if len(items) > MAX_ENTRIES:
         raise _err(422, "TOO_MANY_ENTRIES", f"{len(items)} entries in this range: choose a shorter range or a filter", total=len(items), max_entries=MAX_ENTRIES)
@@ -314,4 +318,73 @@ def _trainings(db: Session, scope: Scope, start: datetime, end: datetime, tz: Zo
                     "meeting": {"online": True, "link_ready": bool(link["link_ready"]), "link_source": None}, "service_id": None, "booking_ids": [],
                     "reference": None, "customer_name": None, "payment_status": None, "event_id": None, "session_id": str(live.id), "training_id": training.id,
                     "detail_path": f"/api/v1/trainings/{training.id}"})
+    return out
+
+
+def _clock(value) -> clock_time | None:
+    """'09:00', '9:00', '09:00:00' or '9:30 PM' -> a time; None when it is not a time of day."""
+    text = str(value or "").strip().upper()
+    if not text:
+        return None
+    for fmt in ("%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M%p", "%I %p"):
+        try:
+            return datetime.strptime(text, fmt).time()
+        except ValueError:
+            continue
+    return None
+
+
+def _training_bounds(training) -> tuple[datetime, datetime]:
+    """The Training's period in its own time zone (naive): start_date at start_time .. end_date at end_time. A date saved without a time of day (midnight)
+    takes the Training's daily start / end time; with no end time the last day counts in full."""
+    first = training.start_date
+    if first.time() == clock_time(0, 0) and _clock(training.start_time):
+        first = datetime.combine(first.date(), _clock(training.start_time))
+    last = training.end_date or training.start_date
+    if last.time() == clock_time(0, 0):
+        closing = _clock(training.end_time)
+        last = datetime.combine(last.date(), closing) if closing else datetime.combine(last.date(), clock_time(23, 59))
+    return first, last
+
+
+def _training_ranges(db: Session, scope: Scope, start: datetime, end: datetime, tz: ZoneInfo, *, training_id, provider_id, include_cancelled) -> list[dict]:
+    """A published Training occupies its scheduled period (start_date .. end_date): one entry per Training that overlaps the range, for any delivery mode
+    and any enrolment. Its live sessions, if it has any, are separate `training_session` entries."""
+    from sqlalchemy import func
+
+    from app.models.training_model import Training, TrainingEnrolment
+    from app.services import meeting_service as ms
+
+    statuses = TRAINING_STATUSES + (("cancelled",) if include_cancelled else ())
+    pad = timedelta(days=2)
+    query = db.query(Training).filter(Training.is_deleted.is_(False), Training.status.in_(statuses), Training.start_date.isnot(None), Training.start_date < end + pad,
+                                      func.coalesce(Training.end_date, Training.start_date) > start - pad)
+    owned = scope.owned(Training)
+    if owned is not None:
+        query = query.filter(owned)
+    if scope.provider:
+        query = query.filter(Training.instructor_id == scope.actor.id)
+    if provider_id is not None:
+        query = query.filter(Training.instructor_id == provider_id)
+    if training_id is not None:
+        query = query.filter(Training.id == training_id)
+    out = []
+    for training in query.all():
+        first, last = _training_bounds(training)
+        begins = ms._utc(first, training)
+        ends = ms._utc(last, training)
+        if ends <= begins:
+            ends = begins + timedelta(hours=1)
+        if not (begins < end and ends > start):
+            continue
+        enrolled = db.query(func.count(TrainingEnrolment.id)).filter(TrainingEnrolment.training_id == training.id, TrainingEnrolment.status.in_(TRAINING_ENROLLED)).scalar() or 0
+        holding = db.query(func.count(TrainingEnrolment.id)).filter(TrainingEnrolment.training_id == training.id, TrainingEnrolment.status == "pending_payment").scalar() or 0
+        attendees = _attendees(enrolled, _int(training.capacity), holding)
+        status = "cancelled" if training.status == "cancelled" else ("completed" if training.status == "completed" else "scheduled")
+        out.append({"_start": begins, "id": f"training:{training.id}", "module": "training", "kind": "training", "title": training.title, "subtitle": training.instructor_name,
+                    "starts_at": _local(begins, tz), "ends_at": _local(ends, tz), "timezone": str(tz), "source_timezone": training.time_zone, "status": status,
+                    "color_key": _color(status, attendees), "delivery_mode": training.delivery_mode, "enterprise_id": training.enterprise_id,
+                    "provider_id": training.instructor_id, "provider_name": training.instructor_name, "attendees": attendees, "meeting": None, "service_id": None,
+                    "booking_ids": [], "reference": None, "customer_name": None, "payment_status": None, "event_id": None, "session_id": None,
+                    "training_id": training.id, "detail_path": f"/api/v1/trainings/{training.id}"})
     return out

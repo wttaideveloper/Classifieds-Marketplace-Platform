@@ -8,26 +8,28 @@ from app.repository.query_utils import build_pagination_meta
 from app.schemas.program_schema import ProgramDetailResponse, ProgramListItemResponse, ProgramPaginatedResponse, ProgramResponse
 from app.services.response_mappers import map_program_detail, map_program_list_item, map_program_write
 
-def _validate(db, eid, lid, current_user: dict | None = None):
+def _validate(db, eid, lid, current_user: dict | None = None, access_token: str | None = None, supplied_tenant_id=None):
     ent=db.query(Enterprise).filter(Enterprise.id==eid, Enterprise.is_deleted.is_(False)).first()
     if not ent: raise HTTPException(404, "Enterprise not found")
-    if current_user and current_user.get("role") not in ("admin", "super_admin"):
-        user_tid = current_user.get("tenant_id")
-        if user_tid and str(ent.tenant_id) != str(user_tid):
-            raise HTTPException(403, "Not authorized for this enterprise/tenant")
+    # single-tenant, on the tenant the SERVER derives (an Enterprise Admin used to skip this check)
+    from app.core.tenant_scope import enforce_single_tenant
+    enforce_single_tenant(db, current_user, enterprise=ent, location_id=lid, supplied_tenant_id=supplied_tenant_id, access_token=access_token)
     if ent.status in ("draft", "pending", "inactive"):
         raise HTTPException(400, f"Enterprise not approved (status={ent.status}). Programs can only be created under an approved business/profile.")
     if lid:
         loc=db.query(EnterpriseLocation).filter(EnterpriseLocation.id==lid, EnterpriseLocation.enterprise_id==eid, EnterpriseLocation.is_deleted.is_(False)).first()
         if not loc: raise HTTPException(404, "Location not found")
 
-def create_program_service(db, data, current_user: dict | None = None):
+def create_program_service(db, data, current_user: dict | None = None, access_token: str | None = None):
     from app.services.program_form_config_service import apply_form_configuration_to_program_data
 
+    _validate(db, data.enterprise_id, data.location_id, current_user, access_token, getattr(data, "tenant_id", None))     # before anything of the business is touched
     form_meta = apply_form_configuration_to_program_data(db, data, current_user or {})
-    _validate(db, data.enterprise_id, data.location_id, current_user)
     payload = data.to_model_data()
     payload.update(form_meta)
+    ent = db.query(Enterprise).filter(Enterprise.id == payload.get("enterprise_id")).first()
+    if ent is not None and ent.tenant_id:
+        payload["tenant_id"] = ent.tenant_id                  # always the enterprise's own business, whatever the body said
     from app.models.program_model import Program
     obj = Program(**payload)
     db.add(obj)

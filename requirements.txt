@@ -20,3 +20,4 @@ qrcode[pil]
 reportlab
 pycountry
 tzdata
+cryptography

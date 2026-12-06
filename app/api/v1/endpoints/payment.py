@@ -75,7 +75,8 @@ def payment_history(
     rows, total = payment_service.list_payments(db, actor, status=status_filter, currency=currency, purchase_type=purchase_type, purchase_id=purchase_id, tenant_id=tenant_id,
                                                 customer_user_id=customer_user_id, date_from=date_from, date_to=date_to, needs_reconciliation=needs_reconciliation,
                                                 paid_only=paid_only, page=page, page_size=page_size)
-    return PaymentListResponse(items=[payment_view.payment_response(db, p, actor) for p in rows], total=total, page=page, page_size=page_size)
+    names = payment_view.customer_names(db, rows)
+    return PaymentListResponse(items=[payment_view.payment_response(db, p, actor, names) for p in rows], total=total, page=page, page_size=page_size)
 
 
 @router.get("/{payment_id}", response_model=PaymentResponse, summary="Payment details", description="The payment with its items, tax, exchange rate and what you can do with it now (`actions`).")
@@ -103,7 +104,15 @@ def verify_payment(payment_id: UUID, client_data: dict = Body(default_factory=di
              description="FR-PAY-05. Starts a new attempt for the same order; the failed one stays in the history. The price is worked out again with the current rate. "
                          "A limited number of attempts is allowed per order.")
 def retry_payment(payment_id: UUID, payload: RetryRequest = Body(default_factory=RetryRequest), db: Session = Depends(get_db), actor: PayActor = Depends(get_pay_actor)):
-    payment, checkout = payment_service.retry_payment(db, actor, payment_id, payload, access_token=actor.token)
+    original = payment_service.get_visible(db, actor, payment_id)
+    if original.purchase_type == "subscription_cycle":
+        from app.models.payment_model import SubscriptionCycle
+        from app.services.billing_subscriptions import subscription_lock
+        cycle = db.get(SubscriptionCycle, UUID(original.purchase_id))
+        with subscription_lock(db, cycle.subscription_id):
+            payment, checkout = payment_service.retry_payment(db, actor, payment_id, payload, access_token=actor.token)
+    else:
+        payment, checkout = payment_service.retry_payment(db, actor, payment_id, payload, access_token=actor.token)
     return CheckoutResponse(payment=payment_view.payment_response(db, payment, actor), checkout=checkout)
 
 

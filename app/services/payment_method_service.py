@@ -1,7 +1,7 @@
 """A customer's saved payment methods (FR-PAY-04).
 
-Only what the gateway hands back is kept: its token, the card brand, the last four digits and the expiry. A card number, CVV or
-anything else that would put this system in PCI scope is never accepted or stored.
+Only the gateway token, card brand, last four digits and expiry are kept. Raw card fields are rejected.
+Tokenization reduces exposure; it does not by itself establish PCI compliance.
 """
 from datetime import date
 from uuid import UUID
@@ -32,13 +32,16 @@ def is_expired(method: SavedPaymentMethod, today: date | None = None) -> bool:
 
 
 def save_method(db: Session, actor, body) -> SavedPaymentMethod:
+    from app.services.payment_policy import read
+    if not read(db)["saved_methods_enabled"]:
+        raise _err(403, "Saving payment methods is disabled by the platform")
     raw = body.model_dump()
     leaked = FORBIDDEN_FIELDS & {k.lower() for k in raw}
     if leaked:
         raise _err(422, "Never send card details. Send only the token the payment gateway's SDK returned")
     from app.services import payment_routing
 
-    provider = raw.pop("provider", None) or settings.PAYMENT_GATEWAY
+    provider = raw.pop("provider", None) or read(db)["platform_gateway"]
     ok, reason = payment_routing.is_configured(provider)
     if not ok:
         raise _err(422, f"{provider} cannot be used: {reason}")
