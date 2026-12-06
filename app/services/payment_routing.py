@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 
-ASSIGNABLE = ("stripe", "razorpay", "test")         # "test" is refused in production (no money moves)
+ASSIGNABLE = ("stripe", "razorpay", "paypal", "plaid", "test")
 SOURCE_ENTERPRISE = "enterprise"
 SOURCE_PLATFORM = "platform_default"
 
@@ -30,6 +30,12 @@ SOURCE_PLATFORM = "platform_default"
 def is_configured(name: str | None) -> tuple[bool, str | None]:
     """Whether the server has what this gateway needs. The reason never contains a key or any part of one."""
     name = (name or "").lower()
+    if name == "plaid":
+        ok = bool(settings.PLAID_STRIPE_ACH_ENABLED and settings.PLAID_CLIENT_ID and settings.PLAID_SECRET and settings.STRIPE_SECRET_KEY)
+        return (True, None) if ok else (False, "Configure Plaid Auth and enable the Stripe ACH processing integration")
+    if name == "paypal":
+        ok = bool(settings.PAYPAL_CLIENT_ID.strip() and settings.PAYPAL_CLIENT_SECRET.strip())
+        return (True, None) if ok else (False, "PayPal credentials are not configured")
     if name == "stripe":
         return (True, None) if settings.STRIPE_SECRET_KEY.strip() else (False, "STRIPE_SECRET_KEY is not set on the server")
     if name == "razorpay":
@@ -53,10 +59,12 @@ def assigned(db: Session, tenant_id: UUID | None) -> str | None:
 
 def for_tenant(db: Session, tenant_id: UUID | None) -> tuple[str, str]:
     """(gateway, source): the business's own gateway, else the platform default."""
-    own = assigned(db, tenant_id)
+    from app.services.payment_policy import read
+    policy = read(db)
+    own = assigned(db, tenant_id) if policy["enterprise_gateway_selection"] else None
     if own:
         return own, SOURCE_ENTERPRISE
-    return settings.PAYMENT_GATEWAY, SOURCE_PLATFORM
+    return policy["platform_gateway"], SOURCE_PLATFORM
 
 
 def require_usable(name: str, source: str) -> None:
@@ -72,7 +80,8 @@ def in_use(db: Session) -> list[str]:
     """The platform default first, then every other gateway assigned to at least one business."""
     from app.models.payment_model import SettlementConfig
 
-    names = [settings.PAYMENT_GATEWAY]
+    from app.services.payment_policy import read
+    names = [read(db)["platform_gateway"]]
     for (name,) in db.query(SettlementConfig.payment_gateway).filter(SettlementConfig.payment_gateway.isnot(None)).distinct().all():
         if name and name not in names:
             names.append(name)
@@ -85,4 +94,4 @@ def accepts_webhooks(db: Session, provider: str) -> bool:
     provider = (provider or "").lower()
     if provider == "test":
         return provider in in_use(db) and is_configured("test")[0]
-    return provider in ("stripe", "razorpay") and (provider in in_use(db) or is_configured(provider)[0])
+    return provider in ("stripe", "razorpay", "paypal", "plaid") and (provider in in_use(db) or is_configured(provider)[0])

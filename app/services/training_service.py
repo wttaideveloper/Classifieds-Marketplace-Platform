@@ -92,24 +92,26 @@ def _validate_delivery_mode_fields(delivery_mode: str | None, venue, meeting_lin
             raise HTTPException(status_code=400, detail="meeting_link is required when delivery_mode is 'hybrid'")
     # self_paced and any legacy/unrecognized value: no gating.
 
-def _validate(db: Session, eid: UUID, lid: UUID | None, current_user: dict | None = None):
+def _validate(db: Session, eid: UUID, lid: UUID | None, current_user: dict | None = None, access_token: str | None = None, supplied_tenant_id=None):
     ent = db.query(Enterprise).filter(Enterprise.id==eid, Enterprise.is_deleted.is_(False)).first()
     if not ent: raise HTTPException(status_code=404, detail="Enterprise not found")
-    if current_user and current_user.get("role") not in ("admin", "super_admin"):
-        user_tid = current_user.get("tenant_id")
-        if user_tid and str(ent.tenant_id) != str(user_tid):
-            raise HTTPException(status_code=403, detail="Not authorized for this enterprise/tenant")
+    # An Enterprise Admin / Provider is single-tenant, judged on the tenant the SERVER derives (never a body field): their own enterprise, their own
+    # location, their own tenant_id, else 403. (Before, an admin skipped this check.)
+    from app.core.tenant_scope import enforce_single_tenant
+    own_tenant = enforce_single_tenant(db, current_user, enterprise=ent, location_id=lid, supplied_tenant_id=supplied_tenant_id, access_token=access_token)
     if ent.status in ("draft", "pending", "inactive"):
         raise HTTPException(status_code=400, detail=f"Enterprise not approved (status={ent.status}). Trainings can only be created under an approved business/profile.")
     if lid:
         loc = db.query(EnterpriseLocation).filter(EnterpriseLocation.id==lid, EnterpriseLocation.enterprise_id==eid, EnterpriseLocation.is_deleted.is_(False)).first()
         if not loc: raise HTTPException(status_code=404, detail="Location not found for this enterprise")
+    return own_tenant
 
-def create_training_service(db: Session, data, current_user: dict | None = None):
+def create_training_service(db: Session, data, current_user: dict | None = None, access_token: str | None = None):
     from app.services.training_form_config_service import apply_form_configuration_to_training_data
 
+    # the tenant check comes first: nothing about another business's enterprise (not even its form configuration) is touched before it
+    own_tenant = _validate(db, data.enterprise_id, data.location_id, current_user, access_token, getattr(data, "tenant_id", None))
     form_meta = apply_form_configuration_to_training_data(db, data, current_user or {})
-    _validate(db, data.enterprise_id, data.location_id, current_user)
     from app.services import currency_service
     currency_service.apply_listing_currency(db, data, creating=True)
     from app.services import tax_config as _tax_config
@@ -122,7 +124,9 @@ def create_training_service(db: Session, data, current_user: dict | None = None)
     if create_status not in ("draft", "pending_approval"):
         create_status = "draft"
     payload["status"] = create_status
-    if not payload.get("tenant_id"):
+    if own_tenant:
+        payload["tenant_id"] = own_tenant                     # the caller's own business (= the enterprise's, checked above), whatever the body said
+    elif not payload.get("tenant_id"):
         ent = db.query(Enterprise).filter(Enterprise.id == payload["enterprise_id"]).first()
         if ent and ent.tenant_id:
             payload["tenant_id"] = ent.tenant_id

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
-from app.models.payment_model import FinanceAuditLog, MerchantSettlement, Payment, Refund, SettlementConfig, SettlementItem
+from app.models.payment_model import FinanceAuditLog, MerchantSettlement, Payment, PaymentEvidence, Refund, SettlementConfig, SettlementItem
 from app.services import settlement_service
 from tests.pay_support import TENANT_A, TENANT_B, cart_order, india_gst, notices_of, pay, world  # noqa: F401
 
@@ -15,7 +15,13 @@ ROOT_RUN = f"{API}/run"
 def sale(world, user=None, total="1000", tenant=TENANT_A, **extra):
     """A paid sale: total + 18% GST (the pre-tax part is `total`)."""
     user = user or world.people.priya
-    return pay(world, user, cart_order(world, user, total=total, tenant=tenant), **extra).json()
+    order = cart_order(world, user, total=total, tenant=tenant)
+    result = pay(world, user, order, **extra).json()
+    order.status, order.delivered_at = "delivered", datetime.utcnow() - timedelta(days=8)
+    world.db.add(PaymentEvidence(payment_id=UUID(result["id"]), clearing_status="cleared", cleared_at=datetime.utcnow() - timedelta(days=8),
+                                 source="gateway_report", reference="test-clearing-evidence"))
+    world.db.commit()
+    return result
 
 
 def run(world, tenant=TENANT_A, **body):
@@ -193,7 +199,7 @@ def test_below_the_minimum_payout_or_on_hold_nothing_is_settled(world):
     sale(world, world.people.ravi)
     world.as_user(world.people.root).put(f"{API}/config", params={"tenant_id": str(TENANT_A)}, json={"hold": True, "min_payout": "0"})
     assert run(world)["settlement"] is None
-    assert run(world, force=True)["settlement"] is not None
+    assert run(world, force=True)["settlement"] is None  # Force never bypasses a finance hold.
 
 
 def test_a_dry_run_shows_the_settlement_without_saving_it(world):

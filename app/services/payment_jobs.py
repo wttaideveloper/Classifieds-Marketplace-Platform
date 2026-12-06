@@ -25,11 +25,11 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-JOBS = ("rates", "payments", "refunds", "settlements", "reminders", "gateway", "holds", "tax", "calendar")
+JOBS = ("rates", "payments", "subscriptions", "refunds", "clearing", "settlements", "reminders", "gateway", "holds", "tax", "calendar")
 LOCK_KEY = 7_204_001
 
 
-def run_jobs(db: Session, which: tuple[str, ...] = JOBS, *, access_token: str | None = None) -> dict:
+def run_jobs(db: Session, which: tuple[str, ...] = JOBS, *, access_token: str | None = None, scheduled: bool = False) -> dict:
     from app.services import currency_service, payment_service, refund_service, settlement_service
 
     out: dict = {}
@@ -39,10 +39,18 @@ def run_jobs(db: Session, which: tuple[str, ...] = JOBS, *, access_token: str | 
                 out[job] = currency_service.refresh_rates(db, scheduled=True)
             elif job == "payments":
                 out[job] = payment_service.reconcile_pending(db, access_token=access_token)
+            elif job == "subscriptions":
+                from app.services import billing_subscriptions
+                out[job] = billing_subscriptions.run_due(db)
             elif job == "refunds":
                 out[job] = {"retried": refund_service.retry_stuck(db), "escalated": refund_service.escalate_overdue(db, access_token=access_token)}
             elif job == "settlements":
-                out[job] = settlement_service.run_due(db)
+                out[job] = settlement_service.run_due(db, scheduled=scheduled)
+                from app.services import payment_payouts
+                out[job]["payouts"] = payment_payouts.run_due(db)
+            elif job == "clearing":
+                from app.services import payment_clearing
+                out[job] = payment_clearing.run_due(db)
             elif job == "reminders":
                 out[job] = {"sent": payment_service.send_retry_reminders(db)}
             elif job == "gateway":
@@ -91,7 +99,7 @@ def _loop(interval: int) -> None:
             with SessionLocal() as db:
                 if _try_lock(db):
                     try:
-                        result = run_jobs(db)
+                        result = run_jobs(db, scheduled=True)
                         logger.info("payment jobs: %s", result)
                     finally:
                         _unlock(db)

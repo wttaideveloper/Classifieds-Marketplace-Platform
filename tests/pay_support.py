@@ -27,6 +27,7 @@ from app.models.payment_model import Currency, ExchangeRate
 
 TENANT_A, TENANT_B = uuid4(), uuid4()
 ROUTERS = [
+    ("payment_module", "/billing"),
     ("currency", "/currencies"), ("tax", "/tax"), ("payment", "/payments"), ("payment_method", "/payment-methods"),
     ("invoice", "/invoices"), ("refund", "/refunds"), ("settlement", "/settlements"), ("payment_report", "/payment-reports"),
     ("finance", "/finance"), ("coupon", "/coupons"),

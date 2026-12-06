@@ -46,9 +46,16 @@ class TestGateway(PaymentGateway):
     fail_next_refund: str | None = None      # set to a message to make the next refund fail (tests)
 
     def create(self, request: GatewayRequest) -> GatewayResult:
+        if request.idempotency_key:
+            for existing_id, existing in ORDERS.items():
+                if existing.get("idempotency_key") == request.idempotency_key:
+                    if existing["amount_minor"] != request.amount_minor or existing["currency"] != request.currency:
+                        raise GatewayError("Idempotency key reused for a different amount", code="idempotency_mismatch")
+                    return self._result(existing_id)
         order_id = f"test_order_{uuid4().hex[:16]}"
         ORDERS[order_id] = {"status": REQUIRES_PAYMENT_METHOD, "gateway_payment_id": None, "amount_minor": request.amount_minor,
                             "currency": request.currency, "refunded_minor": 0, "token": None, "capture_method": request.capture_method}
+        ORDERS[order_id]["idempotency_key"] = request.idempotency_key
         result = GatewayResult(
             status=REQUIRES_PAYMENT_METHOD, gateway_order_id=order_id,
             client_params={"gateway": "test", "order_id": order_id, "amount": request.amount_minor, "currency": request.currency,

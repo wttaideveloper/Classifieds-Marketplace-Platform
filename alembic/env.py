@@ -6,7 +6,7 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from app.core.config import settings
-from app.db.database import Base
+from app.db.database import Base, tls_connect_args
 
 # Import all models so Alembic can detect metadata.
 import app.models  # noqa: F401
@@ -41,6 +41,7 @@ def run_migrations_online() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=tls_connect_args(),
     )
 
     with connectable.connect() as connection:

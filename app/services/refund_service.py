@@ -62,10 +62,12 @@ def request_refund(db: Session, actor, body, *, access_token: str | None = None)
     manager = _manages(actor, payment.tenant_id)
     if not (payer or manager):
         raise _err(404, "Payment not found")
-    if payment.purchase_type == "cart_order" and not manager:
+    from app.services.billing_subscriptions import order_id as fulfillment_order_id
+    linked_order_id = fulfillment_order_id(db, payment)
+    if linked_order_id and not manager:
         from app.services.cart_lifecycle import locked_order
         from app.services.order_service import payment_of, refund_decision
-        order = locked_order(db, UUID(payment.purchase_id), user_id=actor.user_uuid)
+        order = locked_order(db, linked_order_id, user_id=actor.user_uuid)
         db.refresh(payment)
         _, latest = payment_of(db, order)
         rule = refund_decision(db, order, payment, latest)

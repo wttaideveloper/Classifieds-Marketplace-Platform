@@ -22,7 +22,7 @@ class SettlementConfigBody(BaseModel):
     commission_percent: Decimal | None = Field(None, ge=0, le=100, description="Platform only. Empty = the platform default")
     fixed_fee: Decimal | None = Field(None, ge=0, description="Platform only. Charged per payment, in the payout currency")
     hold: bool | None = Field(None, description="Platform only. True stops settlements for this business")
-    payment_gateway: Literal["stripe", "razorpay", "test"] | None = Field(
+    payment_gateway: Literal["stripe", "razorpay", "paypal", "plaid", "test"] | None = Field(
         None, description="Platform only. The gateway that takes this business's payments; null = the platform default (PAYMENT_GATEWAY). "
                           "Only a gateway whose keys are set on the server can be assigned; \"test\" is refused in production")
 
@@ -128,7 +128,7 @@ class SettlementListResponse(BaseModel):
 
 class SettlementRunRequest(BaseModel):
     tenant_id: UUID | None = Field(None, description="One business. Leave out to settle every business that is due")
-    force: bool = Field(False, description="Settle now whatever the schedule, the minimum payout or a hold says (tenant_id needed)")
+    force: bool = Field(False, description="Bypass the schedule and minimum payout only. Never bypass holds, fulfillment, cleared funds or positive net requirements (tenant_id needed)")
     dry_run: bool = Field(False, description="Show what would be settled without saving (tenant_id needed)")
 
 

@@ -128,6 +128,9 @@ class StripeGateway(PaymentGateway):
         if request.saved_token and request.customer.gateway_customer_id:
             payload.update({"customer": request.customer.gateway_customer_id, "payment_method": request.saved_token, "confirm": True,
                             "return_url": request.return_url or settings.FRONTEND_URL})
+            if request.metadata.get("purchase_type") == "subscription_cycle":
+                payload.pop("return_url", None)
+                payload["off_session"] = True
         else:
             payload["automatic_payment_methods"] = {"enabled": True}
         intent = self._call("POST", "/payment_intents", payload, request.idempotency_key)

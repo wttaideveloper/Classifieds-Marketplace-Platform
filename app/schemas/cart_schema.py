@@ -38,6 +38,8 @@ class CartResponse(BaseModel):
     items: list[CartItemResponse] = Field(default_factory=list)
     subtotal: float = 0
     currency: str | None = "USD"
+    pending_order_id: UUID | None = Field(None, description="POST /cart/checkout made this unpaid order from the cart and the cart is kept until it is paid: "
+                                                           "show \"Complete payment\" for it. null when there is none. Checking out again replaces it")
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

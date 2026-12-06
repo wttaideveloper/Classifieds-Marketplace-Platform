@@ -90,6 +90,8 @@ _safe_include("app.api.v1.endpoints.calendar_sync", prefix="/calendar-sync", tag
 _safe_include("app.api.v1.endpoints.integrations", prefix="/integrations", tags=["Integrations"])
 
 # Payments, multi-currency, tax, invoices, refunds and merchant settlement
+from app.api.v1.endpoints.payment_module import router as payment_module_router
+api_router.include_router(payment_module_router, prefix="/billing")
 _safe_include("app.api.v1.endpoints.currency", prefix="/currencies", tags=["Currency"])
 _safe_include("app.api.v1.endpoints.tax", prefix="/tax", tags=["Tax"])
 _safe_include("app.api.v1.endpoints.payment", prefix="/payments", tags=["Payments"])

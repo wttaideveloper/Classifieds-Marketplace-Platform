@@ -307,7 +307,7 @@ def test_the_gateway_is_chosen_by_the_setting(monkeypatch):
     monkeypatch.setattr(settings, "PAYMENT_GATEWAY", "razorpay")
     assert get_gateway().name == "razorpay"
     with pytest.raises(gw.GatewayError):
-        get_gateway("paypal")
+        get_gateway("unknown")
 
 
 def test_the_test_gateway_knows_its_orders_and_refuses_what_makes_no_sense():

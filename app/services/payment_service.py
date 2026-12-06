@@ -208,6 +208,20 @@ def _coupon_for(db: Session, body, payable, payer, *, lock: bool = False):
     return coupon_service.evaluate(db, code, payable, payer, lock=lock)
 
 
+def customer_name_for(actor, payable, body) -> str | None:
+    """Who paid: the name sent in billing, else the name the purchase itself carries (shipping name, booking customer, participant), else the caller's own
+    name when the caller is the one paying. Never the name of an admin who created a payment for someone else."""
+    explicit = " ".join(str(getattr(getattr(body, "billing", None), "name", None) or "").split())
+    if explicit:
+        return explicit[:255]
+    named = " ".join(str(payable.payer_name or "").split())
+    if named:
+        return named[:255]
+    paying = payable.purchase_type != "custom" or payable.payer_user_id in (None, actor.user_uuid)
+    mine = " ".join(str(getattr(actor, "name", None) or "").split())
+    return mine[:255] if (paying and mine) else None
+
+
 def _billing(actor, payable, supplied) -> dict:
     billing = supplied.model_dump(exclude_none=True) if supplied is not None else {}
     billing.setdefault("name", actor.name)
@@ -311,6 +325,8 @@ def _saved_method(db: Session, actor, method_id: UUID | None, provider: str | No
 
 
 def create_payment(db: Session, actor, body, idempotency_key: str | None = None, *, access_token: str | None = None) -> tuple[Payment, dict]:
+    if body.purchase_type == "subscription_cycle":
+        idempotency_key = f"cycle-{body.purchase_id}"
     key = f"{actor.id}:{idempotency_key.strip()}" if idempotency_key and idempotency_key.strip() else None
     if key:
         if len(idempotency_key.strip()) > 60:
@@ -351,6 +367,9 @@ def _create(db: Session, actor, payable, body, *, key: str | None, attempt_no: i
     if attempt_no > settings.PAYMENT_MAX_ATTEMPTS:
         raise _err(429, f"This order has had {settings.PAYMENT_MAX_ATTEMPTS} payment attempts. Contact support")
     provider, gateway_source = payment_routing.for_tenant(db, payable.tenant_id)
+    if payable.purchase_type == "subscription_cycle":
+        provider = payable.extra["subscription_provider"]
+        gateway_source = "subscription"
     billing = _billing(actor, payable, body.billing)
     charge_currency = (body.currency or payable.currency).upper()
     payer = payable.payer_user_id or actor.user_uuid
@@ -363,7 +382,8 @@ def _create(db: Session, actor, payable, body, *, key: str | None, attempt_no: i
     risk = payment_risk.assess(db, user_id=payer, email=payable.payer_email, base_amount=pricing.base_total, charge_currency=charge_currency, billing=billing)
 
     payment = Payment(
-        tenant_id=payable.tenant_id, customer_user_id=payer, customer_email=(payable.payer_email or actor.email), purchase_type=payable.purchase_type,
+        tenant_id=payable.tenant_id, customer_user_id=payer, customer_email=(payable.payer_email or actor.email), customer_name=customer_name_for(actor, payable, body),
+        purchase_type=payable.purchase_type,
         purchase_id=payable.purchase_id, attempt_no=attempt_no, retry_of_id=retry_of.id if retry_of else None, idempotency_key=key, status="created",
         capture_method=getattr(body, "capture_method", "automatic") if payable.purchase_type == "custom" else "automatic",
         provider=provider, item_currency=payable.currency, subtotal_amount=pricing.calc["subtotal"], tax_amount=pricing.calc["tax_total"],
@@ -407,15 +427,21 @@ def _create(db: Session, actor, payable, body, *, key: str | None, attempt_no: i
 
 
 def _start_at_gateway(db: Session, payment: Payment, saved: SavedPaymentMethod | None, return_url: str | None, access_token: str | None) -> tuple[Payment, dict]:
+    if payment.purchase_type == "subscription_cycle":
+        db.commit()  # Persist the charge identity before any external recurring charge.
     request = _gateway_request(db, payment, saved=saved, return_url=return_url)
     try:
         result = get_gateway(payment.provider).create(request)
     except gw.GatewayError as exc:
         payment.status, payment.failed_at, payment.failure_code, payment.failure_message = "failed", _now(), exc.code, exc.message[:255]
+        if payment.purchase_type == "subscription_cycle" and exc.retryable:
+            payment.needs_reconciliation = True
         _log(db, payment, "create", status="failed", error=exc.message)
         db.commit()
         raise _err(504 if isinstance(exc, gw.GatewayTimeout) else 502, "The payment gateway is not available right now. Try again shortly" if exc.retryable else exc.message)
     payment.gateway_order_id = result.gateway_order_id
+    if payment.purchase_type == "subscription_cycle":
+        payment.needs_reconciliation = False
     payment.extra = {**(payment.extra or {}), "client_params": result.client_params}
     _log(db, payment, "create", status=result.status, ref=result.gateway_order_id, amount=payment.charge_total)
     if result.status != gw.REQUIRES_PAYMENT_METHOD:                  # a saved method can be charged straight away
@@ -610,6 +636,8 @@ def retry_payment(db: Session, actor, payment_id: UUID, body, *, access_token: s
         raise _err(403, "Only the person who is paying can try again")
     if old.status not in ("failed", "expired"):
         raise _err(409, f"A payment that is {STATUS_LABELS[old.status].lower()} cannot be retried")
+    if old.purchase_type == "subscription_cycle" and old.needs_reconciliation:
+        raise _err(409, "The previous recurring charge must be reconciled before another attempt")
     if old.failure_code == "risk_denied":
         raise _err(403, "This payment was declined by our security check")
     attempts = db.query(Payment).filter(Payment.purchase_type == old.purchase_type, Payment.purchase_id == old.purchase_id).count()
@@ -731,7 +759,7 @@ def handle_webhook(db: Session, provider: str, headers: dict, raw_body: bytes) -
             counts["duplicates"] += 1
             continue
         try:
-            payment = _apply_event(db, event, refund_service)
+            payment = _apply_event(db, event, refund_service, provider=provider)
             row.processed_at = _now()
             if payment is None:
                 row.error = "no matching payment"
@@ -753,8 +781,10 @@ def handle_webhook(db: Session, provider: str, headers: dict, raw_body: bytes) -
     return counts
 
 
-def _find_payment(db: Session, event: gw.WebhookEvent) -> Payment | None:
+def _find_payment(db: Session, event: gw.WebhookEvent, provider: str | None = None) -> Payment | None:
     query = db.query(Payment)
+    if provider:
+        query = query.filter(Payment.provider == provider)
     if event.gateway_order_id:
         found = query.filter(Payment.gateway_order_id == event.gateway_order_id).order_by(Payment.created_at.desc()).first()
         if found:
@@ -764,14 +794,28 @@ def _find_payment(db: Session, event: gw.WebhookEvent) -> Payment | None:
     return None
 
 
-def _apply_event(db: Session, event: gw.WebhookEvent, refund_service) -> Payment | None:
+def _apply_event(db: Session, event: gw.WebhookEvent, refund_service, provider: str | None = None) -> Payment | None:
     """The payment the event was about, or None when it matched nothing."""
     if event.type.startswith("refund."):
         return refund_service.apply_gateway_refund_event(db, event)
     status = EVENT_STATUS.get(event.type)
-    payment = _find_payment(db, event)
+    payment = _find_payment(db, event, provider)
     if status is None or payment is None:
         return None
+    if provider in ("paypal", "plaid"):
+        result = get_gateway(provider).fetch(_gateway_request(db, payment))
+        if provider == "plaid" and result.status == gw.FAILED and payment.status in PAID:
+            from app.models.payment_model import PaymentEvidence
+            evidence = db.get(PaymentEvidence, payment.id) or PaymentEvidence(payment_id=payment.id)
+            evidence.clearing_status, evidence.disputed = "reversed", True
+            evidence.cleared_at = None
+            db.add(evidence)
+            payment.needs_reconciliation, payment.failure_code = True, "bank_debit_returned"
+            db.flush()
+            return payment
+        apply_result(db, payment, result, "webhook")
+        db.flush()
+        return payment
     result = gw.GatewayResult(
         status=status, gateway_order_id=event.gateway_order_id, gateway_payment_id=event.gateway_payment_id, method_brand=event.method_brand,
         method_last4=event.method_last4, fee_minor=event.fee_minor, failure_code=event.failure_code, failure_message=event.failure_message,

@@ -1,6 +1,7 @@
 import re
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -118,6 +119,10 @@ class TemplateResponse(BaseModel):
     is_default: bool = Field(False, description="True when this is the platform's wording and the business has none of its own")
     display_name: str | None = None
     logo_url: str | None = None
+    logo_status: Literal["none", "ok", "external_url_not_rendered", "file_not_found", "unsupported_format", "too_large"] = Field(
+        "none", description="Whether the logo will be drawn on the invoice PDF. ok = it will. external_url_not_rendered = only logos uploaded with POST /uploads/ "
+                            "are drawn (save the url that returns); file_not_found / unsupported_format (PNG, JPEG, GIF, BMP, WebP; not SVG) / too_large (3 MB, 4000 px) "
+                            "= it will not, and the PDF is made without it")
     address: str | None = None
     footer_text: str | None = None
     terms: str | None = None

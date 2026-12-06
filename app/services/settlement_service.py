@@ -65,6 +65,10 @@ def save_config(db: Session, actor, tenant_id: UUID, payload) -> SettlementConfi
     fee and a hold. Every change is audited."""
     data = payload.model_dump(exclude_unset=True)
     forbidden = set(data) & PLATFORM_FIELDS if not actor.is_super_admin else set()
+    if "payment_gateway" in forbidden:
+        from app.services.payment_policy import read
+        if read(db)["enterprise_gateway_selection"]:
+            forbidden.remove("payment_gateway")
     if forbidden:
         raise _err(403, f"Only the platform can change: {', '.join(sorted(forbidden))}")
     if "currency" in data and data["currency"]:
@@ -120,8 +124,13 @@ class _Rates:
 def _collect(db: Session, tenant_id: UUID, cutoff: datetime) -> tuple[list[Payment], list[Refund]]:
     payments = db.query(Payment).filter(Payment.tenant_id == tenant_id, Payment.status.in_(PAID_STATES), Payment.settlement_id.is_(None),
                                         Payment.captured_at <= cutoff).order_by(Payment.captured_at, Payment.id).all()
+    from app.services.payment_eligibility import eligible
+    payments = [payment for payment in payments if eligible(db, payment, cutoff)]
     refunds = db.query(Refund).filter(Refund.tenant_id == tenant_id, Refund.status == "completed", Refund.settlement_id.is_(None),
                                       Refund.completed_at <= cutoff).order_by(Refund.completed_at, Refund.id).all()
+    eligible_ids = {payment.id for payment in payments}
+    refunds = [refund for refund in refunds if refund.payment_id in eligible_ids or
+               (db.get(Payment, refund.payment_id) is not None and db.get(Payment, refund.payment_id).settlement_id is not None)]
     return payments, refunds
 
 
@@ -178,14 +187,14 @@ def build(db: Session, tenant_id: UUID, now: datetime) -> dict | None:
 def run_for_tenant(db: Session, tenant_id: UUID, now: datetime | None = None, *, actor=None, force: bool = False) -> MerchantSettlement | None:
     now = now or _now()
     config = get_config(db, tenant_id, lock=True)
-    if config.hold and not force:
+    if config.hold:
         return None
     plan = build(db, tenant_id, now)
     config.last_run_at = now
     if plan is None:
         db.commit()
         return None
-    if not force and (plan["net_amount"] <= 0 or plan["net_amount"] < plan["min_payout"]):
+    if plan["net_amount"] <= 0 or (not force and plan["net_amount"] < plan["min_payout"]):
         db.commit()                       # not enough yet: the items stay unsettled and roll into the next run
         return None
     _, number = invoice_service.next_number(db, None, "SET", now.year)
@@ -210,9 +219,12 @@ def run_for_tenant(db: Session, tenant_id: UUID, now: datetime | None = None, *,
     return settlement
 
 
-def run_due(db: Session, now: datetime | None = None) -> dict:
+def run_due(db: Session, now: datetime | None = None, *, scheduled: bool = False) -> dict:
     """The scheduled job: settles every business whose turn it is. A business with unsettled money and no schedule yet gets the default."""
     now = now or _now()
+    from app.services.payment_policy import read
+    if scheduled and read(db)["settlement_mode"] != "automatic":
+        return {"businesses": 0, "created": 0, "skipped": 0, "failed": 0, "mode": "manual"}
     tenants = {t for (t,) in db.query(Payment.tenant_id).filter(Payment.tenant_id.isnot(None), Payment.status.in_(PAID_STATES), Payment.settlement_id.is_(None)).distinct()}
     tenants |= {t for (t,) in db.query(Refund.tenant_id).filter(Refund.tenant_id.isnot(None), Refund.status == "completed", Refund.settlement_id.is_(None)).distinct()}
     summary = {"businesses": len(tenants), "created": 0, "skipped": 0, "failed": 0}
@@ -235,8 +247,9 @@ def run_due(db: Session, now: datetime | None = None) -> dict:
 
 # ---------------------------------------------------------------- after the run
 
-def get_settlement(db: Session, actor, settlement_id: UUID) -> MerchantSettlement:
-    row = db.get(MerchantSettlement, settlement_id)
+def get_settlement(db: Session, actor, settlement_id: UUID, *, lock: bool = False) -> MerchantSettlement:
+    query = db.query(MerchantSettlement).filter_by(id=settlement_id)
+    row = query.populate_existing().with_for_update().first() if lock else query.first()
     if row is None or not _can_see(actor, row.tenant_id):
         raise _err(404, "Settlement not found")
     return row
@@ -267,11 +280,13 @@ def list_settlements(db: Session, actor, *, status: str | None = None, tenant_id
 
 def mark_paid(db: Session, actor, settlement_id: UUID, payout_reference: str, *, access_token: str | None = None) -> MerchantSettlement:
     """Finance records that the payout was made (FR-SET-01). The money moves through the bank or payout service, not here."""
-    row = get_settlement(db, actor, settlement_id)
+    row = get_settlement(db, actor, settlement_id, lock=True)
     if not actor.is_super_admin:
         raise _err(403, "Only the platform's finance team can mark a settlement paid")
     if row.status != "pending":
         raise _err(409, f"This settlement is {row.status}")
+    from app.services.payment_payouts import verify_eligible
+    verify_eligible(db, row)
     row.status, row.paid_at, row.payout_reference, row.failure_reason = "paid", _now(), payout_reference.strip()[:120], None
     finance_audit.record(db, actor, "settlement_paid", "settlement", row.id, after={"reference": row.reference, "payout_reference": row.payout_reference, "net": row.net_amount},
                          tenant_id=row.tenant_id)
@@ -282,7 +297,7 @@ def mark_paid(db: Session, actor, settlement_id: UUID, payout_reference: str, *,
 
 
 def mark_failed(db: Session, actor, settlement_id: UUID, reason: str) -> MerchantSettlement:
-    row = get_settlement(db, actor, settlement_id)
+    row = get_settlement(db, actor, settlement_id, lock=True)
     if not actor.is_super_admin:
         raise _err(403, "Only the platform's finance team can do this")
     if row.status != "pending":
@@ -296,7 +311,7 @@ def mark_failed(db: Session, actor, settlement_id: UUID, reason: str) -> Merchan
 
 def cancel(db: Session, actor, settlement_id: UUID, reason: str) -> MerchantSettlement:
     """Cancels a settlement that is not paid; its payments and refunds go back to being unsettled and join the next one."""
-    row = get_settlement(db, actor, settlement_id)
+    row = get_settlement(db, actor, settlement_id, lock=True)
     if not actor.is_super_admin:
         raise _err(403, "Only the platform's finance team can cancel a settlement")
     if row.status not in ("pending", "failed"):

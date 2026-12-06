@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     # issues. Override via env var if a deployment wants less verbosity.
     LOG_LEVEL: str = "INFO"
     DATABASE_URL: str
+    DATABASE_SSL_MODE: Literal["require", "verify-ca", "verify-full"] | None = None
+    DATABASE_SSL_ROOT_CERT: str = ""
     AUTO_CREATE_TABLES: bool = True
     SECRET_KEY: str
     ALGORITHM: str = "HS256"
@@ -202,7 +204,20 @@ class Settings(BaseSettings):
 
     # --- Payments, multi-currency and tax (docs/payments-api.md)
     # Gateway that takes the card / bank payment: test (no money moves; for development and QA), razorpay or stripe.
-    PAYMENT_GATEWAY: Literal["test", "razorpay", "stripe"] = "test"
+    PAYMENT_GATEWAY: Literal["test", "razorpay", "stripe", "paypal", "plaid"] = "test"
+    PLAID_STRIPE_ACH_ENABLED: bool = False
+    PAYPAL_CLIENT_ID: str = ""
+    PAYPAL_CLIENT_SECRET: str = ""
+    PAYPAL_WEBHOOK_ID: str = ""
+    PAYPAL_SANDBOX: bool = True
+    PLAID_CLIENT_ID: str = ""
+    PLAID_SECRET: str = ""
+    PLAID_ENVIRONMENT: Literal["sandbox", "production"] = "sandbox"
+    PLAID_COUNTRY_CODES: list[str] = []
+    PAYMENT_VAULT_URL: str = ""
+    PAYMENT_VAULT_TOKEN: str = ""
+    PAYMENT_VAULT_KEY: str = "payments"
+    PAYMENT_FIELD_ENCRYPTION: bool | None = None  # None: enabled in production, disabled in development.
     RAZORPAY_KEY_ID: str = ""
     RAZORPAY_KEY_SECRET: str = ""
     RAZORPAY_WEBHOOK_SECRET: str = ""

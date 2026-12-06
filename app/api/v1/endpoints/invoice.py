@@ -19,8 +19,10 @@ class GenerateBody(BaseModel):
 
 
 def _template(row: dict, tenant_id: UUID | None) -> TemplateResponse:
+    from app.services import invoice_logo
+
     return TemplateResponse(tenant_id=row.get("tenant_id"), is_default=tenant_id is not None and row.get("tenant_id") is None,
-                            **{k: row[k] for k in svc.TEMPLATE_FIELDS})
+                            logo_status=invoice_logo.load(row.get("logo_url"))[1], **{k: row[k] for k in svc.TEMPLATE_FIELDS})
 
 
 @router.get("", response_model=InvoiceListResponse, summary="Invoice history",
@@ -49,7 +51,8 @@ def generate_invoice(payload: GenerateBody = Body(...), db: Session = Depends(ge
 
 
 @router.get("/templates", response_model=TemplateResponse, summary="Invoice template (business / platform)",
-            description="FR-INV-09. The wording and look of a business's invoices. A business with none of its own gets the platform default (`is_default`).")
+            description="FR-INV-09. The wording and look of a business's invoices. A business with none of its own gets the platform default (`is_default`). "
+                        "`logo_url` is the url POST /api/v1/uploads/ returned; the invoice PDF draws that logo at the top left, and `logo_status` says whether it will.")
 def get_template(tenant_id: UUID | None = Query(None, description="Super Admin: the business. Leave out for the platform default"), db: Session = Depends(get_db),
                  actor: PayActor = Depends(require_merchant_or_admin)):
     tenant = actor.tenant_id if actor.role == "merchant" else tenant_id

@@ -23,7 +23,7 @@ from app.utils.money import to_decimal
 
 logger = logging.getLogger(__name__)
 
-PURCHASE_TYPES = ("cart_order", "event_order", "service_order", "training_order", "custom")
+PURCHASE_TYPES = ("cart_order", "event_order", "service_order", "training_order", "custom", "subscription_cycle")
 
 
 @dataclass
@@ -54,6 +54,7 @@ class Payable:
     country: str | None = None
     state: str | None = None
     extra: dict = field(default_factory=dict)
+    payer_name: str | None = None      # who is paying, as the purchase itself names them (shipping name, booking customer, participant)
 
 
 def iso_country(value: str | None) -> str | None:
@@ -99,6 +100,9 @@ def _not_found(what: str) -> HTTPException:
 # ---------------------------------------------------------------- resolve
 
 def resolve(db: Session, actor, body) -> Payable:
+    if body.purchase_type == "subscription_cycle":
+        from app.services.billing_subscriptions import payable
+        return payable(db, actor, body.purchase_id)
     if body.purchase_type == "cart_order":
         return _cart_order(db, actor, body)
     if body.purchase_type == "event_order":
@@ -147,6 +151,7 @@ def _cart_order(db: Session, actor, body) -> Payable:
         raise HTTPException(status_code=409, detail="The order total does not match its items. Ask support to check it")
     return Payable(
         purchase_type="cart_order", purchase_id=str(order.id), tenant_id=order.tenant_id, payer_user_id=order.user_id, payer_email=actor.email,
+        payer_name=order.shipping_full_name,
         currency=_currency(order.currency), lines=lines, description=f"Order {str(order.id)[:8]}",
         country=iso_country(order.shipping_country), state=order.shipping_state,
     )
@@ -174,6 +179,7 @@ def _event_order(db: Session, actor, body) -> Payable:
         country=country, state=state,
         purchase_type="event_order", purchase_id=str(order.id), tenant_id=event.tenant_id if event else None, payer_user_id=None,
         payer_email=(order.participant_email or "").strip().lower() or actor.email, currency=_currency(order.currency, getattr(event, "currency", None)), lines=lines,
+        payer_name=order.participant_name,
         description=f"Registration: {event.title}" if event else "Event registration",
     )
 
@@ -205,7 +211,7 @@ def _service_order(db: Session, actor, body) -> Payable:
         country, state = business_place(db, None, getattr(service, "enterprise_id", None))
     return Payable(
         purchase_type="service_order", purchase_id=str(booking.id), tenant_id=booking.tenant_id, payer_user_id=booking.customer_user_id,
-        payer_email=booking.customer_email or actor.email, currency=_currency(booking.currency, getattr(service, "currency", None)),
+        payer_email=booking.customer_email or actor.email, payer_name=booking.customer_name, currency=_currency(booking.currency, getattr(service, "currency", None)),
         lines=[PayLine(f"{name} ({booking.reference or str(booking.id)[:8]})", (amount / participants).quantize(Decimal("0.0001")), participants, "service",
                       clean_tax_class(getattr(service, "tax_class", None)))],
         description=f"Booking {booking.reference or str(booking.id)[:8]}: {name}", country=country, state=state,
@@ -238,7 +244,8 @@ def _training_order(db: Session, actor, body) -> Payable:
     country, state = business_place(db, getattr(training, "location_id", None), getattr(training, "enterprise_id", None))
     return Payable(
         purchase_type="training_order", purchase_id=str(order.id), tenant_id=tenant, payer_user_id=actor.user_uuid if actor.role == "customer" else None,
-        payer_email=(order.participant_email or "").strip().lower() or actor.email, currency=_currency(order.currency, getattr(training, "currency", None)),
+        payer_email=(order.participant_email or "").strip().lower() or actor.email, payer_name=order.participant_name,
+        currency=_currency(order.currency, getattr(training, "currency", None)),
         lines=[PayLine(f"Training: {title}", (amount / quantity).quantize(Decimal("0.0001")), quantity, "training", clean_tax_class(getattr(training, "tax_class", None)))], description=f"Training: {title}",
         country=country, state=state,
     )
@@ -283,6 +290,10 @@ def to_stored(payable: Payable) -> dict:
 # ---------------------------------------------------------------- what paying / refunding does to the order
 
 def on_paid(db: Session, payment) -> None:
+    if payment.purchase_type == "subscription_cycle":
+        from app.services.billing_subscriptions import on_paid as subscription_paid
+        subscription_paid(db, payment)
+        return
     try:
         if payment.purchase_type == "cart_order":
             from app.models.cart_model import Order
@@ -290,6 +301,9 @@ def on_paid(db: Session, payment) -> None:
             order = db.get(Order, UUID(payment.purchase_id))
             if order is not None and order.status == "pending":
                 order.status = "confirmed"
+                from app.services import cart_service
+
+                cart_service.clear_paid_from_cart(db, order)     # the cart is kept until the order is paid: what it bought leaves the cart now
             elif order is not None and order.status in ("cancelled", "refunded"):
                 _paid_without_fulfilment(payment, f"the order is {order.status}")
         elif payment.purchase_type == "service_order":
@@ -395,6 +409,19 @@ def after_paid(payment) -> None:
 
 
 def on_refunded(db: Session, payment, fully: bool) -> None:
+    if payment.purchase_type == "subscription_cycle" and fully:
+        from app.models.payment_model import SubscriptionCycle
+        from app.models.cart_model import Order
+        cycle = db.get(SubscriptionCycle, UUID(payment.purchase_id))
+        if cycle:
+            cycle.status = "refunded"
+            if cycle.fulfillment_order_id:
+                order = db.get(Order, cycle.fulfillment_order_id)
+                if order:
+                    if order.status in ("pending", "confirmed", "processing"):
+                        from app.services.order_service import restock
+                        restock(db, order)
+                    order.status = "refunded"
     if payment.purchase_type == "service_order":
         try:
             from app.models.service_booking_model import ServiceBooking

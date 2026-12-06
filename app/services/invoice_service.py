@@ -263,6 +263,9 @@ def pdf_bytes(db: Session, invoice: Invoice) -> bytes:
     template = template_for(db, invoice.tenant_id)
     if invoice.template_id and not template.get("id"):
         template = template_for(db, None)
+    from app.services import invoice_logo
+
+    template = {**template, "logo_png": invoice_logo.load(template.get("logo_url"))[0]}     # the logo from the platform's own uploads, or none (never a failure)
     parent = db.get(Invoice, invoice.parent_invoice_id) if invoice.parent_invoice_id else None
     context = {
         "doc_type": invoice.doc_type, "number": invoice.number, "issued_at": invoice.issued_at, "currency": invoice.currency, "item_currency": invoice.item_currency,
