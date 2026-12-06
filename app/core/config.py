@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     # issues. Override via env var if a deployment wants less verbosity.
     LOG_LEVEL: str = "INFO"
     DATABASE_URL: str
-    DATABASE_SSL_MODE: Literal["require", "verify-ca", "verify-full"] | None = None
+    DATABASE_SSL_MODE: Literal["disable", "allow", "prefer", "require", "verify-ca", "verify-full"] | None = None
     DATABASE_SSL_ROOT_CERT: str = ""
     AUTO_CREATE_TABLES: bool = True
     SECRET_KEY: str
