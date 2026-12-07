@@ -500,8 +500,8 @@ def remove_event_wishlist(event_id: UUID = Path(..., description="Event ID"), db
 
 
 @router.put("/{event_id}", response_model=EventResponse, status_code=status.HTTP_200_OK, summary="Update Event")
-def update_event(event: EventUpdate, event_id: UUID = Path(..., description="Event ID"), db: Session = Depends(get_db), current_user: dict = Depends(require_event_manager)):
-    return update_event_service(db, event_id, event, current_user)
+def update_event(event: EventUpdate, request: Request, event_id: UUID = Path(..., description="Event ID"), db: Session = Depends(get_db), current_user: dict = Depends(require_event_manager)):
+    return update_event_service(db, event_id, event, current_user, access_token=extract_access_token(request))
 
 
 @router.delete("/{event_id}", status_code=status.HTTP_200_OK, summary="Delete Event")
@@ -897,13 +897,13 @@ def list_sessions(request: Request, event_id: UUID, db: Session = Depends(get_db
 
 
 @router.post("/{event_id}/sessions", status_code=status.HTTP_201_CREATED, summary="Add Session")
-def add_session(event_id: UUID, payload: EventSessionCreate, db: Session = Depends(get_db), current_user: dict = Depends(require_event_manager)):
-    return add_session_service(db, event_id, payload)
+def add_session(request: Request, event_id: UUID, payload: EventSessionCreate, db: Session = Depends(get_db), current_user: dict = Depends(require_event_manager)):
+    return add_session_service(db, event_id, payload, access_token=extract_access_token(request))
 
 
 @router.put("/{event_id}/sessions/{session_id}", summary="Update Session")
-def update_session(event_id: UUID, session_id: str, payload: EventSessionUpdate, db: Session = Depends(get_db), current_user: dict = Depends(require_event_manager)):
-    return update_session_service(db, event_id, session_id, payload)
+def update_session(request: Request, event_id: UUID, session_id: str, payload: EventSessionUpdate, db: Session = Depends(get_db), current_user: dict = Depends(require_event_manager)):
+    return update_session_service(db, event_id, session_id, payload, access_token=extract_access_token(request))
 
 
 @router.delete("/{event_id}/sessions/{session_id}", summary="Delete Session")

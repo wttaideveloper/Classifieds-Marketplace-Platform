@@ -4,8 +4,9 @@
 
 Who sees what (decided by the caller's role, never by a parameter):
     Enterprise Admin   everything of their business (enterprise_id narrows to one enterprise of it)
-    Provider           only what is assigned to them: their Service appointments (ServiceBooking.provider_user_id) and the live sessions of
-                       Trainings they instruct (Training.instructor_id). Events have no assigned-Provider field, so a Provider sees no Events
+    Provider           only what is assigned to them: their Service appointments (ServiceBooking.provider_user_id), the live sessions of
+                       Trainings they instruct (Training.instructor_id), and the Event sessions they are the linked speaker of
+                       (sessions[].speaker_user_id), each with its parent Event. A speaker who is only a typed name sees nothing
     Super Admin        every business (read only); tenant_id / enterprise_id narrow it
     Customer           403 (their calendar is My Bookings)
 
@@ -60,6 +61,13 @@ def _local(dt: datetime, tz: ZoneInfo) -> str:
     return dt.replace(tzinfo=timezone.utc).astimezone(tz).isoformat()
 
 
+def _as_uuid(value) -> UUID | None:
+    try:
+        return UUID(str(value)) if value else None
+    except ValueError:
+        return None
+
+
 def _attendees(registered: int, capacity: int | None, pending: int = 0) -> dict:
     return {"registered": registered, "capacity": capacity, "pending_payment": pending,
             "available": max(capacity - registered - pending, 0) if capacity is not None else None}
@@ -93,7 +101,7 @@ class Scope:
             self.enterprise_ids, tenant = [enterprise.id], enterprise.tenant_id
         elif tenant is not None:
             self.enterprise_ids = [e for (e,) in db.query(Enterprise.id).filter(Enterprise.tenant_id == tenant).all()]
-        self.tenant = tenant
+        self.tenant, self.narrowed = tenant, enterprise_id
 
     def owned(self, model):
         """Rows of a listing (Event, Training) that belong to the scope: by tenant, or by one of its enterprises."""
@@ -129,8 +137,10 @@ def feed(db: Session, actor, *, date_from: date, date_to: date, tz_name: str | N
     items: list[dict] = []
     if "service" in wanted and event_id is None and training_id is None:
         items += _services(db, scope, start, end, tz, provider_id=provider_id, service_id=service_id, include_cancelled=include_cancelled)
-    if "event" in wanted and not scope.provider and service_id is None and training_id is None and provider_id is None:
-        items += _events(db, scope, start, end, tz, event_id=event_id, include_cancelled=include_cancelled)
+    # whose speaker assignments to show: the Provider's own, or the Provider the business filtered by. None = everything of the business
+    speaker = scope.actor.id if scope.provider else provider_id
+    if "event" in wanted and service_id is None and training_id is None and not (scope.provider and provider_id not in (None, scope.actor.id)):
+        items += _events(db, scope, start, end, tz, event_id=event_id, include_cancelled=include_cancelled, speaker=speaker)
     if "training" in wanted and service_id is None and event_id is None:
         items += _training_ranges(db, scope, start, end, tz, training_id=training_id, provider_id=provider_id, include_cancelled=include_cancelled)
         items += _trainings(db, scope, start, end, tz, training_id=training_id, provider_id=provider_id, include_cancelled=include_cancelled)
@@ -209,24 +219,36 @@ def _services(db: Session, scope: Scope, start: datetime, end: datetime, tz: Zon
 
 # ---------------------------------------------------------------- events
 
-def _events(db: Session, scope: Scope, start: datetime, end: datetime, tz: ZoneInfo, *, event_id, include_cancelled) -> list[dict]:
+def _events(db: Session, scope: Scope, start: datetime, end: datetime, tz: ZoneInfo, *, event_id, include_cancelled, speaker: UUID | None = None) -> list[dict]:
+    """Sessions (or the whole Event when it has none). With `speaker`: only Events that person is a linked speaker in, as their
+    own sessions plus one `event` entry for the parent's whole period."""
     from sqlalchemy import func
 
     from app.models.event_aux_models import EventOrder, EventRegistration
     from app.models.event_model import Event
+    from app.repository.event_repo import event_tenant_clause
     from app.services import meeting_service as ms
 
     statuses = EVENT_STATUSES + (("cancelled",) if include_cancelled else ())
     pad = timedelta(days=2)                                                     # event times are local wall-clock: filter loosely, then exactly
     query = db.query(Event).filter(Event.is_deleted.is_(False), Event.status.in_(statuses), Event.start_date.isnot(None), Event.start_date < end + pad,
                                    func.coalesce(Event.end_date, Event.start_date) > start - pad)     # sessions fall within the event's dates
-    owned = scope.owned(Event)
-    if owned is not None:
-        query = query.filter(owned)
+    if scope.provider:      # by the owning business, which an Event keeps even without an enterprise
+        query = query.filter(event_tenant_clause(scope.actor.tenant_id))
+        if scope.narrowed is not None:
+            query = query.filter(Event.enterprise_id == scope.narrowed)
+    else:
+        owned = scope.owned(Event)
+        if owned is not None:
+            query = query.filter(owned)
     if event_id is not None:
         query = query.filter(Event.id == event_id)
     out = []
     for event in query.all():
+        sessions = [s for s in (event.sessions or []) if isinstance(s, dict) and s.get("id")]
+        shown = sessions if speaker is None else [s for s in sessions if str(s.get("speaker_user_id")) == str(speaker)]
+        if speaker is not None and not shown:
+            continue
         regs = db.query(EventRegistration.session_id).filter(EventRegistration.event_id == event.id, EventRegistration.status.in_(("confirmed", "attended"))).all()
         pending = db.query(func.count(EventOrder.id)).filter(EventOrder.event_id == event.id, EventOrder.payment_status == "pending",
                                                              EventOrder.status.notin_(("cancelled", "refunded"))).scalar() or 0
@@ -235,9 +257,8 @@ def _events(db: Session, scope: Scope, start: datetime, end: datetime, tz: ZoneI
         base = {"module": "event", "enterprise_id": event.enterprise_id, "provider_id": None, "provider_name": event.organiser_name, "delivery_mode": event.delivery_mode,
                 "source_timezone": event.time_zone, "timezone": str(tz), "service_id": None, "booking_ids": [], "reference": None, "customer_name": None,
                 "payment_status": None, "event_id": event.id, "training_id": None}
-        sessions = [s for s in (event.sessions or []) if isinstance(s, dict) and s.get("id")]
         if sessions:
-            for session in sessions:
+            for session in shown:
                 begins, ends = ms._session_clock(event, session, "start"), ms._session_clock(event, session, "end")
                 if begins is None:
                     continue
@@ -249,12 +270,15 @@ def _events(db: Session, scope: Scope, start: datetime, end: datetime, tz: ZoneI
                 attendees = _attendees(registered, _int(session.get("capacity")) or capacity, pending)
                 status = "cancelled" if event.status == "cancelled" else ("completed" if event.status == "completed" else "scheduled")
                 link = ms._customer_item(db, ms.event_session_target(event, sid)) if online else None
-                out.append({**base, "_start": begins, "id": f"event_session:{event.id}:{sid}", "kind": "event_session", "title": session.get("title") or event.title,
+                assigned = _as_uuid(session.get("speaker_user_id"))
+                who = {"provider_id": assigned, "provider_name": session.get("speaker") or None} if assigned else {}
+                out.append({**base, **who, "_start": begins, "id": f"event_session:{event.id}:{sid}", "kind": "event_session", "title": session.get("title") or event.title,
                             "subtitle": event.title, "starts_at": _local(begins, tz), "ends_at": _local(ends, tz), "status": status,
                             "color_key": _color(status, attendees), "attendees": attendees, "session_id": sid,
                             "meeting": {"online": True, "link_ready": bool(link and link["link_ready"]), "link_source": None} if online else None,
                             "detail_path": f"/api/v1/events/{event.id}"})
-            continue
+            if speaker is None:
+                continue
         begins, ends = ms._utc(event.start_date, event), ms._utc(event.end_date, event) if event.end_date else None
         ends = ends or begins + timedelta(hours=1)
         if not (begins < end and ends > start):
