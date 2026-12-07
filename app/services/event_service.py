@@ -31,7 +31,7 @@ from app.repository.event_repo import (
     viewer_owns_event,
 )
 from app.repository.query_utils import build_pagination_meta
-from app.services import review_audit
+from app.services import event_speakers, review_audit
 from app.services.review_common import ListOptions, apply_list_options, not_deleted, rating_distribution, shown_reason, status_label
 from app.schemas.event_schema import (
     EventDetailResponse,
@@ -556,6 +556,12 @@ def create_event_service(db: Session, event_data, current_user: dict | None = No
     ):
         payload["default_ticket_type_id"] = _uuid.uuid4()
     _validate_event_media_for_create(db, payload)
+    speaker_tenant = payload.get("tenant_id")
+    if not speaker_tenant and payload.get("enterprise_id"):
+        from app.models.enterprise_model import Enterprise as Business
+        owner = db.query(Business).filter(Business.id == payload["enterprise_id"]).first()
+        speaker_tenant = owner.tenant_id if owner else None
+    payload["sessions"] = event_speakers.prepare_list(payload.get("sessions"), [], tenant_id=speaker_tenant, access_token=access_token)
     from app.models.event_model import Event
     created = Event(**payload)
     db.add(created)
@@ -688,7 +694,10 @@ def _redact_event_data(data: dict, event, viewer: EventViewer) -> dict:
     hidden = list(_OWNER_ONLY_EVENT_FIELDS)
     if viewer.role not in (*STAFF_ROLES, "super_admin"):
         hidden.extend(_STAFF_ONLY_EVENT_FIELDS)
-    return {**data, **{field: None for field in hidden if field in data}}
+    redacted = {**data, **{field: None for field in hidden if field in data}}
+    if redacted.get("sessions"):
+        redacted["sessions"] = event_speakers.without_links(redacted["sessions"])
+    return redacted
 
 
 def get_event_service(
@@ -733,7 +742,7 @@ def _normalize_update_datetimes_to_event_zone(event, update_data) -> None:
             setattr(update_data, name, to_event_local_naive(getattr(update_data, name), tz))
 
 
-def update_event_service(db: Session, event_id: UUID, update_data, current_user: dict = None):
+def update_event_service(db: Session, event_id: UUID, update_data, current_user: dict = None, access_token: str | None = None):
     event = get_event_by_id(db, event_id, include_deleted=True)
     if not event or event.is_deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
@@ -817,6 +826,9 @@ def update_event_service(db: Session, event_id: UUID, update_data, current_user:
         changes = update_data.to_model_data() if hasattr(update_data, "to_model_data") else update_data.model_dump(exclude_unset=True)
         validate_event_submission(db, event, {**changes, **(extra or {})})
     media_before = _validate_event_media_for_update(db, event, update_data)
+    if getattr(update_data, "sessions", None) is not None:
+        update_data.sessions = event_speakers.prepare_list(
+            update_data.sessions, event.sessions, tenant_id=event_owner_tenant_id(event), access_token=access_token)
     from app.utils.event_default_ticket import base_price_is_purchasable
     was_purchasable = base_price_is_purchasable(event.price, event.currency)
     updated = update_event(db, event, update_data, commit=False)
@@ -1682,7 +1694,7 @@ def get_sessions_service(db: Session, event_id: UUID, current_user: dict | None 
     sessions = list(event.sessions or [])
     if viewer_owns_event(event, viewer):
         return sessions
-    return _mask_session_meeting_links(sessions)
+    return event_speakers.without_links(_mask_session_meeting_links(sessions))
 
 
 def _validate_session_date(event, session_date):
@@ -1707,7 +1719,7 @@ def _sort_sessions(sessions: list) -> list:
     return sorted(sessions, key=_key)
 
 
-def add_session_service(db: Session, event_id: UUID, payload):
+def add_session_service(db: Session, event_id: UUID, payload, access_token: str | None = None):
     import copy
     import uuid
 
@@ -1723,6 +1735,7 @@ def add_session_service(db: Session, event_id: UUID, payload):
     if data.get("session_date"):
         data["session_date"] = str(data["session_date"])
     new = {"id": str(uuid.uuid4()), **data}
+    new = event_speakers.prepare_list([new], [], tenant_id=event_owner_tenant_id(event), access_token=access_token)[0]
     sessions.append(new)
     event.sessions = _sort_sessions(sessions)
     flag_modified(event, "sessions")
@@ -1733,7 +1746,7 @@ def add_session_service(db: Session, event_id: UUID, payload):
     return new
 
 
-def update_session_service(db: Session, event_id: UUID, session_id: str, payload):
+def update_session_service(db: Session, event_id: UUID, session_id: str, payload, access_token: str | None = None):
     import copy
 
     from sqlalchemy.orm.attributes import flag_modified
@@ -1748,8 +1761,11 @@ def update_session_service(db: Session, event_id: UUID, session_id: str, payload
             if "session_date" in updates and updates["session_date"] is not None:
                 _validate_session_date(event, updates["session_date"])
                 updates["session_date"] = str(updates["session_date"])
+            updates = event_speakers.prepare_update(s, updates, tenant_id=event_owner_tenant_id(event), access_token=access_token)
             for k, v in updates.items():
                 s[k] = v
+            if s.get(event_speakers.KEY) is None:
+                s.pop(event_speakers.KEY, None)
             event.sessions = _sort_sessions(sessions)
             flag_modified(event, "sessions")
             db.commit()
@@ -3824,6 +3840,7 @@ def apply_template_service(db: Session, template_id: UUID, payload: dict, curren
         for s in cloned_sessions:
             if isinstance(s, dict):
                 s["id"] = str(uuid.uuid4())
+                s.pop(event_speakers.KEY, None)  # a template does not assign anyone: the link is set (and checked) on the event
                 sd = s.get("session_date")
                 if hasattr(sd, "isoformat"):
                     s["session_date"] = sd.isoformat()

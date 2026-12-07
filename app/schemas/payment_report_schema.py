@@ -329,12 +329,13 @@ class CommerceOverview(BaseModel):
 # ---------------------------------------------------------------- gateway status (read-only)
 
 class GatewayProviderStatus(BaseModel):
-    provider: Literal["razorpay", "stripe", "test"]
+    provider: Literal["razorpay", "stripe", "paypal", "plaid", "test"]
     label: str
-    active: bool = Field(..., description="The gateway that takes payments now")
-    configured: bool = Field(..., description="Its keys are set on the server")
-    mode: Literal["test", "live", "unknown"] | None = Field(None, description="From the key's prefix. null when no key is set")
-    webhook_secret_set: bool
+    active: bool = Field(..., description="The platform gateway that takes payments now (payment policy platform_gateway)")
+    configured: bool = Field(..., description="Everything it needs is set on the server. Plaid also needs its ACH integration enabled and the Stripe key")
+    mode: Literal["test", "live", "unknown"] | None = Field(None, description="Razorpay and Stripe: from the key's prefix. PayPal: sandbox or live setting. "
+                                                            "Plaid: its environment, \"unknown\" if the Stripe key is on the other side. null when no key is set")
+    webhook_secret_set: bool = Field(..., description="Webhooks can be verified. PayPal: its webhook ID is set. Plaid: uses the Stripe webhook secret")
     publishable_key_set: bool | None = Field(None, description="Stripe only")
     webhook_url: str = Field(..., description="Give this address to the gateway as its webhook")
     webhook_events: list[str]
@@ -342,7 +343,7 @@ class GatewayProviderStatus(BaseModel):
 
 class GatewayStatus(BaseModel):
     model_config = ConfigDict(json_schema_extra={"example": {
-        "editable": False, "edit_note": "The gateway and its keys are set in the server's environment, not through the API. Ask the platform team to change them.",
+        "editable": False, "edit_note": "The gateway keys are set in the server's environment, not through the API.",
         "active_gateway": "stripe", "active_mode": "test",
         "providers": [{"provider": "stripe", "label": "Stripe", "active": True, "configured": True, "mode": "test", "webhook_secret_set": True, "publishable_key_set": True,
                        "webhook_url": "https://api.example.com/api/v1/payments/webhook/stripe",
@@ -351,11 +352,11 @@ class GatewayStatus(BaseModel):
         "jobs": {"enabled": True, "interval_seconds": 600}, "limits": {"max_attempts": 5, "stale_minutes": 30, "gateway_timeout_seconds": 20, "refund_sla_hours": 72},
         "risk": {"review_score": 50, "deny_score": 80, "high_amount_base": 200000.0, "fraud_service_set": False},
         "settlement_defaults": {"commission_percent": 10.0, "gateway_fee_percent": 2.0}, "warnings": ["A test key is set while the server is in production mode."]}})
-    editable: bool = Field(..., description="Always false: the gateway is chosen and keyed in the server's environment")
+    editable: bool = Field(..., description="Always false: nothing is changed through this endpoint, and keys are set in the server's environment")
     edit_note: str
-    active_gateway: Literal["test", "razorpay", "stripe"]
+    active_gateway: Literal["test", "razorpay", "stripe", "paypal", "plaid"]
     assigned_businesses: dict[str, int] = Field(default_factory=dict, description="Businesses the Super Admin assigned to each gateway "
-                                                "(PUT /settlements/config payment_gateway); every other business uses active_gateway")
+                                                "(PUT /settlements/config payment_gateway). The assignments apply while enterprise_gateway_selection is on; every other business uses active_gateway")
     active_mode: Literal["test", "live", "unknown"] | None = None
     providers: list[GatewayProviderStatus]
     base_currency: str

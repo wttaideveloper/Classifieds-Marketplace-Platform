@@ -33,7 +33,7 @@ class UnifiedCalendarEntry(BaseModel):
     color_key: str = Field(..., description="One of the `legend` keys")
     delivery_mode: str | None = None
     enterprise_id: UUID | None = None
-    provider_id: UUID | None = Field(None, description="The assigned Provider (appointment) or the instructor (training)")
+    provider_id: UUID | None = Field(None, description="The assigned Provider (appointment), the instructor (training) or the linked speaker (event session)")
     provider_name: str | None = Field(None, description="Provider, instructor, or the event's organiser")
     attendees: CalendarAttendees
     meeting: CalendarMeetingState | None = Field(None, description="null for in-person entries")

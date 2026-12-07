@@ -4,6 +4,8 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
+
 from app.core.config import settings
 from app.models.cart_model import Order, OrderItem
 from app.models.payment_model import ExchangeRate, Refund
@@ -147,6 +149,71 @@ def test_a_selected_gateway_without_keys_is_flagged_and_the_test_gateway_is_labe
     world.db.query(ExchangeRate).delete()
     world.db.commit()
     assert any("exchange rates" in w for w in world.as_user(world.people.root).get(GATEWAY).json()["warnings"])
+
+
+def _paypal_and_plaid(monkeypatch, **overrides):
+    values = {"PAYPAL_CLIENT_ID": "paypal-id-HIDDEN", "PAYPAL_CLIENT_SECRET": "paypal-HIDDEN", "PAYPAL_WEBHOOK_ID": "WH-HIDDEN", "PAYPAL_SANDBOX": True,
+              "PLAID_CLIENT_ID": "plaid-id-HIDDEN", "PLAID_SECRET": "plaid-HIDDEN", "PLAID_ENVIRONMENT": "sandbox", "PLAID_STRIPE_ACH_ENABLED": True,
+              "PLAID_COUNTRY_CODES": ["US"], "STRIPE_SECRET_KEY": "sk_test_HIDDEN", "STRIPE_WEBHOOK_SECRET": "whsec_HIDDEN",
+              "PUBLIC_API_BASE_URL": "https://api.example.test", **overrides}
+    for name, value in values.items():
+        monkeypatch.setattr(settings, name, value)
+
+
+def test_paypal_and_plaid_are_listed_without_showing_a_key(world, monkeypatch):
+    _paypal_and_plaid(monkeypatch)
+
+    resp = world.as_user(world.people.root).get(GATEWAY)
+
+    body = resp.json()
+    providers = {p["provider"]: p for p in body["providers"]}
+    assert resp.status_code == 200 and set(providers) == {"razorpay", "stripe", "paypal", "plaid", "test"}
+    for name in ("paypal", "plaid"):
+        assert providers[name]["configured"] is True and providers[name]["mode"] == "test" and providers[name]["webhook_secret_set"] is True
+        assert providers[name]["active"] is False and providers[name]["webhook_url"] == f"https://api.example.test/api/v1/payments/webhook/{name}"
+    assert "PAYMENT.CAPTURE.COMPLETED" in providers["paypal"]["webhook_events"] and "charge.succeeded" in providers["plaid"]["webhook_events"]
+    assert "HIDDEN" not in resp.text
+
+
+def test_paypal_and_plaid_say_when_they_are_not_set_up(world, monkeypatch):
+    _paypal_and_plaid(monkeypatch, PAYPAL_CLIENT_ID="", PLAID_STRIPE_ACH_ENABLED=False)
+    providers = {p["provider"]: p for p in world.as_user(world.people.root).get(GATEWAY).json()["providers"]}
+
+    assert providers["paypal"]["configured"] is False and providers["paypal"]["mode"] is None
+    assert providers["plaid"]["configured"] is False and providers["plaid"]["mode"] == "test"
+
+
+@pytest.mark.parametrize("gateway", ["paypal", "plaid"])
+def test_paypal_or_plaid_can_be_the_active_gateway(world, monkeypatch, gateway):
+    _paypal_and_plaid(monkeypatch, PAYMENT_GATEWAY=gateway)
+
+    resp = world.as_user(world.people.root).get(GATEWAY)
+
+    body = resp.json()
+    assert resp.status_code == 200 and body["active_gateway"] == gateway and body["active_mode"] == "test"
+    assert [p["provider"] for p in body["providers"] if p["active"]] == [gateway]
+    assert not any("selected but" in w or "webhook" in w for w in body["warnings"])
+
+
+def test_the_active_gateway_follows_the_saved_payment_policy(world, monkeypatch):
+    from app.models.commerce_config_model import PlatformSetting
+
+    _paypal_and_plaid(monkeypatch, PAYMENT_GATEWAY="test", PAYPAL_WEBHOOK_ID="")
+    world.db.add(PlatformSetting(key="payment_policy", value={"platform_gateway": "paypal"}))
+    world.db.commit()
+
+    body = world.as_user(world.people.root).get(GATEWAY).json()
+
+    assert body["active_gateway"] == "paypal" and any("webhook ID" in w for w in body["warnings"])
+
+
+def test_a_live_plaid_with_a_test_stripe_key_is_flagged(world, monkeypatch):
+    _paypal_and_plaid(monkeypatch, PAYMENT_GATEWAY="plaid", PLAID_ENVIRONMENT="production", PLAID_COUNTRY_CODES=[])
+
+    body = world.as_user(world.people.root).get(GATEWAY).json()
+
+    assert body["active_mode"] == "unknown"
+    assert any("not both test or both live" in w for w in body["warnings"]) and any("PLAID_COUNTRY_CODES" in w for w in body["warnings"])
 
 
 def test_only_the_platform_reads_the_gateway_status(world):

@@ -1,0 +1,4844 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Event session speakers and Provider calendar",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/api/v1/events/": {
+      "post": {
+        "tags": [
+          "Events",
+          "Events"
+        ],
+        "summary": "Create Event",
+        "operationId": "create_event_api_v1_events__post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events/{event_id}": {
+      "get": {
+        "tags": [
+          "Events",
+          "Events"
+        ],
+        "summary": "Get Event by ID",
+        "description": "Published events are public. A non-published event is returned only to staff of its owning tenant, an active Platform Super Admin, or a participant who registered for / joined the waitlist of it (so My Events still opens cancelled or completed events). Everyone else gets 404. Internal workflow fields (last_admin_notes, requires_reapproval) and organiser_contact are returned to owners only.",
+        "operationId": "get_event_api_v1_events__event_id__get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Event ID",
+              "title": "Event Id"
+            },
+            "description": "Event ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventDetailResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Events",
+          "Events"
+        ],
+        "summary": "Update Event",
+        "operationId": "update_event_api_v1_events__event_id__put",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Event ID",
+              "title": "Event Id"
+            },
+            "description": "Event ID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events/{event_id}/sessions": {
+      "get": {
+        "tags": [
+          "Events",
+          "Events"
+        ],
+        "summary": "List Sessions",
+        "operationId": "list_sessions_api_v1_events__event_id__sessions_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Event Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Events",
+          "Events"
+        ],
+        "summary": "Add Session",
+        "operationId": "add_session_api_v1_events__event_id__sessions_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Event ID",
+              "title": "Event Id"
+            },
+            "description": "Event ID"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventSessionCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/events/{event_id}/sessions/{session_id}": {
+      "put": {
+        "tags": [
+          "Events",
+          "Events"
+        ],
+        "summary": "Update Session",
+        "operationId": "update_session_api_v1_events__event_id__sessions__session_id__put",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "description": "Event ID",
+              "title": "Event Id"
+            },
+            "description": "Event ID"
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventSessionUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/calendar": {
+      "get": {
+        "tags": [
+          "Calendar",
+          "Calendar"
+        ],
+        "summary": "Unified calendar: appointments, event sessions and training sessions",
+        "description": "Day / Week / Month views. Every entry that overlaps the local days `date_from`..`date_to` (inclusive, at most 62) in `timezone`. Who sees what comes from the role: Enterprise Admin = the business (narrow with `enterprise_id`); Provider = only their own appointments, the live sessions of trainings they instruct, and the event sessions they are the linked speaker of (`event_session`) with the parent event's whole period (`event`); Super Admin = every business (narrow with `tenant_id` / `enterprise_id`). Customers get 403. Group listings (events, trainings, group service slots) are one entry per session with attendee counts. Cancelled entries are left out unless `include_cancelled`. 422 RANGE_TOO_LONG / TOO_MANY_ENTRIES / INVALID_TIMEZONE.",
+        "operationId": "unified_calendar_feed_api_v1_calendar_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "description": "First local day (YYYY-MM-DD)",
+              "title": "Date From"
+            },
+            "description": "First local day (YYYY-MM-DD)"
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "description": "Last local day, inclusive",
+              "title": "Date To"
+            },
+            "description": "Last local day, inclusive"
+          },
+          {
+            "name": "timezone",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "IANA time zone for the days and the times shown. Default Asia/Kolkata",
+              "title": "Timezone"
+            },
+            "description": "IANA time zone for the days and the times shown. Default Asia/Kolkata"
+          },
+          {
+            "name": "modules",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Comma separated: service,event,training. Default: all",
+              "title": "Modules"
+            },
+            "description": "Comma separated: service,event,training. Default: all"
+          },
+          {
+            "name": "enterprise_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Enterprise Id"
+            }
+          },
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Super Admin only",
+              "title": "Tenant Id"
+            },
+            "description": "Super Admin only"
+          },
+          {
+            "name": "provider_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Appointments of this Provider / sessions of this instructor or linked speaker",
+              "title": "Provider Id"
+            },
+            "description": "Appointments of this Provider / sessions of this instructor or linked speaker"
+          },
+          {
+            "name": "service_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Service Id"
+            }
+          },
+          {
+            "name": "event_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Event Id"
+            }
+          },
+          {
+            "name": "training_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Training Id"
+            }
+          },
+          {
+            "name": "include_cancelled",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Cancelled"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnifiedCalendarFeed"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AccommodationOption": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active",
+            "description": "false = retired by the organizer: kept for history, not selectable."
+          },
+          "price": {
+            "type": "number",
+            "title": "Price",
+            "description": "Price per selection. 0 for options created before pricing existed.",
+            "default": 0
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency",
+            "description": "Resolved currency — the option's own, or the event's if unset.",
+            "default": "INR"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity",
+            "description": "Maximum selections allowed. null = unlimited."
+          },
+          "reserved_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reserved Count",
+            "description": "Confirmed/attended registrations currently holding this option. null when capacity is unlimited (not computed)."
+          },
+          "remaining_capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Capacity",
+            "description": "null = unlimited."
+          },
+          "sold_out": {
+            "type": "boolean",
+            "title": "Sold Out",
+            "default": false
+          },
+          "purchase_start_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purchase Start At"
+          },
+          "purchase_end_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purchase End At"
+          },
+          "service_start_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Start At"
+          },
+          "service_end_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service End At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "active"
+        ],
+        "title": "AccommodationOption"
+      },
+      "AccommodationOptionInput": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "Stable option id (letters, digits, '_' and '-'; max 64). Omit for a new option."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "description": "Label shown to attendees."
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active",
+            "description": "false retires the option: it stays for history but can no longer be selected.",
+            "default": true
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price",
+            "description": "Price per selection. Omit/null = free (0)."
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency",
+            "description": "Omit to use the event's own currency."
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity",
+            "description": "Maximum number of attendees who may hold this option. Omit/null = unlimited."
+          },
+          "purchase_start_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purchase Start At",
+            "description": "When attendees may start selecting this option. Omit = always open."
+          },
+          "purchase_end_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purchase End At",
+            "description": "When attendees may no longer newly select this option. Omit = always open."
+          },
+          "service_start_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Start At",
+            "description": "Stay/service start — informational/fulfilment only."
+          },
+          "service_end_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service End At",
+            "description": "Informational/fulfilment only."
+          },
+          "reserved_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reserved Count",
+            "description": "Ignored on input — read-only, see AccommodationOption."
+          },
+          "remaining_capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Capacity",
+            "description": "Ignored on input — read-only, see AccommodationOption."
+          },
+          "sold_out": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sold Out",
+            "description": "Ignored on input — read-only, see AccommodationOption."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "AccommodationOptionInput",
+        "description": "One accommodation option. ``id`` is optional: send it to keep an option's identity across updates; without it the\nserver reuses the id of the existing option with the same name, or generates a new one.",
+        "example": {
+          "description": "Shared accommodation",
+          "id": "shared-room",
+          "name": "Shared Room"
+        }
+      },
+      "CalendarAttendees": {
+        "properties": {
+          "registered": {
+            "type": "integer",
+            "title": "Registered",
+            "description": "Confirmed participants (a one-to-one appointment: 1)"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity",
+            "description": "null = no limit configured"
+          },
+          "pending_payment": {
+            "type": "integer",
+            "title": "Pending Payment",
+            "description": "Seats / places held for a payment in progress",
+            "default": 0
+          },
+          "available": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available",
+            "description": "capacity - registered - pending_payment; null without a capacity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "registered"
+        ],
+        "title": "CalendarAttendees"
+      },
+      "CalendarLegendItem": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "CalendarLegendItem"
+      },
+      "CalendarMeetingState": {
+        "properties": {
+          "online": {
+            "type": "boolean",
+            "title": "Online"
+          },
+          "link_ready": {
+            "type": "boolean",
+            "title": "Link Ready",
+            "description": "Whether a meeting link exists. The link itself is never in the feed: open the entry's detail"
+          },
+          "link_source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "generated",
+                  "manual",
+                  "none"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "online",
+          "link_ready"
+        ],
+        "title": "CalendarMeetingState"
+      },
+      "EventAccommodation": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Mirrors modules.accommodation (the single switch). Legacy events: false."
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/AccommodationOption"
+            },
+            "type": "array",
+            "title": "Options"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "EventAccommodation"
+      },
+      "EventAccommodationInput": {
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled",
+            "description": "Read-only mirror of modules.accommodation. Optional; if sent it must equal modules.accommodation. Use modules.accommodation to switch accommodation on or off."
+          },
+          "options": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AccommodationOptionInput"
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "EventAccommodationInput",
+        "description": "Accommodation configuration on Event create/update. ``options`` is the desired set of ACTIVE options: options an\nupdate does not list are retired (kept with ``active: false``), never deleted. null/omitted ``options`` = no change.",
+        "example": {
+          "options": [
+            {
+              "name": "Shared Room"
+            },
+            {
+              "name": "Private Room"
+            }
+          ]
+        }
+      },
+      "EventCreate": {
+        "properties": {
+          "tenant_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Id",
+            "description": "Tenant identifier."
+          },
+          "enterprise_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enterprise Id",
+            "description": "Enterprise ID. If omitted, event is owned by the authenticated tenant."
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Id",
+            "description": "Enterprise location ID"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "description": "Event title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "Event description"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category",
+            "description": "Event category"
+          },
+          "subcategory": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subcategory",
+            "description": "Event subcategory"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tags",
+            "description": "Event tags"
+          },
+          "organiser_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organiser Name",
+            "description": "Organiser name"
+          },
+          "organiser_contact": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organiser Contact",
+            "description": "Organiser contact"
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start Date",
+            "description": "Event start date"
+          },
+          "end_date": {
+            "type": "string",
+            "format": "date-time",
+            "title": "End Date",
+            "description": "Event end date"
+          },
+          "duration_type": {
+            "type": "string",
+            "title": "Duration Type",
+            "description": "one_day|half_day|custom",
+            "default": "custom"
+          },
+          "time_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Zone",
+            "description": "Time zone",
+            "default": "Asia/Kolkata"
+          },
+          "registration_cutoff": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Cutoff",
+            "description": "Registration cutoff"
+          },
+          "primary_image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Image",
+            "description": "Cover image: the `url` returned by POST /events/media (field=primary_image), or a pasted https:// link (no IP addresses, localhost or credentials). One value. null/\"\" clears it."
+          },
+          "gallery_images": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gallery Images",
+            "description": "Gallery: list of `url`s from POST /events/media (field=gallery_images) or pasted https:// links — the two may be mixed in one list. Max 10 in total. Replaces the whole list; [] clears it."
+          },
+          "videos": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Videos",
+            "description": "Videos: list of `url`s from POST /events/media (field=videos) or pasted links (e.g. YouTube) — the two may be mixed in one list. Max 3 in total. Replaces the whole list; [] clears it."
+          },
+          "documents": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documents",
+            "description": "Documents: list of objects `{id,url,name,size,type}` (the upload response) or pasted links as a bare url or `{url, name}` — uploads and links may be mixed in one list. Max 10 in total. Links are stored as `{url, name}`. Hosted files are stored with name/size/type taken from our record, not from the request. Replaces the whole list; [] clears it."
+          },
+          "delivery_mode": {
+            "type": "string",
+            "title": "Delivery Mode",
+            "description": "in_person|online|hybrid — display as In Person/Online/Hybrid",
+            "default": "in_person"
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventVenue"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue",
+            "description": "Venue: name, address, city, latitude, longitude, instructions, map_url"
+          },
+          "meeting_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Link",
+            "description": "Manual meeting link (auto-generated if delivery_mode online/hybrid and meeting_provider set)"
+          },
+          "meeting_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Provider",
+            "description": "zoom|google_meet|teams|other"
+          },
+          "pricing_type": {
+            "type": "string",
+            "title": "Pricing Type",
+            "description": "free|paid",
+            "default": "free"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price",
+            "description": "Price"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency",
+            "description": "ISO 4217 code of any currency enabled on the platform. Omitted = the platform base currency"
+          },
+          "tax_class": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Class",
+            "description": "Tax class (GET /tax/classes): standard_product, reduced_product, professional_service, event_ticket, digital_service, tax_exempt, zero_rated"
+          },
+          "ticket_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EventTicketType"
+                },
+                "type": "array"
+              },
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket Types",
+            "description": "Ticket types with price/capacity/early-bird/promo"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity",
+            "description": "Capacity"
+          },
+          "min_participants": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Participants"
+          },
+          "max_participants": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Participants"
+          },
+          "registration_open_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Open At"
+          },
+          "registration_close_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Close At"
+          },
+          "custom_fields": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Fields"
+          },
+          "form_configuration_version_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Form Configuration Version Id",
+            "description": "Published form configuration version ID. If omitted, server resolves active form for tenant."
+          },
+          "custom_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EventCustomValueInput"
+                },
+                "type": "array"
+              },
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Values",
+            "description": "Super Admin custom Event field values (separate from registration custom_fields)"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessions",
+            "description": "Agenda sessions. Each may carry `speaker` (name) and `speaker_user_id`, the speaker's global user id, which must belong to an active provider, staff member or admin of this business."
+          },
+          "event_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 30,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9_]{0,29}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Type",
+            "description": "Event Type key (see GET /api/v1/event-types). Must name an existing, active Event Type. Supplies the DEFAULT modules when 'modules' is omitted. Omit both to keep the previous (legacy) behaviour."
+          },
+          "modules": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventModulesInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Module overrides. Applied on top of the event_type defaults (or, with no event_type, on top of the event's behaviour-based modules). Only supported module names with boolean values."
+          },
+          "meals": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventMealsInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Meal options (Phase 2.6). Only allowed when modules.meals is on (from the event_type default or an explicit override); otherwise the request is rejected rather than silently enabling meals."
+          },
+          "accommodation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventAccommodationInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Accommodation options (Phase 2.7). Only allowed when modules.accommodation is on (from the event_type default or an explicit override); otherwise the request is rejected rather than silently enabling accommodation."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "pending_approval",
+              "approved",
+              "published",
+              "cancelled",
+              "completed",
+              "suspended",
+              "archived",
+              "active",
+              "inactive",
+              "needs_revision",
+              "rejected"
+            ],
+            "title": "Status",
+            "description": "Event status.",
+            "default": "draft"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "category",
+          "start_date",
+          "end_date"
+        ],
+        "title": "EventCreate",
+        "example": {
+          "category": "Fitness & Wellness",
+          "description": "Annual wellness event",
+          "enterprise_id": "550e8400-e29b-41d4-a716-446655440001",
+          "location_id": "550e8400-e29b-41d4-a716-446655440002",
+          "status": "draft",
+          "tenant_id": "550e8400-e29b-41d4-a716-446655440000",
+          "title": "Wellness Summit 2026"
+        }
+      },
+      "EventCustomValueInput": {
+        "properties": {
+          "field_id": {
+            "type": "string",
+            "title": "Field Id",
+            "description": "Custom field instance ID from form configuration"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field_id"
+        ],
+        "title": "EventCustomValueInput"
+      },
+      "EventDetailResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "tenant_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Id"
+          },
+          "enterprise_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enterprise Id"
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "subcategory": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subcategory"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tags"
+          },
+          "organiser_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organiser Name"
+          },
+          "organiser_contact": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organiser Contact"
+          },
+          "start_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Date"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Date"
+          },
+          "duration_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Type"
+          },
+          "time_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Zone"
+          },
+          "registration_cutoff": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Cutoff"
+          },
+          "primary_image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Image"
+          },
+          "gallery_images": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gallery Images"
+          },
+          "videos": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Videos"
+          },
+          "documents": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documents"
+          },
+          "delivery_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Mode"
+          },
+          "delivery_mode_display": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Mode Display",
+            "description": "In Person|Online|Hybrid"
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue"
+          },
+          "meeting_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Link"
+          },
+          "meeting_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Provider"
+          },
+          "pricing_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pricing Type",
+            "description": "Stored Event pricing type: free|paid"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "tax_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Class"
+          },
+          "ticket_types": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket Types",
+            "description": "Configured tickets. On GET /events/{id} each also carries read-only inventory: sold_count, remaining_capacity (configured capacity minus sold; null = unlimited), sold_out (configured remaining is 0) and available_quantity = min(remaining_capacity, Event seats left) — null only when both are unlimited. Advisory only; checkout re-validates."
+          },
+          "default_ticket_type_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Ticket Type Id",
+            "description": "Backend-generated id to send as ticket_type_id (quote / checkout / walk-in) for a Base-Price-only Event. Present only while the Event can sell it (positive price, valid currency, no configured ticket types); null otherwise. Never invent one client-side."
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity"
+          },
+          "min_participants": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Participants"
+          },
+          "max_participants": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Participants"
+          },
+          "registration_open_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Open At"
+          },
+          "registration_close_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Close At"
+          },
+          "custom_fields": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Fields"
+          },
+          "custom_values": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Values"
+          },
+          "form_configuration_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Form Configuration Id"
+          },
+          "form_configuration_version_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Form Configuration Version Id"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessions"
+          },
+          "event_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Type",
+            "description": "Event Type key (see GET /api/v1/event-types). Events created before Phase 2.2 (no stored type) resolve to 'other'."
+          },
+          "modules": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventModules"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Effective module configuration: the stored modules, or — for events created before Phase 2.2 — derived from what the event already does (never written back)."
+          },
+          "meals": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventMeals"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Meal configuration (Phase 2.6). enabled mirrors modules.meals; options carry stable ids and an active flag (retired options stay for history). Events with no meals resolve to enabled=false, options=[]."
+          },
+          "accommodation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventAccommodation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Accommodation configuration (Phase 2.7). enabled mirrors modules.accommodation; options carry stable ids and an active flag (retired options stay for history). Events with no accommodation resolve to enabled=false, options=[]."
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "lifecycle_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "upcoming",
+                  "ongoing",
+                  "finished"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lifecycle State",
+            "description": "Backend-derived lifecycle state based on the event's start/end date and time zone. This does not modify the workflow status."
+          },
+          "is_deleted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Deleted"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "requires_reapproval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requires Reapproval",
+            "description": "Whether event needs re-approval after restoration"
+          },
+          "last_admin_notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Admin Notes",
+            "description": "Super Admin's latest reject/request-changes message"
+          },
+          "available_seats": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available Seats",
+            "description": "Available seats (capacity - confirmed)"
+          },
+          "is_full": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Full",
+            "description": "Whether event is at capacity"
+          },
+          "registration_open": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Open",
+            "description": "Whether registration window is open"
+          },
+          "enterprise_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enterprise Name",
+            "description": "Owning enterprise short name."
+          },
+          "is_registered": {
+            "type": "boolean",
+            "title": "Is Registered",
+            "description": "True while the signed-in caller has a live registration (confirmed or attended). Always false for an anonymous request.",
+            "default": false
+          },
+          "registration_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Status",
+            "description": "The signed-in caller's own registration status: confirmed|cancelled|attended|no_show|null (never registered, or anonymous request)."
+          },
+          "is_wishlisted": {
+            "type": "boolean",
+            "title": "Is Wishlisted",
+            "description": "True while the signed-in caller has saved this event to their wishlist. Always false for an anonymous request.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "EventDetailResponse"
+      },
+      "EventMeals": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Mirrors modules.meals (the single switch). Legacy events: false."
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/MealOption"
+            },
+            "type": "array",
+            "title": "Options"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "EventMeals"
+      },
+      "EventMealsInput": {
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled",
+            "description": "Read-only mirror of modules.meals. Optional; if sent it must equal modules.meals. Use modules.meals to switch meals on or off."
+          },
+          "options": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MealOptionInput"
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "EventMealsInput",
+        "description": "Meal configuration on Event create/update. ``options`` is the desired set of ACTIVE options: options an update\ndoes not list are retired (kept with ``active: false``), never deleted. null/omitted ``options`` = no change.",
+        "example": {
+          "options": [
+            {
+              "name": "Breakfast"
+            },
+            {
+              "name": "Lunch"
+            },
+            {
+              "name": "Dinner"
+            }
+          ]
+        }
+      },
+      "EventModules": {
+        "properties": {
+          "registration": {
+            "type": "boolean",
+            "title": "Registration"
+          },
+          "tickets": {
+            "type": "boolean",
+            "title": "Tickets"
+          },
+          "sessions": {
+            "type": "boolean",
+            "title": "Sessions"
+          },
+          "check_in": {
+            "type": "boolean",
+            "title": "Check In"
+          },
+          "online_meeting": {
+            "type": "boolean",
+            "title": "Online Meeting"
+          },
+          "custom_questions": {
+            "type": "boolean",
+            "title": "Custom Questions"
+          },
+          "meals": {
+            "type": "boolean",
+            "title": "Meals"
+          },
+          "accommodation": {
+            "type": "boolean",
+            "title": "Accommodation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "registration",
+          "tickets",
+          "sessions",
+          "check_in",
+          "online_meeting",
+          "custom_questions",
+          "meals",
+          "accommodation"
+        ],
+        "title": "EventModules",
+        "description": "An Event's effective module configuration — always all eight modules.\n\nAlso reused, unchanged, as the input type for an Event Type's default_modules/allowed_modules/\nrequired_modules (app/schemas/event_type_schema.py) — extra=\"forbid\" matters there (an unknown key\nmust be a 422, not silently dropped); it is a no-op for every existing response use, which always\nconstructs this from an already-exactly-eight-key dict."
+      },
+      "EventModulesInput": {
+        "properties": {
+          "registration": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration",
+            "description": "Participants can register for the event."
+          },
+          "tickets": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tickets",
+            "description": "Ticket types / paid tickets. Cannot be disabled for a paid event."
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessions",
+            "description": "Agenda sessions. Disabling never deletes existing session data."
+          },
+          "check_in": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check In",
+            "description": "On-site check-in of registered participants."
+          },
+          "online_meeting": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Online Meeting",
+            "description": "Online meeting link. Requires delivery_mode 'online' or 'hybrid'."
+          },
+          "custom_questions": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Questions",
+            "description": "Custom registration questions."
+          },
+          "meals": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meals",
+            "description": "Meal options (configuration only for now)."
+          },
+          "accommodation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accommodation",
+            "description": "Accommodation details (configuration only for now)."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "EventModulesInput",
+        "description": "Module overrides accepted on Event create/update.\n\nPartial by design: only the modules that are sent are applied; the rest keep their value (defaults\nfrom ``event_type`` on create, the current configuration on update). Unknown module names and\nnon-boolean values (including null) are rejected.",
+        "example": {
+          "meals": false,
+          "online_meeting": true
+        }
+      },
+      "EventResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "tenant_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Id"
+          },
+          "enterprise_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enterprise Id"
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "subcategory": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subcategory"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tags"
+          },
+          "organiser_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organiser Name"
+          },
+          "organiser_contact": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organiser Contact"
+          },
+          "start_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Date"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Date"
+          },
+          "duration_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Type"
+          },
+          "time_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Zone"
+          },
+          "registration_cutoff": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Cutoff"
+          },
+          "primary_image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Image"
+          },
+          "gallery_images": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gallery Images"
+          },
+          "videos": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Videos"
+          },
+          "documents": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documents"
+          },
+          "delivery_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Mode"
+          },
+          "delivery_mode_display": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Mode Display",
+            "description": "In Person|Online|Hybrid"
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue"
+          },
+          "meeting_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Link"
+          },
+          "meeting_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Provider"
+          },
+          "pricing_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pricing Type",
+            "description": "Stored Event pricing type: free|paid"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "tax_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Class"
+          },
+          "ticket_types": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket Types",
+            "description": "Configured tickets. On GET /events/{id} each also carries read-only inventory: sold_count, remaining_capacity (configured capacity minus sold; null = unlimited), sold_out (configured remaining is 0) and available_quantity = min(remaining_capacity, Event seats left) — null only when both are unlimited. Advisory only; checkout re-validates."
+          },
+          "default_ticket_type_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Ticket Type Id",
+            "description": "Backend-generated id to send as ticket_type_id (quote / checkout / walk-in) for a Base-Price-only Event. Present only while the Event can sell it (positive price, valid currency, no configured ticket types); null otherwise. Never invent one client-side."
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity"
+          },
+          "min_participants": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Participants"
+          },
+          "max_participants": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Participants"
+          },
+          "registration_open_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Open At"
+          },
+          "registration_close_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Close At"
+          },
+          "custom_fields": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Fields"
+          },
+          "custom_values": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Values"
+          },
+          "form_configuration_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Form Configuration Id"
+          },
+          "form_configuration_version_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Form Configuration Version Id"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessions"
+          },
+          "event_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Type",
+            "description": "Event Type key (see GET /api/v1/event-types). Events created before Phase 2.2 (no stored type) resolve to 'other'."
+          },
+          "modules": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventModules"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Effective module configuration: the stored modules, or — for events created before Phase 2.2 — derived from what the event already does (never written back)."
+          },
+          "meals": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventMeals"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Meal configuration (Phase 2.6). enabled mirrors modules.meals; options carry stable ids and an active flag (retired options stay for history). Events with no meals resolve to enabled=false, options=[]."
+          },
+          "accommodation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventAccommodation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Accommodation configuration (Phase 2.7). enabled mirrors modules.accommodation; options carry stable ids and an active flag (retired options stay for history). Events with no accommodation resolve to enabled=false, options=[]."
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "lifecycle_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "upcoming",
+                  "ongoing",
+                  "finished"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lifecycle State",
+            "description": "Backend-derived lifecycle state based on the event's start/end date and time zone. This does not modify the workflow status."
+          },
+          "is_deleted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Deleted"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "requires_reapproval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requires Reapproval",
+            "description": "Whether event needs re-approval after restoration"
+          },
+          "last_admin_notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Admin Notes",
+            "description": "Super Admin's latest reject/request-changes message"
+          },
+          "available_seats": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available Seats",
+            "description": "Available seats (capacity - confirmed)"
+          },
+          "is_full": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Full",
+            "description": "Whether event is at capacity"
+          },
+          "registration_open": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Open",
+            "description": "Whether registration window is open"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "EventResponse"
+      },
+      "EventSessionCreate": {
+        "properties": {
+          "session_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Session Date",
+            "description": "Session date (YYYY-MM-DD), must be within Event start_date..end_date",
+            "examples": [
+              "2026-09-02"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "Session description / agenda information"
+          },
+          "speaker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speaker",
+            "description": "Speaker name shown to people. Filled from the account when speaker_user_id is sent without it."
+          },
+          "speaker_user_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speaker User Id",
+            "description": "The speaker's global user id (`userId` from the tenant member list, not the membership `id`). Must be an active provider, staff member or admin of the business that owns the event."
+          },
+          "speaker_bio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speaker Bio",
+            "description": "Short information about the speaker"
+          },
+          "start_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Time"
+          },
+          "end_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Time"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "meeting_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Link"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_date",
+          "title"
+        ],
+        "title": "EventSessionCreate"
+      },
+      "EventSessionUpdate": {
+        "properties": {
+          "session_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Date",
+            "description": "Session date (YYYY-MM-DD)"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "Session description / agenda information"
+          },
+          "speaker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speaker",
+            "description": "Speaker name. A different name sent without speaker_user_id removes the account link."
+          },
+          "speaker_user_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speaker User Id",
+            "description": "The speaker's global user id (`userId` from the tenant member list, not the membership `id`). Must be an active provider, staff member or admin of the business that owns the event. null removes the link; omit to leave it."
+          },
+          "speaker_bio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speaker Bio",
+            "description": "Short information about the speaker"
+          },
+          "start_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Time"
+          },
+          "end_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Time"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "meeting_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Link"
+          }
+        },
+        "type": "object",
+        "title": "EventSessionUpdate"
+      },
+      "EventTicketType": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "Ticket type ID (auto-generated if missing)"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Ticket name e.g. Early Bird, Standard"
+          },
+          "price": {
+            "type": "string",
+            "title": "Price",
+            "description": "Standard price"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency",
+            "description": "Optional currency; omitted ticket currency inherits Event.currency"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity",
+            "description": "Capacity for this ticket type"
+          },
+          "early_bird_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Early Bird Price",
+            "description": "Early-bird price"
+          },
+          "early_bird_until": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Early Bird Until",
+            "description": "Early-bird deadline"
+          },
+          "promo_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promo Price",
+            "description": "Promotional price"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "price"
+        ],
+        "title": "EventTicketType"
+      },
+      "EventUpdate": {
+        "properties": {
+          "tenant_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Id"
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "subcategory": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subcategory"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tags"
+          },
+          "organiser_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organiser Name"
+          },
+          "organiser_contact": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Organiser Contact"
+          },
+          "start_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Date"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Date"
+          },
+          "duration_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Type"
+          },
+          "time_zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Zone"
+          },
+          "registration_cutoff": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Cutoff"
+          },
+          "primary_image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Image",
+            "description": "Cover image: the `url` returned by POST /events/media (field=primary_image), or a pasted https:// link (no IP addresses, localhost or credentials). One value. null/\"\" clears it. Omit to leave unchanged."
+          },
+          "gallery_images": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gallery Images",
+            "description": "Gallery: list of `url`s from POST /events/media (field=gallery_images) or pasted https:// links — the two may be mixed in one list. Max 10 in total. Replaces the whole list; [] clears it. Omit to leave unchanged."
+          },
+          "videos": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Videos",
+            "description": "Videos: list of `url`s from POST /events/media (field=videos) or pasted links (e.g. YouTube) — the two may be mixed in one list. Max 3 in total. Replaces the whole list; [] clears it. Omit to leave unchanged."
+          },
+          "documents": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documents",
+            "description": "Documents: list of objects `{id,url,name,size,type}` (the upload response) or pasted links as a bare url or `{url, name}` — uploads and links may be mixed in one list. Max 10 in total. Links are stored as `{url, name}`. Hosted files are stored with name/size/type taken from our record, not from the request. Replaces the whole list; [] clears it. Omit to leave unchanged."
+          },
+          "delivery_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Mode"
+          },
+          "venue": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventVenue"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Venue"
+          },
+          "meeting_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Link"
+          },
+          "meeting_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Provider"
+          },
+          "pricing_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pricing Type"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "tax_class": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tax Class",
+            "description": "Tax class (GET /tax/classes): standard_product, reduced_product, professional_service, event_ticket, digital_service, tax_exempt, zero_rated"
+          },
+          "ticket_types": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket Types"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity"
+          },
+          "min_participants": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Participants"
+          },
+          "max_participants": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Participants"
+          },
+          "registration_open_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Open At"
+          },
+          "registration_close_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registration Close At"
+          },
+          "custom_fields": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Fields"
+          },
+          "custom_values": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EventCustomValueInput"
+                },
+                "type": "array"
+              },
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Values",
+            "description": "Update Super Admin custom Event field values"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessions",
+            "description": "Replaces the whole agenda. Per session: `speaker_user_id` links the speaker's account; null removes the link; omitted keeps it while `speaker` is unchanged."
+          },
+          "event_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 30,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9_]{0,29}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Type",
+            "description": "Change the Event Type (see GET /api/v1/event-types; must be an existing, active key). Never rewrites an already-configured 'modules' unless the persisted modules are incompatible with the new type (422 in that case); null/omitted = no change."
+          },
+          "modules": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventModulesInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Module overrides, merged over the current configuration (unsent modules keep their value). null/omitted = no change."
+          },
+          "meals": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventMealsInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Meal options. 'options' is the desired set of ACTIVE options: ids of retained options are kept, options no longer listed are retired (active=false, never deleted). null/omitted = no change; unrelated updates and modules updates never touch it."
+          },
+          "accommodation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EventAccommodationInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Accommodation options (Phase 2.7). 'options' is the desired set of ACTIVE options: ids of retained options are kept, options no longer listed are retired (active=false, never deleted). null/omitted = no change; unrelated updates and modules updates never touch it."
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "draft",
+                  "pending_approval",
+                  "approved",
+                  "published",
+                  "cancelled",
+                  "completed",
+                  "suspended",
+                  "archived",
+                  "active",
+                  "inactive",
+                  "needs_revision",
+                  "rejected"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "title": "EventUpdate"
+      },
+      "EventVenue": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "Venue name; required at submission when configured by the Event Form"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address",
+            "description": "Street address"
+          },
+          "city": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "City"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "country": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Country"
+          },
+          "postal_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Postal Code"
+          },
+          "latitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latitude",
+            "description": "Map latitude"
+          },
+          "longitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Longitude",
+            "description": "Map longitude"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instructions",
+            "description": "Venue instructions / how to reach"
+          },
+          "map_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Map Url",
+            "description": "Map link"
+          }
+        },
+        "type": "object",
+        "title": "EventVenue"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "MealOption": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active",
+            "description": "false = retired by the organizer: kept for history, not selectable."
+          },
+          "price": {
+            "type": "number",
+            "title": "Price",
+            "description": "Price per selection. 0 for options created before pricing existed.",
+            "default": 0
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency",
+            "description": "Resolved currency — the option's own, or the event's if unset.",
+            "default": "INR"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity",
+            "description": "Maximum selections allowed. null = unlimited."
+          },
+          "reserved_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reserved Count",
+            "description": "Confirmed/attended registrations currently holding this option. null when capacity is unlimited (not computed)."
+          },
+          "remaining_capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Capacity",
+            "description": "null = unlimited."
+          },
+          "sold_out": {
+            "type": "boolean",
+            "title": "Sold Out",
+            "default": false
+          },
+          "purchase_start_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purchase Start At"
+          },
+          "purchase_end_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purchase End At"
+          },
+          "service_start_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Start At"
+          },
+          "service_end_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service End At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "active"
+        ],
+        "title": "MealOption"
+      },
+      "MealOptionInput": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id",
+            "description": "Stable option id (letters, digits, '_' and '-'; max 64). Omit for a new option."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "description": "Label shown to attendees."
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date",
+            "description": "Optional day the meal is served (YYYY-MM-DD)."
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active",
+            "description": "false retires the option: it stays for history but can no longer be selected.",
+            "default": true
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price",
+            "description": "Price per selection. Omit/null = free (0)."
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency",
+            "description": "Omit to use the event's own currency."
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity",
+            "description": "Maximum number of attendees who may hold this option. Omit/null = unlimited."
+          },
+          "purchase_start_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purchase Start At",
+            "description": "When attendees may start selecting this option. Omit = always open."
+          },
+          "purchase_end_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purchase End At",
+            "description": "When attendees may no longer newly select this option. Omit = always open."
+          },
+          "service_start_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Start At",
+            "description": "When the meal is actually served — informational/fulfilment only."
+          },
+          "service_end_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service End At",
+            "description": "Informational/fulfilment only."
+          },
+          "reserved_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reserved Count",
+            "description": "Ignored on input — read-only, see MealOption."
+          },
+          "remaining_capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Capacity",
+            "description": "Ignored on input — read-only, see MealOption."
+          },
+          "sold_out": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sold Out",
+            "description": "Ignored on input — read-only, see MealOption."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "MealOptionInput",
+        "description": "One meal option. ``id`` is optional: send it to keep an option's identity across updates; without it the\nserver reuses the id of the existing option with the same name and date, or generates a new one.",
+        "example": {
+          "date": "2026-10-05",
+          "description": "Served 7-9am",
+          "id": "breakfast-day-1",
+          "name": "Breakfast"
+        }
+      },
+      "UnifiedCalendarEntry": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "Stable per entry: service_booking:{id} | service_slot:{service_id}:{start} | event:{id} | event_session:{event_id}:{session_id} | training:{id} (the Training's whole scheduled period) | training_session:{id} (one live session)"
+          },
+          "module": {
+            "type": "string",
+            "enum": [
+              "service",
+              "event",
+              "training"
+            ],
+            "title": "Module"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "service_appointment",
+              "service_group_slot",
+              "event",
+              "event_session",
+              "training",
+              "training_session"
+            ],
+            "title": "Kind"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "subtitle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subtitle",
+            "description": "The customer (an appointment), the event / training title (a session), or 'N booked' (a group slot)"
+          },
+          "starts_at": {
+            "type": "string",
+            "title": "Starts At",
+            "description": "ISO-8601 in the requested `timezone`"
+          },
+          "ends_at": {
+            "type": "string",
+            "title": "Ends At"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "source_timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Timezone",
+            "description": "The listing's own time zone"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "Appointment: pending_payment, confirmed, in_progress, cancellation_requested, completed, no_show, cancelled. Session: scheduled, completed, cancelled"
+          },
+          "color_key": {
+            "type": "string",
+            "title": "Color Key",
+            "description": "One of the `legend` keys"
+          },
+          "delivery_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Mode"
+          },
+          "enterprise_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enterprise Id"
+          },
+          "provider_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Id",
+            "description": "The assigned Provider (appointment), the instructor (training) or the linked speaker (event session)"
+          },
+          "provider_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Name",
+            "description": "Provider, instructor, or the event's organiser"
+          },
+          "attendees": {
+            "$ref": "#/components/schemas/CalendarAttendees"
+          },
+          "meeting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CalendarMeetingState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null for in-person entries"
+          },
+          "service_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Id"
+          },
+          "booking_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Booking Ids",
+            "description": "The bookings behind a service entry (several for a group slot)"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference",
+            "description": "Booking reference (one-to-one appointment)"
+          },
+          "customer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Name"
+          },
+          "payment_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Status"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id",
+            "description": "The event's session id, or the training's live session id"
+          },
+          "training_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Training Id"
+          },
+          "detail_path": {
+            "type": "string",
+            "title": "Detail Path",
+            "description": "GET this for the full detail (and the meeting link, for those allowed to see it)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "module",
+          "kind",
+          "starts_at",
+          "ends_at",
+          "timezone",
+          "status",
+          "color_key",
+          "attendees",
+          "detail_path"
+        ],
+        "title": "UnifiedCalendarEntry"
+      },
+      "UnifiedCalendarFeed": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UnifiedCalendarEntry"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "Always len(items): never paged"
+          },
+          "date_from": {
+            "type": "string",
+            "title": "Date From"
+          },
+          "date_to": {
+            "type": "string",
+            "title": "Date To"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "range_starts_at": {
+            "type": "string",
+            "title": "Range Starts At"
+          },
+          "range_ends_at": {
+            "type": "string",
+            "title": "Range Ends At"
+          },
+          "modules": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Modules"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "business",
+              "assigned",
+              "platform"
+            ],
+            "title": "Scope",
+            "description": "business = the Enterprise Admin's business; assigned = only the Provider's own; platform = every business (Super Admin)"
+          },
+          "legend": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarLegendItem"
+            },
+            "type": "array",
+            "title": "Legend"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "date_from",
+          "date_to",
+          "timezone",
+          "range_starts_at",
+          "range_ends_at",
+          "modules",
+          "scope",
+          "legend"
+        ],
+        "title": "UnifiedCalendarFeed"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "JWT **access token** for authenticated API requests.\n\n## Primary — Invigorate Auth (Production)\n\n1. Login: `POST https://admin.apis.invigor8.app/api/v1/auth/login`\n2. Copy: `tokens.access_token` from the response\n3. Click **Authorize** above and paste the token (Swagger adds `Bearer ` automatically)\n4. Call any protected endpoint on this marketplace API\n\n| Setting | Value |\n|---------|-------|\n| Algorithm | RS256 |\n| Issuer (`iss`) | `https://auth.invigor8.app/realms/invigorate-healthcare` |\n| Audience (`aud`) | `invigorate-api` **or** `azp=invigorate-api` |\n| JWKS | `https://auth.invigor8.app/realms/invigorate-healthcare/protocol/openid-connect/certs` |\n| User ID claim | `sub` (Keycloak user ID) |\n| App User UUID | `GET /api/v1/auth/me` on auth API (different from `sub`) |\n\n**Role claims:** `isSuperAdmin` (Platform Super Admin login → `super_admin`), `tenant_role`, `user_role`, `tenant_rbac_roles`, `tenant_permissions`\n\nSee **Authentication** → `GET /api/v1/auth/integration` for full reference.\n\n**Dual auth (same routes, no duplicate APIs):**\n- **Enterprise Admin portal** — HttpOnly cookie `access_token` (`credentials: include`)\n- **Platform Super Admin portal** — `Authorization: Bearer <access_token>` from dedicated Super Admin login\n\nBoth use the same JWT validation path (`get_current_user`). Public catalog GETs (products, services) remain unauthenticated.\n\n## Fallback — Local dev token (Testing only)\n\n`GET /api/v1/auth/dev-token` when `ENABLE_DEV_TOKEN=true` — local HS256 token, not Invigorate auth."
+      }
+    }
+  }
+}

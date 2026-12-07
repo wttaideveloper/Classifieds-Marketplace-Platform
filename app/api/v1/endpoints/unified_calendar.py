@@ -17,7 +17,8 @@ router = APIRouter(tags=["Calendar"])
 @router.get("", response_model=UnifiedCalendarFeed, summary="Unified calendar: appointments, event sessions and training sessions",
             description="Day / Week / Month views. Every entry that overlaps the local days `date_from`..`date_to` (inclusive, at most 62) in `timezone`. "
                         "Who sees what comes from the role: Enterprise Admin = the business (narrow with `enterprise_id`); Provider = only their own "
-                        "appointments and the live sessions of trainings they instruct; Super Admin = every business (narrow with `tenant_id` / "
+                        "appointments, the live sessions of trainings they instruct, and the event sessions they are the linked speaker of "
+                        "(`event_session`) with the parent event's whole period (`event`); Super Admin = every business (narrow with `tenant_id` / "
                         "`enterprise_id`). Customers get 403. Group listings (events, trainings, group service slots) are one entry per session with "
                         "attendee counts. Cancelled entries are left out unless `include_cancelled`. 422 RANGE_TOO_LONG / TOO_MANY_ENTRIES / INVALID_TIMEZONE.")
 def unified_calendar_feed(
@@ -28,7 +29,7 @@ def unified_calendar_feed(
     modules: str | None = Query(None, description="Comma separated: service,event,training. Default: all"),
     enterprise_id: UUID | None = Query(None),
     tenant_id: UUID | None = Query(None, description="Super Admin only"),
-    provider_id: UUID | None = Query(None, description="Appointments of this Provider / sessions of this instructor"),
+    provider_id: UUID | None = Query(None, description="Appointments of this Provider / sessions of this instructor or linked speaker"),
     service_id: UUID | None = Query(None),
     event_id: UUID | None = Query(None),
     training_id: UUID | None = Query(None),

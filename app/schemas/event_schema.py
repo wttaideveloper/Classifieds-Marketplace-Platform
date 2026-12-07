@@ -278,7 +278,7 @@ class EventCreate(BaseModel):
         None,
         description="Super Admin custom Event field values (separate from registration custom_fields)",
     )
-    sessions: list | None = Field(None, description="Agenda sessions")
+    sessions: list | None = Field(None, description="Agenda sessions. Each may carry `speaker` (name) and `speaker_user_id`, the speaker's global user id, which must belong to an active provider, staff member or admin of this business.")
     event_type: EventTypeInput | None = Field(
         None,
         description="Event Type key (see GET /api/v1/event-types). Must name an existing, active Event Type. "
@@ -484,7 +484,7 @@ class EventUpdate(BaseModel):
         None,
         description="Update Super Admin custom Event field values",
     )
-    sessions: list | None = None
+    sessions: list | None = Field(None, description="Replaces the whole agenda. Per session: `speaker_user_id` links the speaker's account; null removes the link; omitted keeps it while `speaker` is unchanged.")
     event_type: EventTypeInput | None = Field(
         None,
         description="Change the Event Type (see GET /api/v1/event-types; must be an existing, active key). Never "
@@ -758,11 +758,15 @@ class EventRegistrationCreate(BaseModel):
         return reject_duplicate_accommodation_selections(values)
 
 
+SPEAKER_USER_ID = "The speaker's global user id (`userId` from the tenant member list, not the membership `id`). Must be an active provider, staff member or admin of the business that owns the event."
+
+
 class EventSessionCreate(BaseModel):
     session_date: date = Field(..., description="Session date (YYYY-MM-DD), must be within Event start_date..end_date", examples=["2026-09-02"])
     title: str
     description: str | None = Field(None, description="Session description / agenda information")
-    speaker: str | None = None
+    speaker: str | None = Field(None, description="Speaker name shown to people. Filled from the account when speaker_user_id is sent without it.")
+    speaker_user_id: UUID | None = Field(None, description=SPEAKER_USER_ID)
     speaker_bio: str | None = Field(None, description="Short information about the speaker")
     start_time: str | None = None
     end_time: str | None = None
@@ -774,7 +778,8 @@ class EventSessionUpdate(BaseModel):
     session_date: date | None = Field(None, description="Session date (YYYY-MM-DD)")
     title: str | None = None
     description: str | None = Field(None, description="Session description / agenda information")
-    speaker: str | None = None
+    speaker: str | None = Field(None, description="Speaker name. A different name sent without speaker_user_id removes the account link.")
+    speaker_user_id: UUID | None = Field(None, description=SPEAKER_USER_ID + " null removes the link; omit to leave it.")
     speaker_bio: str | None = Field(None, description="Short information about the speaker")
     start_time: str | None = None
     end_time: str | None = None
@@ -788,6 +793,7 @@ class EventSessionResponse(BaseModel):
     title: str
     description: str | None = None
     speaker: str | None = None
+    speaker_user_id: str | None = None
     speaker_bio: str | None = None
     start_time: str | None = None
     end_time: str | None = None
