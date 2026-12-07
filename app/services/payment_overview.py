@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.payment_model import ExchangeRate, MerchantSettlement, Payment, ReconciliationItem, Refund, TaxRule
-from app.services import currency_service
+from app.services import currency_service, payment_policy, payment_routing
 from app.services.payment_report_service import PAID_STATES, _require_finance, _tenant_filter
 from app.utils.money import quantize, to_decimal
 
@@ -156,10 +156,26 @@ def _assigned_businesses(db: Session) -> dict[str, int]:
     return {name: int(count) for name, count in rows}
 
 
+def _paypal_mode() -> str | None:
+    if not (settings.PAYPAL_CLIENT_ID.strip() and settings.PAYPAL_CLIENT_SECRET.strip()):
+        return None
+    return "test" if settings.PAYPAL_SANDBOX else "live"
+
+
+def _plaid_mode() -> str | None:
+    """Plaid verifies the bank and Stripe moves the money, so both have to be on the same side; "unknown" when they are not."""
+    if not (settings.PLAID_CLIENT_ID.strip() and settings.PLAID_SECRET.strip()):
+        return None
+    mode = "test" if settings.PLAID_ENVIRONMENT == "sandbox" else "live"
+    stripe_mode = _mode(settings.STRIPE_SECRET_KEY, ("sk_live_", "rk_live_"), ("sk_test_", "rk_test_"))
+    return "unknown" if stripe_mode in ("test", "live") and stripe_mode != mode else mode
+
+
 def gateway_status(db: Session, request_base: str | None = None) -> dict:
     """Which gateway takes payments, and whether it is set up. Never returns a key, a secret or any part of one."""
     base = (settings.PUBLIC_API_BASE_URL.strip() or (request_base or "")).rstrip("/")
-    active = settings.PAYMENT_GATEWAY
+    policy = payment_policy.read(db)
+    active = policy["platform_gateway"]  # what payments use: the saved payment policy, else PAYMENT_GATEWAY
     razorpay_key = settings.RAZORPAY_KEY_ID
     stripe_key = settings.STRIPE_SECRET_KEY
     providers = [
@@ -171,6 +187,12 @@ def gateway_status(db: Session, request_base: str | None = None) -> dict:
          "mode": _mode(stripe_key, ("sk_live_", "rk_live_"), ("sk_test_", "rk_test_")), "webhook_secret_set": bool(settings.STRIPE_WEBHOOK_SECRET),
          "publishable_key_set": bool(settings.STRIPE_PUBLISHABLE_KEY), "webhook_url": f"{base}/api/v1/payments/webhook/stripe",
          "webhook_events": ["payment_intent.succeeded", "payment_intent.payment_failed", "payment_intent.amount_capturable_updated", "payment_intent.canceled", "refund.updated"]},
+        {"provider": "paypal", "label": "PayPal", "active": active == "paypal", "configured": payment_routing.is_configured("paypal")[0], "mode": _paypal_mode(),
+         "webhook_secret_set": bool(settings.PAYPAL_WEBHOOK_ID.strip()), "publishable_key_set": None, "webhook_url": f"{base}/api/v1/payments/webhook/paypal",
+         "webhook_events": ["PAYMENT.CAPTURE.COMPLETED", "PAYMENT.CAPTURE.DENIED"]},
+        {"provider": "plaid", "label": "Plaid (bank payments through Stripe ACH)", "active": active == "plaid", "configured": payment_routing.is_configured("plaid")[0],
+         "mode": _plaid_mode(), "webhook_secret_set": bool(settings.STRIPE_WEBHOOK_SECRET), "publishable_key_set": None,
+         "webhook_url": f"{base}/api/v1/payments/webhook/plaid", "webhook_events": ["charge.succeeded", "charge.failed"]},
         {"provider": "test", "label": "Test gateway (no money moves)", "active": active == "test", "configured": True, "mode": "test", "webhook_secret_set": True,
          "publishable_key_set": None, "webhook_url": f"{base}/api/v1/payments/webhook/test", "webhook_events": []},
     ]
@@ -181,11 +203,21 @@ def gateway_status(db: Session, request_base: str | None = None) -> dict:
     if active == "test":
         warnings.append("The test gateway is active: no real money moves." if not settings.is_production or settings.PAYMENT_ALLOW_TEST_GATEWAY else "The test gateway is active in production and will be refused.")
     elif not current["configured"]:
-        warnings.append(f"{current['label']} is selected but its keys are not set on the server.")
+        if active == "plaid":  # more than keys: the ACH switch and Stripe's key are needed too
+            warnings.append(f"{current['label']} is selected but not set up. {payment_routing.is_configured('plaid')[1]}.")
+        else:
+            warnings.append(f"{current['label']} is selected but its keys are not set on the server.")
     elif not current["webhook_secret_set"]:
-        warnings.append(f"{current['label']} has no webhook secret, so its webhooks will be refused and payments depend on the scheduled check.")
-    if active == "stripe" and not providers[1]["publishable_key_set"]:
+        missing = "webhook ID" if active == "paypal" else "webhook secret"
+        warnings.append(f"{current['label']} has no {missing}, so its webhooks will be refused and payments depend on the scheduled check.")
+    if active == "stripe" and not settings.STRIPE_PUBLISHABLE_KEY:
         warnings.append("The Stripe publishable key is not set, so the app cannot open Stripe checkout.")
+    if active == "plaid" and not settings.PLAID_COUNTRY_CODES:
+        warnings.append("PLAID_COUNTRY_CODES is not set, so customers cannot link a bank account.")
+    if active == "plaid" and not policy["saved_methods_enabled"]:
+        warnings.append("Saved payment methods are turned off in the payment policy, so customers cannot link a bank account.")
+    if active == "plaid" and current["mode"] == "unknown":
+        warnings.append("PLAID_ENVIRONMENT and the Stripe key are not both test or both live.")
     if current["mode"] == "live" and not settings.is_production:
         warnings.append("A live key is set while the server is not in production mode.")
     if current["mode"] == "test" and settings.is_production and active != "test":
@@ -197,7 +229,7 @@ def gateway_status(db: Session, request_base: str | None = None) -> dict:
     if not rules:
         warnings.append("No tax rules are set up, so every payment is untaxed.")
     return {
-        "editable": False, "edit_note": "The gateway keys are set in the server's environment, not through the API. The Super Admin can assign a configured gateway to a business with PUT /settlements/config (payment_gateway).",
+        "editable": False, "edit_note": "The gateway keys are set in the server's environment, not through the API. The Super Admin chooses the platform gateway with PUT /billing/policy (platform_gateway), and can assign a configured gateway to a business with PUT /settlements/config (payment_gateway), which applies while enterprise_gateway_selection is on in that policy.",
         "active_gateway": active, "active_mode": current["mode"], "providers": providers, "assigned_businesses": _assigned_businesses(db), "base_currency": currency_service.base_currency(),
         "exchange_rates": {"source_url": settings.EXCHANGE_RATE_API_URL, "max_age_hours": settings.EXCHANGE_RATE_MAX_AGE_HOURS, "rates_loaded": int(rates_loaded)},
         "tax": {"active_rules": int(rules)},
