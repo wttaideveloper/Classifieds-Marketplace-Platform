@@ -60,6 +60,9 @@ class Conversation(Base):
     retention_started_at = Column(DateTime, nullable=True)  # the retention period starts when the group closes
     legal_hold = Column(Boolean, default=False, nullable=False, server_default="false")
     legal_hold_reason = Column(String(500), nullable=True)
+    # who may read what was posted before they joined: from_join_date | full_history | from_date (with history_visible_from)
+    history_visibility = Column(String(20), default="from_join_date", nullable=False, server_default="from_join_date")
+    history_visible_from = Column(DateTime, nullable=True)
 
     participants = relationship(
         "ConversationParticipant",
@@ -117,6 +120,9 @@ class ConversationParticipant(Base):
     history_from = Column(DateTime, nullable=True)  # messages from before this are not theirs to see (set on accept)
     history_sharing_consent_at = Column(DateTime, nullable=True)  # a patient agreeing earlier history may be shared
     history_shared_by = Column(UUID(as_uuid=True), nullable=True)
+    custom_display_name = Column(String(120), nullable=True)  # the name this member chose for this group
+    past_access = Column(PORTABLE_JSON, nullable=True)  # [{"joined", "from", "to", "reason"}] periods still readable after leaving
+    former_at = Column(DateTime, nullable=True)  # when the last such period ended; null = nothing to read back
     muted = Column(Boolean, default=False, nullable=False, server_default="false")  # the member's own mute
     muted_until = Column(DateTime, nullable=True)
     pinned = Column(Boolean, default=False, nullable=False, server_default="false")  # pinned in the member's own list

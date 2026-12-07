@@ -7,8 +7,19 @@ from fastapi.testclient import TestClient
 from app.api.v1.endpoints.service import router
 
 
+from unittest.mock import MagicMock
+
+from app.core.catalog_access import CatalogAccess, get_catalog_access
+from app.core.dependencies import get_current_user
+from app.db.database import get_db
+
 app = FastAPI()
 app.include_router(router, prefix="/services")
+# The routes need a signed-in caller; these tests are about the routing and the (mocked) service layer, so the caller is a fixed Enterprise Admin
+_TENANT = uuid4()
+app.dependency_overrides[get_current_user] = lambda: {"id": str(uuid4()), "role": "admin", "tenant_id": str(_TENANT), "email": "admin@example.test"}
+app.dependency_overrides[get_catalog_access] = lambda: CatalogAccess("admin", _TENANT, None)
+app.dependency_overrides[get_db] = lambda: MagicMock()
 
 client = TestClient(app)
 

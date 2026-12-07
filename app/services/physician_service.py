@@ -1,0 +1,347 @@
+"""Individual physician onboarding.
+
+    draft --submit--> submitted --approve--> approved <--suspend / reinstate--> suspended
+                         |  \\--request changes--> changes_requested --submit--> submitted
+                         \\--reject--> rejected (the physician may start a new application)
+
+Approval (Super Admin only) creates the physician's one-person Enterprise (business_category 'individual_practitioner', status approved, its own tenant), so
+services, bookings, payments, invoices and settlements work unchanged. The licence is reviewed by a person: nothing here checks it against a registry.
+"""
+from __future__ import annotations
+
+import re
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import func, or_
+from sqlalchemy.orm import Session
+
+from app.models.enterprise_model import Enterprise
+from app.models.physician_model import EDITABLE, PHYSICIAN_CATEGORY, PhysicianApplication, PhysicianApplicationEvent, PhysicianCountryRule
+
+UPLOAD_PREFIX = "/api/v1/uploads/"
+REQUIRED = (("full_name", "Full name"), ("email", "Email"), ("phone", "Phone"), ("specialty", "Specialty"), ("qualification", "Qualification"),
+            ("registration_authority", "Issuing authority"), ("registration_number", "Registration number"))
+
+
+def _err(status: int, code: str, message: str, **extra) -> HTTPException:
+    return HTTPException(status_code=status, detail={"message": message, "code": code, **extra})
+
+
+def _now() -> datetime:
+    return datetime.utcnow()
+
+
+def _clean(value) -> str | None:
+    text = " ".join(str(value).split()) if value is not None else ""
+    return text or None
+
+
+def number_key(value) -> str | None:
+    return re.sub(r"[^A-Z0-9]", "", str(value or "").upper()) or None
+
+
+def _uuid(value) -> UUID:
+    try:
+        return UUID(str(value))
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=401, detail="Invalid user identity")
+
+
+# ---------------------------------------------------------------- country rules (Super Admin)
+
+def list_rules(db: Session, *, include_inactive: bool = False) -> list[PhysicianCountryRule]:
+    query = db.query(PhysicianCountryRule)
+    if not include_inactive:
+        query = query.filter(PhysicianCountryRule.active.is_(True))
+    return query.order_by(PhysicianCountryRule.country_name).all()
+
+
+def save_rule(db: Session, actor, country: str, body) -> PhysicianCountryRule:
+    if actor.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Only a Super Admin can change country rules")
+    code = (country or "").strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}", code):
+        raise _err(422, "INVALID_COUNTRY", "Use a two-letter country code, e.g. IN")
+    if body.number_pattern:
+        try:
+            re.compile(body.number_pattern)
+        except re.error:
+            raise _err(422, "INVALID_PATTERN", "number_pattern is not a valid regular expression")
+    keys = [f.key for f in body.extra_fields]
+    if len(set(keys)) != len(keys):
+        raise _err(422, "DUPLICATE_EXTRA_FIELD", "Each extra field needs its own key")
+    row = db.get(PhysicianCountryRule, code) or PhysicianCountryRule(country=code)
+    for name in ("country_name", "authority_label", "number_label", "number_pattern", "requires_expiry", "requires_license_document", "requires_identity_document", "active"):
+        setattr(row, name, getattr(body, name))
+    row.extra_fields = [f.model_dump() for f in body.extra_fields]
+    row.updated_by = str(actor.get("id"))
+    db.add(row)
+    db.commit()
+    return row
+
+
+def _active_rule(db: Session, country: str | None) -> PhysicianCountryRule | None:
+    rule = db.get(PhysicianCountryRule, country) if country else None
+    return rule if rule is not None and rule.active else None
+
+
+# ---------------------------------------------------------------- the physician's own application
+
+def _live(db: Session, user_id: UUID) -> PhysicianApplication | None:
+    return db.query(PhysicianApplication).filter(PhysicianApplication.user_id == user_id, PhysicianApplication.status != "rejected").first()
+
+
+def get_mine(db: Session, user: dict) -> PhysicianApplication | None:
+    user_id = _uuid(user.get("id"))
+    return _live(db, user_id) or (db.query(PhysicianApplication).filter(PhysicianApplication.user_id == user_id)
+                                  .order_by(PhysicianApplication.created_at.desc()).first())
+
+
+def _event(db: Session, app: PhysicianApplication, action: str, actor: dict | None, *, from_status=None, note=None) -> None:
+    db.add(PhysicianApplicationEvent(application_id=app.id, action=action, from_status=from_status, to_status=app.status,
+                                     actor_id=_uuid(actor["id"]) if actor and actor.get("id") else None, actor_role=(actor or {}).get("role") or "system", note=note))
+
+
+def _check_licence_free(db: Session, app: PhysicianApplication) -> None:
+    if not (app.country and app.registration_number_key):
+        return
+    with db.no_autoflush:                       # the unique index would otherwise answer first, with a 500
+        other = db.query(PhysicianApplication.id).filter(PhysicianApplication.country == app.country, PhysicianApplication.registration_number_key == app.registration_number_key,
+                                                         PhysicianApplication.status != "rejected", PhysicianApplication.id != app.id).first()
+    if other is not None:
+        db.rollback()                           # nothing of this request is kept
+        raise _err(409, "LICENSE_ALREADY_REGISTERED", "This registration number is already on another application")
+
+
+def save_draft(db: Session, user: dict, body) -> PhysicianApplication:
+    if user.get("role") == "super_admin":
+        raise HTTPException(status_code=403, detail="A Super Admin does not apply as a physician")
+    user_id = _uuid(user.get("id"))
+    app = _live(db, user_id)
+    if app is None:
+        app = PhysicianApplication(id=uuid4(), user_id=user_id, status="draft", full_name=_clean(user.get("name")) if "@" not in str(user.get("name") or "") else None,
+                                   email=_clean(user.get("email")), created_at=_now(), updated_at=_now())
+        db.add(app)
+        db.flush()
+        _event(db, app, "created", user)
+    elif app.status not in EDITABLE:
+        raise _err(409, "APPLICATION_NOT_EDITABLE", f"This application is {app.status} and cannot be edited")
+    data = body.model_dump(exclude_unset=True)
+    for field in ("license_document_url", "identity_document_url"):
+        url = data.get(field)
+        if url and not str(url).startswith(UPLOAD_PREFIX):
+            raise _err(422, "DOCUMENT_NOT_UPLOADED", f"{field} must be a file uploaded with POST {UPLOAD_PREFIX}")
+    country = data.get("country", app.country)
+    if country and country != app.country and _active_rule(db, country) is None:
+        raise _err(422, "COUNTRY_NOT_SUPPORTED", "Registration in this country is not open yet")
+    for field, value in data.items():
+        if field in ("registration_issued_on", "registration_expires_on", "years_experience", "country", "extra"):
+            setattr(app, field, value)
+        elif field in ("license_document_url", "identity_document_url"):
+            setattr(app, field, value or None)
+        elif field == "bio":
+            setattr(app, field, (str(value).strip() or None) if value is not None else None)
+        else:
+            setattr(app, field, _clean(value))
+    if "extra" in data and data["extra"] is not None:
+        rule = _active_rule(db, app.country)
+        allowed = {f["key"] for f in (rule.extra_fields or [])} if rule else set()
+        unknown = sorted(set(data["extra"]) - allowed)
+        if unknown:
+            raise _err(422, "UNKNOWN_EXTRA_FIELD", f"Not asked for in this country: {', '.join(unknown)}")
+        app.extra = {k: _clean(v) for k, v in data["extra"].items() if _clean(v)}
+    if "registration_number" in data or "country" in data:
+        app.registration_number_key = number_key(app.registration_number)
+    _check_licence_free(db, app)
+    app.updated_at = _now()
+    _event(db, app, "saved", user)
+    db.commit()
+    return app
+
+
+def missing_fields(db: Session, app: PhysicianApplication) -> list[dict]:
+    """Everything a submit would still refuse, as [{field, message}]."""
+    out: list[dict] = []
+    if not app.country:
+        return [{"field": "country", "message": "Choose the country you are registered in"}]
+    rule = _active_rule(db, app.country)
+    if rule is None:
+        return [{"field": "country", "message": "Registration in this country is not open yet"}]
+    for field, label in REQUIRED:
+        if not _clean(getattr(app, field)):
+            out.append({"field": field, "message": f"{label} is required"})
+    if app.email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", app.email):
+        out.append({"field": "email", "message": "Enter a valid email address"})
+    if app.registration_number and rule.number_pattern:
+        try:
+            ok = re.fullmatch(rule.number_pattern, app.registration_number) is not None
+        except re.error:
+            ok = True
+        if not ok:
+            out.append({"field": "registration_number", "message": f"{rule.number_label} is not in the expected format"})
+    today = _now().date()
+    if rule.requires_expiry and not app.registration_expires_on:
+        out.append({"field": "registration_expires_on", "message": "The registration's expiry date is required"})
+    if app.registration_expires_on and app.registration_expires_on <= today:
+        out.append({"field": "registration_expires_on", "message": "This registration has expired"})
+    if app.registration_issued_on and app.registration_issued_on > today:
+        out.append({"field": "registration_issued_on", "message": "The issue date is in the future"})
+    if app.registration_issued_on and app.registration_expires_on and app.registration_expires_on < app.registration_issued_on:
+        out.append({"field": "registration_expires_on", "message": "The expiry date is before the issue date"})
+    if rule.requires_license_document and not app.license_document_url:
+        out.append({"field": "license_document_url", "message": "Upload your registration certificate"})
+    if rule.requires_identity_document and not app.identity_document_url:
+        out.append({"field": "identity_document_url", "message": "Upload an identity document"})
+    for extra in rule.extra_fields or []:
+        if extra.get("required") and not (app.extra or {}).get(extra["key"]):
+            out.append({"field": f"extra.{extra['key']}", "message": f"{extra['label']} is required"})
+    return out
+
+
+def submit(db: Session, user: dict) -> PhysicianApplication:
+    app = _live(db, _uuid(user.get("id")))
+    if app is None:
+        raise _err(404, "NO_APPLICATION", "Save your details first")
+    app = db.query(PhysicianApplication).filter_by(id=app.id).with_for_update().first()
+    if app.status not in EDITABLE:
+        raise _err(409, "APPLICATION_NOT_EDITABLE", f"This application is {app.status}")
+    missing = missing_fields(db, app)
+    if missing:
+        raise _err(422, "APPLICATION_INCOMPLETE", "The application is not complete", errors=missing)
+    _check_licence_free(db, app)
+    before = app.status
+    app.status, app.submitted_at, app.updated_at = "submitted", _now(), _now()
+    _event(db, app, "submitted", user, from_status=before)
+    db.commit()
+    return app
+
+
+# ---------------------------------------------------------------- Super Admin review
+
+def _require_super(actor: dict) -> None:
+    if actor.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Only a Super Admin can review physician applications")
+
+
+def get_application(db: Session, application_id: UUID, *, lock: bool = False) -> PhysicianApplication:
+    query = db.query(PhysicianApplication).filter(PhysicianApplication.id == application_id)
+    app = (query.with_for_update().first() if lock else query.first())
+    if app is None:
+        raise _err(404, "APPLICATION_NOT_FOUND", "Application not found")
+    return app
+
+
+def list_applications(db: Session, actor: dict, *, status: str | None, country: str | None, q: str | None, page: int, page_size: int) -> tuple[list, int]:
+    _require_super(actor)
+    query = db.query(PhysicianApplication).filter(PhysicianApplication.status != "draft")          # a draft is the physician's own until submitted
+    if status:
+        query = query.filter(PhysicianApplication.status == status)
+    if country:
+        query = query.filter(PhysicianApplication.country == country.upper())
+    if q and q.strip():
+        like = f"%{q.strip().lower()}%"
+        query = query.filter(or_(func.lower(PhysicianApplication.full_name).like(like), func.lower(PhysicianApplication.email).like(like),
+                                 func.lower(PhysicianApplication.registration_number).like(like)))
+    total = query.count()
+    rows = query.order_by(PhysicianApplication.submitted_at.desc().nullslast(), PhysicianApplication.created_at.desc()).offset((page - 1) * page_size).limit(page_size).all()
+    return rows, total
+
+
+def _move(db: Session, app: PhysicianApplication, actor: dict, to: str, action: str, note: str | None) -> None:
+    before = app.status
+    app.status, app.reviewed_by, app.reviewed_at, app.review_note, app.updated_at = to, _uuid(actor["id"]), _now(), note, _now()
+    _event(db, app, action, actor, from_status=before, note=note)
+
+
+def request_changes(db: Session, actor: dict, application_id: UUID, reason: str) -> PhysicianApplication:
+    _require_super(actor)
+    app = get_application(db, application_id, lock=True)
+    if app.status != "submitted":
+        raise _err(409, "NOT_UNDER_REVIEW", f"This application is {app.status}")
+    _move(db, app, actor, "changes_requested", "changes_requested", reason.strip())
+    db.commit()
+    return app
+
+
+def reject(db: Session, actor: dict, application_id: UUID, reason: str) -> PhysicianApplication:
+    _require_super(actor)
+    app = get_application(db, application_id, lock=True)
+    if app.status not in ("submitted", "changes_requested"):
+        raise _err(409, "NOT_UNDER_REVIEW", f"This application is {app.status}")
+    _move(db, app, actor, "rejected", "rejected", reason.strip())
+    db.commit()
+    return app
+
+
+def approve(db: Session, actor: dict, application_id: UUID, note: str | None) -> PhysicianApplication:
+    _require_super(actor)
+    app = get_application(db, application_id, lock=True)
+    if app.status != "submitted":
+        raise _err(409, "NOT_UNDER_REVIEW", f"This application is {app.status}")
+    missing = missing_fields(db, app)                           # the licence may have expired, or the country closed, since it was submitted
+    if missing:
+        raise _err(409, "APPLICATION_NO_LONGER_VALID", "The application no longer meets the country's requirements", errors=missing)
+    if db.query(Enterprise.id).filter(func.lower(Enterprise.business_email) == app.email.lower()).first() is not None:
+        raise _err(409, "BUSINESS_EMAIL_IN_USE", "A business already uses this email address")
+    enterprise = Enterprise(id=uuid4(), tenant_id=uuid4(), business_short_name=app.full_name[:100], business_legal_name=app.full_name, business_email=app.email,
+                            business_phone=app.phone, business_description=app.bio, business_category=PHYSICIAN_CATEGORY, registration_number=app.registration_number,
+                            primary_contact_name=app.full_name, primary_contact_title=(app.specialty or "Physician")[:100], status="approved")
+    db.add(enterprise)
+    db.flush()
+    app.tenant_id, app.enterprise_id = enterprise.tenant_id, enterprise.id
+    _move(db, app, actor, "approved", "approved", (note or "").strip() or None)
+    db.commit()
+    return app
+
+
+def suspend(db: Session, actor: dict, application_id: UUID, reason: str) -> PhysicianApplication:
+    _require_super(actor)
+    app = get_application(db, application_id, lock=True)
+    if app.status != "approved":
+        raise _err(409, "NOT_APPROVED", f"This application is {app.status}")
+    _set_enterprise_status(db, app, "inactive")
+    _move(db, app, actor, "suspended", "suspended", reason.strip())
+    db.commit()
+    return app
+
+
+def reinstate(db: Session, actor: dict, application_id: UUID, note: str | None) -> PhysicianApplication:
+    _require_super(actor)
+    app = get_application(db, application_id, lock=True)
+    if app.status != "suspended":
+        raise _err(409, "NOT_SUSPENDED", f"This application is {app.status}")
+    if app.registration_expires_on and app.registration_expires_on <= _now().date():
+        raise _err(409, "LICENSE_EXPIRED", "The registration has expired. The physician must send a new one before they can be reinstated")
+    _set_enterprise_status(db, app, "approved")
+    _move(db, app, actor, "approved", "reinstated", (note or "").strip() or None)
+    db.commit()
+    return app
+
+
+def _set_enterprise_status(db: Session, app: PhysicianApplication, status: str) -> None:
+    enterprise = db.get(Enterprise, app.enterprise_id) if app.enterprise_id else None
+    if enterprise is not None:
+        enterprise.status = status
+
+
+def tenant_for_user(db: Session, user_id) -> UUID | None:
+    """The tenant of an APPROVED physician (the identity service does not know about it). A suspended physician still has theirs: what they may do is
+    decided by their enterprise's status."""
+    try:
+        uid = UUID(str(user_id))
+    except (ValueError, TypeError):
+        return None
+    row = db.query(PhysicianApplication.tenant_id).filter(PhysicianApplication.user_id == uid, PhysicianApplication.status.in_(("approved", "suspended")),
+                                                          PhysicianApplication.tenant_id.isnot(None)).first()
+    return row[0] if row else None
+
+
+# ---------------------------------------------------------------- views
+
+def view(db: Session, app: PhysicianApplication, *, history: bool = True) -> dict:
+    editable = app.status in EDITABLE
+    missing = missing_fields(db, app) if editable else []
+    events = (db.query(PhysicianApplicationEvent).filter_by(application_id=app.id).order_by(PhysicianApplicationEvent.created_at).all() if history else [])
+    return {**{c.name: getattr(app, c.name) for c in app.__table__.columns}, "can_edit": editable, "can_submit": editable and not missing, "missing": missing, "history": events}

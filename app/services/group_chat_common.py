@@ -240,8 +240,11 @@ def audit(
         actor_id = UUID(str(actor["id"])) if actor and actor.get("id") else None
     except (TypeError, ValueError):
         actor_id = None
+    names = resolve_names(db, conversation, [i for i in (actor_id, target_user_id) if i], actor) if (actor_id or target_user_id) else {}
     db.add(GroupAuditLog(
         conversation_id=conversation.id, tenant_id=conversation.tenant_id, actor_id=actor_id,
+        actor_name=(names.get(str(actor_id)) or None) if actor_id else None,
+        target_name=(names.get(str(target_user_id)) or None) if target_user_id else None,
         actor_role=(platform_role(actor) or None) if actor else "system", action=action,
         target_user_id=target_user_id, message_id=message_id, reason=(reason or None) and reason[:500],
         details=details,
@@ -266,14 +269,45 @@ def name_for_viewer(
     conversation: Conversation, viewer: ConversationParticipant, target: ConversationParticipant,
     full_names: dict[str, str | None],
 ) -> str | None:
-    """How `viewer` sees `target`. Providers see full names. In a program group a patient sees other patients by their
-    display name only (never a real name, phone or profile detail); the providers running it are named in full."""
+    """How `viewer` sees `target`: the name the member chose for this group, if they chose one. Otherwise providers see
+    full names, and in a program group a patient sees other patients by their display name only (never a real name,
+    phone or profile detail); the providers running it are named in full."""
+    if target.custom_display_name:
+        return target.custom_display_name
     full = full_names.get(str(target.user_id))
     if target.user_id == viewer.user_id:
         return full or target.display_name
     if conversation.group_kind == "program" and viewer.member_kind == "patient" and target.member_kind == "patient":
         return target.display_name or "Member"
     return full or target.display_name
+
+
+def account_name_for_viewer(
+    conversation: Conversation, viewer: ConversationParticipant, target: ConversationParticipant,
+    full_names: dict[str, str | None],
+) -> str | None:
+    """The real name behind a chosen one, for exactly the people who could already see it; None for a patient looking
+    at another patient in a program group."""
+    if (target.user_id != viewer.user_id and conversation.group_kind == "program"
+            and viewer.member_kind == "patient" and target.member_kind == "patient"):
+        return None
+    return full_names.get(str(target.user_id))
+
+
+def assert_name_free_in_context(db: Session, tenant_id, context_type: str | None, context_id, name: str, *, exclude_id=None) -> None:
+    """409 when another group of the same training or event already has this name (ignoring case and extra spaces)."""
+    if context_type not in ("training", "event") or not context_id:
+        return
+    wanted = " ".join(name.split()).casefold()
+    query = db.query(Conversation.id, Conversation.subject).filter(
+        Conversation.conversation_type == GROUP_TYPE, Conversation.is_deleted.is_(False), Conversation.tenant_id == tenant_id,
+        Conversation.context_type == context_type, Conversation.context_id == context_id,
+    )
+    for other_id, subject in query.all():
+        if other_id != exclude_id and " ".join((subject or "").split()).casefold() == wanted:
+            raise HTTPException(status_code=409, detail={
+                "code": "GROUP_NAME_DUPLICATE", "message": f"A group with this name already exists for this {context_type}",
+            })
 
 
 def clean_display_name(value: str | None) -> str | None:

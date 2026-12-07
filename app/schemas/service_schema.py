@@ -115,6 +115,7 @@ class ServiceCreate(BaseModel):
     )
     availability_status: bool = Field(default=True, description="Availability flag")
     service_status: bool | None = None
+    is_consultation: bool = Field(False, description="A medical consultation. A patient's first consultations with an individual physician are free, up to the platform's allowance")
     max_participants: int | None = None
     provider_name: str | None = None
     provider_user_id: UUID | None = Field(
@@ -186,6 +187,7 @@ class ServiceCreate(BaseModel):
             "tax_class": self.tax_class,
             "availability_schedule": schedule_payload,
             "availability_status": self.availability_status,
+            "is_consultation": self.is_consultation,
             "status": self.status,
             "service_status": self.status == "active",
             "service_type": self.service_type,
@@ -233,6 +235,7 @@ class ServiceUpdate(BaseModel):
     banner_image: str | None = None
     availability_status: bool | None = None
     service_status: bool | None = None
+    is_consultation: bool | None = None
     max_participants: int | None = None
     provider_name: str | None = None
     provider_user_id: UUID | None = Field(
@@ -345,6 +348,7 @@ class ServiceResponse(BaseModel):
     blocked_periods: list[BlockedPeriod] | None = None
     availability_status: bool
     service_status: bool | None = None
+    is_consultation: bool = False
     max_participants: int | None = None
     provider_name: str | None = None
     provider_user_id: UUID | None = None

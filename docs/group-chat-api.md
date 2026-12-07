@@ -2,6 +2,8 @@
 
 For the web and mobile developers, QA, and the clinic's compliance team. All paths start with `https://chat.wisdomtooth.tech/api/v1`. Swagger is at `/docs` (tag "Group Chat").
 
+Changes from the consolidated QA requirements (display names, history visibility, departed groups, reactions, reports) are summarised in `group-chat-qa-followup.md`.
+
 This replaces the earlier generic design in `group-chat-feature.md` wherever the two differ. That document was written before the healthcare rules (verified providers, consent, care and program groups, audit trail).
 
 Everything here is built and tested, except the items in section 11, which belong to infrastructure, the apps or legal.
@@ -26,7 +28,7 @@ There are two kinds of group:
 | Typing indicator | yes | no |
 | Reactions | off | a small set |
 | "Providers only" posting | off by default | on by default |
-| A new member sees earlier history | only if the patient agreed and the owner shares it | never |
+| A new member sees earlier history | only if the patient agreed and the owner shares it | no, unless an owner or admin turns on `history_visibility` (off by default) |
 | Appears for a patient in | the Groups tab | the Groups tab |
 
 The sizes, the 15 minute edit window and the three-admin limit are settings (section 10).
@@ -71,15 +73,16 @@ Two rules that are easy to miss:
 ### Creating and joining
 
 1. A verified provider calls `POST /groups` with a name, the kind, the link (program, appointment series, care episode or training) and, optionally, people to invite.
-2. Each invited person gets a notification. They are **not members** yet: the group does not appear in their list, and every group endpoint answers 403.
+2. Each invited person gets a notification. They are **not members** yet: the group does not appear in their list, and every group endpoint answers 403. (Someone invited **back** after leaving keeps the read-only view of what they had.)
 3. The invited person opens `GET /groups/invitations/{id}`. It shows what the group is for, who the providers are, how many people can see it, and what members can see. It shows no messages.
 4. They accept with `POST /groups/{id}/accept` and `consent: true`. Someone under 18 must also send a parent's or guardian's name and relationship. The invitation text they saw is saved as their consent record.
-5. From that moment they see messages sent **after** they joined. A line "Dr Rao added Priya" appears in the chat.
+5. From that moment they see messages sent **after** they joined, or earlier ones if the group shares history. A line "Dr Rao added Priya" appears in the chat. The person who invited them is told whether they accepted or declined.
 
 ### Leaving
 
-- Anyone can leave: `POST /groups/{id}/leave`.
-- A patient can instead withdraw consent: `POST /groups/{id}/consent/withdraw`. It has the same effect (access ends at once) and the consent record shows the withdrawal time.
+- Anyone can leave: `POST /groups/{id}/leave`. The group stays in their list, **read-only**, with what they could read up to that moment.
+- A patient can instead withdraw consent: `POST /groups/{id}/consent/withdraw`. Access ends at once: the group stays listed as consent withdrawn but nothing in it can be read (unless `GROUP_WITHDRAWN_HISTORY_ENABLED` is turned on). The consent record shows the withdrawal time.
+- Someone an admin removes reads nothing.
 - The owner must first hand the group over with `POST /groups/{id}/transfer-ownership`.
 
 ### Closing
@@ -94,17 +97,19 @@ When the program or care episode ends, an admin calls `POST /groups/{id}/close`.
 | Method | Path | Who | What it does |
 |---|---|---|---|
 | POST | /groups | verified provider, clinic admin | create a group |
-| GET | /groups | any member | my groups (the Groups tab). Filters: `kind`, `archived`, `q`, `page`, `page_size` |
+| GET | /groups | any member | my groups (the Groups tab), then the ones I left. Filters: `membership` (`all`, `active`, `left`), `kind`, `archived`, `q`, `context_type`, `context_id`, `page`, `page_size` |
+| GET | /groups/context-options | any member | the trainings and events I have groups in, for filters |
+| GET | /groups/invitations/sent | owner, admin | invitations I sent, with their status |
 | GET | /groups/{id} | member, or compliance | group details |
 | PATCH | /groups/{id} | owner, admin | change name, description, picture |
-| PATCH | /groups/{id}/settings | owner, admin | `admins_only_posting` (providers-only posting) |
-| PATCH | /groups/{id}/preferences | member | mute or pin the group for me |
+| PATCH | /groups/{id}/settings | owner, admin | `admins_only_posting` (providers-only posting), `history_visibility` |
+| PATCH | /groups/{id}/preferences | member | mute or pin the group for me; my `display_name` in it |
 | GET | /groups/invitations | anyone | my pending invitations |
 | GET | /groups/invitations/{id} | the invited person | one invitation, as shown before agreeing |
 | POST | /groups/{id}/accept | the invited person | agree and join |
 | POST | /groups/{id}/decline | the invited person | decline |
 | POST | /groups/{id}/leave | member | leave |
-| POST | /groups/{id}/consent/withdraw | member (not the owner) | take consent back (leaves at once). The owner gets 409 until the group is handed over |
+| POST | /groups/{id}/consent/withdraw | member (not the owner), or someone who left | take consent back (leaves at once). The owner gets 409 until the group is handed over |
 | POST | /groups/{id}/close | owner, admin | close (read-only, retention starts). No body needed; optional `reason` |
 | POST | /groups/{id}/reopen | owner, compliance | reopen. Body `{ "reason": "..." }`, required, 3 to 255 characters |
 
@@ -129,7 +134,8 @@ Archiving a group for yourself uses the existing `PATCH /conversations/{id}/arch
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
-| GET | /groups/{id}/messages | member | read messages. `cursor`, `limit` |
+| GET | /groups/{id}/messages | member, or a departed member | read messages. `cursor`, `limit` |
+| GET | /groups/{id}/messages/{mid}/reactions | member | who reacted |
 | POST | /groups/{id}/messages | member | send. Supports `reply_to_id`, `mentions`, `mention_all` |
 | POST | /groups/{id}/read | member | mark the group read; sends `group_read` (section 6) |
 | PATCH | /groups/{id}/messages/{mid} | the author | edit, within 15 minutes |
@@ -141,8 +147,8 @@ Archiving a group for yourself uses the existing `PATCH /conversations/{id}/arch
 | DELETE | /groups/{id}/messages/{mid}/reactions?emoji= | member | take my reaction back |
 | GET | /groups/{id}/reactions | member | which reactions are allowed |
 | GET | /groups/{id}/messages/{mid}/read-status | member | "seen by 4 of 6" |
-| GET | /groups/{id}/search?q= | member | search, only what was sent after joining |
-| GET | /groups/{id}/files | member | shared files, only after joining |
+| GET | /groups/{id}/search?q= | member, or a departed member | search, only what they may read |
+| GET | /groups/{id}/files | member, or a departed member | shared files, only what they may read |
 | POST | /groups/{id}/messages/{mid}/save-to-record | provider | save a message to a patient's clinical record |
 | GET | /groups/{id}/clinical-records | provider, compliance | messages saved to records |
 | GET | /groups/{id}/messages/{mid}/original | owner, compliance | the secure record: original text and versions |
@@ -156,9 +162,12 @@ The old generic endpoints (`GET /conversations/{id}/messages`, `PATCH` and `DELE
 | Method | Path | Who | What it does |
 |---|---|---|---|
 | GET | /groups/{id}/audit | owner, compliance | audit trail (read only) |
+| GET | /groups/{id}/audit/members | owner, compliance | the affected members, for the filter |
+| GET | /groups/reports/me, /groups/reports/me/{id} | the reporter | my reports and their status |
+| GET | /groups/reports/{id}/history | compliance | who moved a report, when, and their note |
 | POST | /groups/{id}/reports | member | report a message or the group |
 | GET | /groups/reports | compliance | reports (clinic: its own, Super Admin: all). Filters: `status`, `group_id` |
-| PATCH | /groups/reports/{id} | compliance | `reviewing`, `resolved`, `dismissed`, with a note |
+| PATCH | /groups/reports/{id} | compliance | `reviewing`, `resolved`, `dismissed`, with a `note` and a `public_summary`; allowed changes are limited (409) |
 | POST / DELETE | /groups/{id}/legal-hold | compliance | put on, or lift, a legal hold |
 | GET | /groups/compliance/groups | compliance | all groups of the clinic (or all, for the Super Admin). Details only, no messages |
 | GET | /groups/consents/me | anyone | everything I agreed to, and when I withdrew |
@@ -269,7 +278,7 @@ Show all of it before the person taps accept. When `requires_guardian_consent` i
 ```json
 { "consent": true, "display_name": "Priya S.", "guardian": { "name": "Meena Kumar", "relationship": "mother" } }
 ```
-`guardian` is only needed when the invitation says so. `display_name` is what other patients see in a program group. If it is left out, the server uses first name and the initial of the last name ("Priya S."). An email address is never accepted as a display name. The response is the group (above).
+`guardian` is only needed when the invitation says so. `display_name`, when sent, is the person's name in this group for everyone (providers also get the account name). If it is left out, the server uses first name and the initial of the last name ("Priya S."). An email address is never accepted as a display name. The response is the group (above).
 
 ### Members, as a patient sees them in a program group
 
@@ -443,7 +452,7 @@ Someone else's message, or any message in a program group seen by a patient:
   { "action": "settings_changed", "details": { "admins_only_posting": { "from": true, "to": false } }, "…": "…" }
 ], "total": 12 }
 ```
-It never contains message text. Actions logged: `group_created`, `group_updated`, `member_invited`, `invitation_cancelled`, `consent_granted`, `consent_declined`, `consent_withdrawn`, `member_removed`, `member_left`, `role_changed`, `ownership_transferred`, `owner_reassigned`, `posting_muted`, `posting_unmuted`, `settings_changed`, `group_closed`, `group_reopened`, `message_edited`, `message_retracted`, `message_hidden`, `message_pinned`, `message_unpinned`, `history_sharing_agreed`, `history_sharing_withdrawn`, `history_shared`, `report_filed`, `report_resolved`, `report_dismissed`, `report_reviewing`, `legal_hold_set`, `legal_hold_cleared`, `clinical_record_saved`, `original_viewed`. There is no route that changes or deletes an entry.
+It never contains message text. Actions logged: `group_created`, `group_updated`, `member_invited`, `invitation_cancelled`, `consent_granted`, `consent_declined`, `consent_withdrawn`, `member_removed`, `member_left`, `role_changed`, `ownership_transferred`, `owner_reassigned`, `posting_muted`, `posting_unmuted`, `settings_changed`, `group_closed`, `group_reopened`, `message_edited`, `message_retracted`, `message_hidden`, `message_pinned`, `message_unpinned`, `history_sharing_agreed`, `history_sharing_withdrawn`, `history_shared`, `report_filed`, `report_resolved`, `report_dismissed`, `report_reviewing`, `legal_hold_set`, `legal_hold_cleared`, `clinical_record_saved`, `original_viewed`, `history_visibility_changed`, `history_access_revoked`, `display_name_changed`. There is no route that changes or deletes an entry. Each entry also has `actor_name`, `target_user_name` and (report entries, compliance only) `report_description`.
 
 ### Report
 
@@ -485,7 +494,7 @@ Every payload has `conversation_id` and `conversation_type: "group"`, plus:
 | `member_removed` | someone was removed | `user_id` |
 | `member_role_changed` | admin or owner changed, ownership transferred or reassigned | `user_id`, `role` (`owner`, `admin` or `member`) |
 | `group_updated` | name, description or picture edited | `name`, `description`, `avatar_url` |
-| `group_updated` | the posting setting changed | `admins_only_posting` |
+| `group_updated` | the posting setting or the history visibility changed | `admins_only_posting` and / or `history_visibility` |
 | `group_closed` | closed | `closed_at` |
 | `group_reopened` | reopened | |
 | `typing` | care groups | `user_id`, `is_typing` |
@@ -548,7 +557,10 @@ They use the existing notification feed (`GET /users/me/notifications`) and the 
 | group_message | every active member except the sender, and except those who muted the group | a message was sent |
 | group_removed | the person removed | an admin removed them |
 | group_role_changed | the person | they became an admin, a member or the owner (`metadata.role`) |
-| group_closed, group_reopened | all active members | the group was closed or reopened |
+| group_closed, group_reopened | active members except the person who did it | the group was closed or reopened |
+| group_invitation_accepted, group_invitation_declined | the person who invited | the invitation was answered |
+| group_reaction | the message author | someone reacted |
+| group_report_status | the reporter | their report moved to reviewing, resolved or dismissed |
 | group_report_filed | the clinic's Enterprise Admins and the Super Admins | a report was filed (`metadata.report_id`) |
 
 Privacy rules that the app can rely on:
@@ -568,7 +580,7 @@ The server enforces the rules above, but a few things are the app's job:
 3. Block forwarding out of the app. There is no forward endpoint. Block screenshots where the phone allows it (`screenshots_blocked` is the hint).
 4. Do not show a patient's real name in a program group. Use the `name` the API returns.
 5. Hide the controls the person cannot use: create (patients), admin actions (members), pin (patients), reactions (care groups), typing (program groups), read-by (program groups, patients).
-6. Treat 403 on any group endpoint as "you are not in this group" and remove it from the list.
+6. Treat 403 on a group endpoint as "you cannot do this". Use `membership_status`, `history_access` and `permissions` from `GET /groups`: a departed member can read but not post. Remove a group from the list when `GET /groups` no longer returns it.
 
 
 ## 9. Verified providers
@@ -611,6 +623,8 @@ Set in the server environment. The values below are the defaults.
 | GROUP_EMERGENCY_NUMBER | 112 | shown in the emergency notice |
 | GROUP_RETENTION_DAYS | not set | how long the record is kept after a group closes (set with legal advice) |
 | GROUP_GRIEVANCE_OFFICER_NAME / _EMAIL / _PHONE | empty | returned by `GET /groups/grievance-officer` |
+| GROUP_WITHDRAWN_HISTORY_ENABLED | false | lets someone who withdrew consent read earlier history (needs a compliance decision) |
+| GROUP_LINK_GROUP / _MESSAGE / _REPORT_REVIEW / _MY_REPORT | see `group-chat-qa-followup.md` | deep links in notifications |
 
 Pending invitations count against the member limit.
 
@@ -641,16 +655,16 @@ To confirm with legal and compliance (from the specification): retention periods
 |---|---|
 | 401 | not logged in |
 | 403 | not allowed: not a member, not an admin, a patient trying a provider action, muted, providers-only posting. The `detail` says which |
-| 404 | the group, message, member or invitation does not exist, or the message is from before the person joined |
+| 404 | the group, message, member or invitation does not exist, or the message is outside what the person may read |
 | 409 | the state does not allow it: group closed, group full, owner must hand over first, already closed |
 | 422 | the input is wrong: name with a patient's name or a condition, missing link, consent not true, guardian missing for a minor, a reason is required, unknown emoji |
 
-Errors look like `{"detail": "message"}`.
+Errors look like `{"detail": "message"}`. A few have a code, `{"detail": {"code": "…", "message": "…"}}`: `GROUP_NAME_DUPLICATE`, `HISTORY_VISIBILITY_NOT_ALLOWED`, `REPORT_TRANSITION_NOT_ALLOWED`, `REPORT_NOTE_REQUIRED`.
 
 
 ## 13. Deploy
 
-1. Run the repository's full migration deployment command: `alembic upgrade heads`. The group-chat migration is `e5b2c7a9d1f3` (after `b6d1f3a8c2e4` and `d3a8f1c6e9b2`); `b3e7c1a9d5f4` follows it. The group migration adds the group columns and new tables without changing existing chats (every current participant becomes `active`).
+1. Run the repository's full migration deployment command: `alembic upgrade heads`. The group-chat migration is `e5b2c7a9d1f3` (after `b6d1f3a8c2e4` and `d3a8f1c6e9b2`); `b3e7c1a9d5f4` follows it. The QA follow-up adds `e4b8d1f6a3c9`. The group migration adds the group columns and new tables without changing existing chats (every current participant becomes `active`).
 2. Add the verified providers (section 9) and set the settings you need (section 10).
 3. Set `GROUP_GRIEVANCE_OFFICER_*` and the retention period once legal has confirmed them.
 
@@ -678,7 +692,7 @@ Errors look like `{"detail": "message"}`.
 
 - **`conversation_type`** is exactly `"direct"` (every one-to-one chat, whatever its stored type) or `"group"`. `conversation_subtype` keeps the stored type (`standard`, `preview`, `booking`, `group`). The provider list `GET /conversations/provider` is unchanged and still returns the stored type.
 - **Order:** newest `last_message_at` first, then the most recently updated; a chat with no message yet goes last.
-- **Only accepted groups.** An invitation not yet accepted, a group the person left, or one they were removed from is not listed. Pending invitations stay on `GET /groups/invitations`.
+- **Only accepted groups.** An invitation not yet accepted, a group the person left, or one they were removed from is not listed (departed groups are on `GET /groups`). Pending invitations stay on `GET /groups/invitations`.
 - **A group row follows the group's own privacy rules,** the same as `GET /groups`:
   - the last message is the newest one the caller may see: nothing from before they joined, and a retracted or admin-removed message is skipped, never shown;
   - a system line ("Priya joined") has `sender_id: null` and `sender_name: null`;

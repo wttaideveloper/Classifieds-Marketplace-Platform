@@ -382,6 +382,8 @@ def _plan_event_meals_update(event, update_data, config_changes: dict, event_cur
     modules_after = config_changes["modules"] if isinstance(config_changes.get("modules"), dict) else resolve_event_modules(event)
     enabled_after = bool(modules_after.get("meals"))
     _meals_enabled_flag_matches(meals_in, enabled_after)
+    if meals_in.option_dicts() is None:
+        return {}                                     # `options` omitted / null = no change (an empty list, by contrast, retires every option)
     try:
         options = normalize_child_currencies(meals_in.option_dicts(), event_currency, "Meal")
         stored = plan_meals_update(event, options, enabled_after=enabled_after)
@@ -427,6 +429,8 @@ def _plan_event_accommodation_update(event, update_data, config_changes: dict, e
     modules_after = config_changes["modules"] if isinstance(config_changes.get("modules"), dict) else resolve_event_modules(event)
     enabled_after = bool(modules_after.get("accommodation"))
     _accommodation_enabled_flag_matches(accommodation_in, enabled_after)
+    if accommodation_in.option_dicts() is None:
+        return {}                                     # `options` omitted / null = no change (an empty list, by contrast, retires every option)
     try:
         options = normalize_child_currencies(accommodation_in.option_dicts(), event_currency, "Accommodation")
         stored = plan_accommodation_update(event, options, enabled_after=enabled_after)

@@ -26,6 +26,7 @@ from . import (  # noqa: F401
     notification_model,
     onboarding_form_model,
     payment_model,
+    physician_model,
     product_model,
     program_model,
     program_form_config_model,

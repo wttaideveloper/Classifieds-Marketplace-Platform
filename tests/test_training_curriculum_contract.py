@@ -15,6 +15,11 @@ from app.services.response_mappers import map_training_write
 from tests.test_training_secure_content_v2 import _mock_db
 
 
+def delivery(mode):
+    """The curriculum shape named `recorded` here is delivered as `self_paced`: the schema has no `recorded` delivery mode."""
+    return "self_paced" if mode == "recorded" else mode
+
+
 def curriculum(mode):
     items = [{"id": "topic", "type": "topic", "title": "Safety", "content": "Read this", "is_mandatory": True}]
     if mode in ("physical", "hybrid"):
@@ -34,7 +39,7 @@ def curriculum(mode):
 
 @pytest.mark.parametrize("mode", ["physical", "online", "hybrid", "recorded"])
 def test_admin_create_and_read_round_trip(mode):
-    data = TrainingCreate(enterprise_id=uuid4(), title="First aid", category="Safety", delivery_mode=mode,
+    data = TrainingCreate(enterprise_id=uuid4(), title="First aid", category="Safety", delivery_mode=delivery(mode),
                           venue="Hall", sections=curriculum(mode), notes_pdf_url="https://cdn.example.com/notes.pdf",
                           documents=[{"id": "doc", "title": "Handbook", "url": "https://cdn.example.com/book.pdf", "downloadable": True}],
                           notes_documents=[{"id": "note", "url": "https://cdn.example.com/notes.pdf", "downloadable": True}])
@@ -58,7 +63,7 @@ def test_admin_create_and_read_round_trip(mode):
 @pytest.mark.parametrize("mode", ["physical", "online", "hybrid", "recorded"])
 def test_learning_shape_progress_and_no_answer_leak(mode, monkeypatch):
     payload = normalize_authoring(TrainingCreate(enterprise_id=uuid4(), title="First aid", category="Safety",
-        delivery_mode=mode, sections=curriculum(mode), venue="Hall").to_model_data())
+        delivery_mode=delivery(mode), sections=curriculum(mode), venue="Hall").to_model_data())
     training = Training(id=uuid4(), **payload)
     training.status = "published"
     monkeypatch.setattr(training_service, "_get_training_or_404", lambda *args: training)
@@ -146,7 +151,7 @@ def test_http_create_and_admin_get_have_same_curriculum(prefix, mode, monkeypatc
     monkeypatch.setattr(training_service, "get_training_by_id", lambda *args: saved[0])
     client = TestClient(app)
     payload = {"tenant_id": str(uuid4()), "enterprise_id": str(uuid4()), "title": "First Aid", "category": "Safety",
-               "delivery_mode": mode, "venue": "Hall", "sections": curriculum(mode)}
+               "delivery_mode": delivery(mode), "venue": "Hall", "sections": curriculum(mode)}
     created = client.post(f"/api/v1/{prefix}/", json=payload)
     assert created.status_code == 201, created.text
     detail = client.get(f"/api/v1/{prefix}/{created.json()['id']}")

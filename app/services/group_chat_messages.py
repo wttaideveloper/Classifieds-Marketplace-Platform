@@ -4,7 +4,8 @@ Nothing is ever permanently deleted. An edit keeps the original (`edit_history`)
 (by an admin) only takes the message out of the group: it is shown as "Message retracted" / "Message removed by admin",
 and the original stays in the secure record, readable only by the owner and compliance (every read is audited).
 
-A person only ever sees messages sent after they joined (`history_from`). A removed or non-accepted member sees none.
+Which messages a person may read is decided by group_chat_access: from when they joined (or earlier where the group
+shares history), and for someone who left, only up to then. A removed or non-accepted member sees none.
 """
 from __future__ import annotations
 
@@ -18,8 +19,9 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.chat_model import ChatAttachment, Conversation, ConversationParticipant, Message, MessageReadReceipt
-from app.models.group_chat_model import ClinicalRecordEntry, MessageReaction
+from app.models.group_chat_model import ClinicalRecordEntry, GroupReactionNotice, MessageReaction
 from app.repository import chat_repo
+from app.services import group_chat_access as access
 from app.services import group_chat_common as common
 from app.services import group_chat_notify as notify
 
@@ -58,7 +60,7 @@ def _validated_message(db: Session, conversation: Conversation, member: Conversa
         reply_to = chat_repo.get_message_by_id(db, payload.reply_to_id)
         if reply_to is None or reply_to.conversation_id != conversation.id or reply_to.is_deleted:
             raise HTTPException(status_code=404, detail="The message you are replying to was not found in this group")
-        if reply_to.hidden_kind or (member.history_from and reply_to.created_at <= member.history_from):
+        if reply_to.hidden_kind or not access.reader_for(db, conversation, member).sees(reply_to.created_at):
             raise HTTPException(status_code=400, detail="You cannot reply to that message")
 
     mentions: list[str] = []
@@ -124,13 +126,40 @@ def mark_read(db: Session, current_user: dict, conversation_id: UUID) -> dict:
     from app.services.chat_service import mark_conversation_read_service
 
     conversation = common.load_group(db, conversation_id)         # 404 for anything that is not a group
-    result = mark_conversation_read_service(db, current_user, conversation.id)
     reader = common.user_uuid(current_user)
+    before = chat_repo.get_participant(db, conversation.id, reader)
+    unread_since = (before.last_read_at or before.history_from) if before is not None else None
+    result = mark_conversation_read_service(db, current_user, conversation.id)
     stored = chat_repo.get_participant(db, conversation.id, reader)
     if stored is not None and stored.last_read_at is not None:
         result = {**result, "read_at": stored.last_read_at}         # the time that was saved, so the event and the counts agree to the microsecond
+        _record_receipts(db, conversation.id, reader, unread_since, stored.last_read_at)
     notify.emit_read(db, conversation, reader, result["read_at"])
     return result
+
+
+RECEIPTS_PER_READ = 500
+
+
+def _record_receipts(db: Session, conversation_id: UUID, user_id: UUID, since: datetime | None, read_at: datetime) -> None:
+    """When this person first read each of the newly read messages. Never fails the read itself."""
+    try:
+        query = db.query(Message.id).filter(
+            Message.conversation_id == conversation_id, Message.sender_id != user_id, Message.message_type != "system",
+            Message.is_deleted.is_(False), Message.created_at <= read_at,
+        )
+        if since is not None:
+            query = query.filter(Message.created_at > since)
+        ids = [row[0] for row in query.order_by(Message.created_at.desc()).limit(RECEIPTS_PER_READ).all()]
+        if not ids:
+            return
+        known = {r[0] for r in db.query(MessageReadReceipt.message_id)
+                 .filter(MessageReadReceipt.user_id == user_id, MessageReadReceipt.message_id.in_(ids)).all()}
+        db.add_all(MessageReadReceipt(message_id=i, user_id=user_id, read_at=read_at) for i in ids if i not in known)
+        db.commit()
+    except Exception:
+        logger.exception("could not record read receipts")
+        db.rollback()
 
 
 def send_via_generic_path(db: Session, current_user: dict, data) -> dict:
@@ -142,11 +171,14 @@ def send_via_generic_path(db: Session, current_user: dict, data) -> dict:
 
 # ---------------------------------------------------------------- rendering (the viewer decides what is shown)
 
-def _reactions_for(db: Session, message_ids: list[UUID], viewer_id: UUID):
+def _reactions_for(db: Session, message_ids: list[UUID], viewer_id: UUID, up_to: datetime | None = None):
     counts: dict[UUID, dict[str, int]] = {}
     mine: dict[UUID, list[str]] = {}
     if message_ids:
-        for r in db.query(MessageReaction).filter(MessageReaction.message_id.in_(message_ids)).all():
+        query = db.query(MessageReaction).filter(MessageReaction.message_id.in_(message_ids))
+        if up_to is not None:
+            query = query.filter(MessageReaction.created_at <= up_to)
+        for r in query.all():
             counts.setdefault(r.message_id, {})
             counts[r.message_id][r.emoji] = counts[r.message_id].get(r.emoji, 0) + 1
             if r.user_id == viewer_id:
@@ -192,13 +224,15 @@ def render_messages(db: Session, conversation: Conversation, viewer: Conversatio
         ConversationParticipant.conversation_id == conversation.id).all()}
     full = common.resolve_names(db, conversation, list({m.sender_id for m in messages} | {v.user_id for v in every.values()}), current_user)
     ids = [m.id for m in messages]
-    counts, mine = _reactions_for(db, ids, viewer.user_id)
+    view = access.reader_for(db, conversation, viewer)
+    cutoff = view.cutoff  # set for a former member: things as they were when they left
+    counts, mine = _reactions_for(db, ids, viewer.user_id, cutoff)
     reply_ids = {m.reply_to_id for m in messages if m.reply_to_id}
     quoted = {q.id: q for q in db.query(Message).filter(Message.id.in_(reply_ids)).all()} if reply_ids else {}
     receipts: dict[UUID, set[UUID]] = {}
-    show_readers = conversation.group_kind == "care"
+    show_readers = conversation.group_kind == "care" and not view.former
     # one query for the whole page: receipts of the messages whose counts or reader list will be shown
-    wanted = [m.id for m in messages if show_readers or (m.sender_id == viewer.user_id and viewer.member_kind == "provider")]
+    wanted = [m.id for m in messages if show_readers or (not view.former and m.sender_id == viewer.user_id and viewer.member_kind == "provider")]
     if wanted:
         for r in db.query(MessageReadReceipt).filter(MessageReadReceipt.message_id.in_(wanted)).all():
             receipts.setdefault(r.message_id, set()).add(r.user_id)
@@ -206,6 +240,10 @@ def render_messages(db: Session, conversation: Conversation, viewer: Conversatio
     def name(uid):
         target = every.get(uid)
         return common.name_for_viewer(conversation, viewer, target, full) if target is not None else full.get(str(uid))
+
+    def account_name(uid):
+        target = every.get(uid)
+        return common.account_name_for_viewer(conversation, viewer, target, full) if target is not None else full.get(str(uid))
 
     out = []
     for m in messages:
@@ -215,20 +253,26 @@ def render_messages(db: Session, conversation: Conversation, viewer: Conversatio
         if m.reply_to_id and m.reply_to_id in quoted:
             q = quoted[m.reply_to_id]
             q_hidden = bool(q.hidden_kind or q.is_deleted)
+            readable = view.sees(q.created_at) and (cutoff is None or not q.edited_at or q.edited_at <= cutoff)
+            preview = chat_repo.message_list_preview(q) if readable and not q_hidden else None
             quote = {"id": q.id, "sender_name": name(q.sender_id), "is_hidden": q_hidden,
-                     "preview": None if q_hidden else chat_repo.message_list_preview(q)[:120] if chat_repo.message_list_preview(q) else None}
+                     "preview": preview[:120] if preview else None}
         seen, recipient_count = _seen_by(conversation, m, members, receipts) if show_readers and m.message_type != "system" else ([], 0)
+        content, is_edited, edited_at = access.as_of(m, cutoff)
         out.append({
             "id": m.id, "conversation_id": m.conversation_id, "sender_id": m.sender_id, "sender_name": name(m.sender_id),
+            "sender_account_name": account_name(m.sender_id),
             "sender_kind": sender.member_kind if sender else None, "message_type": m.message_type,
-            "content": None if hidden or m.is_deleted else m.content,
+            "content": None if hidden or m.is_deleted else content,
             "attachment_id": None if hidden or m.is_deleted else m.attachment_id,
             "status": STATUS_BY_HIDDEN.get(hidden, "visible"), "placeholder": PLACEHOLDERS.get(hidden),
             "reply_to": quote, "mentions": [UUID(x) for x in (m.mentions or [])], "mentions_all": bool(m.mentions_all),
             "mentions_me": bool(m.mentions_all and m.sender_id != viewer.user_id) or str(viewer.user_id) in (m.mentions or []),
-            "is_edited": bool(m.is_edited), "edited_at": m.edited_at, "pinned": m.pinned_at is not None and not hidden,
+            "is_edited": is_edited, "edited_at": edited_at,
+            "pinned": m.pinned_at is not None and not hidden and (cutoff is None or m.pinned_at <= cutoff),
             "reactions": counts.get(m.id, {}), "my_reactions": mine.get(m.id, []),
-            "read_by": seen if show_readers else None, "read_summary": _read_summary(conversation, viewer, m, members, receipts),
+            "read_by": seen if show_readers else None,
+            "read_summary": _unavailable("not_a_member") if view.former else _read_summary(conversation, viewer, m, members, receipts),
             "created_at": m.created_at,
         })
     return out
@@ -240,17 +284,11 @@ def render_one(db: Session, conversation: Conversation, viewer: ConversationPart
 
 # ---------------------------------------------------------------- listing
 
-def _visible_since(member: ConversationParticipant) -> datetime | None:
-    return member.history_from
-
-
 def list_messages(db: Session, current_user: dict, conversation_id: UUID, *, cursor: str | None = None, limit: int = 50) -> dict:
     conversation = common.load_group(db, conversation_id)
-    member = common.active_member(db, conversation, current_user)
-    since = _visible_since(member)
-    query = db.query(Message).filter(Message.conversation_id == conversation.id, Message.is_deleted.is_(False))
-    if since is not None:
-        query = query.filter(Message.created_at > since)
+    view = access.reader(db, conversation, current_user)
+    member = view.member
+    query = db.query(Message).filter(Message.conversation_id == conversation.id, Message.is_deleted.is_(False), view.filter())
     if cursor:
         cursor_dt, cursor_id = chat_repo._parse_cursor(cursor)
         query = query.filter(or_(Message.created_at < cursor_dt, and_(Message.created_at == cursor_dt, Message.id < cursor_id)))
@@ -260,33 +298,41 @@ def list_messages(db: Session, current_user: dict, conversation_id: UUID, *, cur
     next_cursor = chat_repo._build_cursor(items[-1].created_at, items[-1].id) if has_more and items else None
     items.reverse()
 
-    # the "new messages" marker sits above the first message from someone else that this person has not read yet
-    unread_since = member.last_read_at or member.history_from
-    first_unread = (
-        db.query(Message.id)
-        .filter(Message.conversation_id == conversation.id, Message.is_deleted.is_(False), Message.hidden_kind.is_(None),
-                Message.sender_id != member.user_id, Message.message_type != "system",
-                *( [Message.created_at > unread_since] if unread_since is not None else [] ),
-                *( [Message.created_at > since] if since is not None else [] ))
-        .order_by(Message.created_at.asc(), Message.id.asc()).first()
-    )
-    from app.services.group_chat_service import _unread_count
+    first_unread, unread = None, 0
+    if not view.former:
+        # the "new messages" marker sits above the first message from someone else, since joining, that is not read yet
+        unread_since = member.last_read_at or member.history_from
+        first_unread = (
+            db.query(Message.id)
+            .filter(Message.conversation_id == conversation.id, Message.is_deleted.is_(False), Message.hidden_kind.is_(None),
+                    Message.sender_id != member.user_id, Message.message_type != "system", view.filter(),
+                    *([Message.created_at > unread_since] if unread_since is not None else []))
+            .order_by(Message.created_at.asc(), Message.id.asc()).first()
+        )
+        from app.services.group_chat_service import _unread_count
 
-    pinned_query = db.query(Message.id).filter(Message.conversation_id == conversation.id, Message.pinned_at.isnot(None), Message.hidden_kind.is_(None))
-    if since is not None:
-        pinned_query = pinned_query.filter(Message.created_at > since)
+        unread = _unread_count(db, conversation, member)
+
     return {
         "items": render_messages(db, conversation, member, items, current_user), "has_more": has_more, "next_cursor": next_cursor,
-        "unread_count": _unread_count(db, conversation, member), "first_unread_message_id": first_unread[0] if first_unread else None,
-        "pinned_count": pinned_query.count(),
+        "unread_count": unread, "first_unread_message_id": first_unread[0] if first_unread else None,
+        "pinned_count": _pinned_query(db, conversation, view).count(),
     }
+
+
+def _pinned_query(db: Session, conversation: Conversation, view: access.Reader):
+    query = db.query(Message).filter(
+        Message.conversation_id == conversation.id, Message.pinned_at.isnot(None), Message.hidden_kind.is_(None),
+        Message.is_deleted.is_(False), view.filter(),
+    )
+    return query.filter(Message.pinned_at <= view.cutoff) if view.cutoff is not None else query
 
 
 def _message_in_group(db: Session, conversation: Conversation, member: ConversationParticipant, message_id: UUID) -> Message:
     message = chat_repo.get_message_by_id(db, message_id)
     if message is None or message.conversation_id != conversation.id or message.is_deleted:
         raise HTTPException(status_code=404, detail="Message not found")
-    if member.history_from is not None and message.created_at <= member.history_from:
+    if not access.reader_for(db, conversation, member).sees(message.created_at):
         raise HTTPException(status_code=404, detail="Message not found")  # from before they joined
     return message
 
@@ -407,13 +453,9 @@ def pin_message(db: Session, current_user: dict, conversation_id: UUID, message_
 
 def list_pinned(db: Session, current_user: dict, conversation_id: UUID) -> dict:
     conversation = common.load_group(db, conversation_id)
-    member = common.active_member(db, conversation, current_user)
-    query = db.query(Message).filter(Message.conversation_id == conversation.id, Message.pinned_at.isnot(None), Message.hidden_kind.is_(None),
-                                     Message.is_deleted.is_(False))
-    if member.history_from is not None:
-        query = query.filter(Message.created_at > member.history_from)
-    items = query.order_by(Message.pinned_at.desc()).all()
-    return {"items": render_messages(db, conversation, member, items, current_user), "has_more": False, "next_cursor": None,
+    view = access.reader(db, conversation, current_user)
+    items = _pinned_query(db, conversation, view).order_by(Message.pinned_at.desc()).all()
+    return {"items": render_messages(db, conversation, view.member, items, current_user), "has_more": False, "next_cursor": None,
             "unread_count": 0, "first_unread_message_id": None, "pinned_count": len(items)}
 
 
@@ -442,12 +484,61 @@ def react(db: Session, current_user: dict, conversation_id: UUID, message_id: UU
     if add and existing is None:
         db.add(MessageReaction(message_id=message.id, conversation_id=conversation.id, user_id=member.user_id, emoji=emoji))
         db.commit()
+        _tell_author(db, current_user, conversation, message, member, emoji)
     elif not add and existing is not None:
         db.delete(existing)
         db.commit()
     summary = _reaction_summary(db, message, member.user_id)
     notify.emit_group(conversation.id, "reaction_updated", {"message_id": str(message.id), "reactions": summary["reactions"]})
     return summary
+
+
+def _tell_author(db: Session, current_user: dict, conversation: Conversation, message: Message, actor: ConversationParticipant, emoji: str) -> None:
+    """Once per person, message and emoji. Never for your own message, and only while the author is in the group."""
+    if message.sender_id == actor.user_id or message.message_type == "system":
+        return
+    author = common.get_member(db, conversation.id, message.sender_id)
+    if author is None or author.membership_status != "active":
+        return
+    told = db.query(GroupReactionNotice.id).filter(
+        GroupReactionNotice.message_id == message.id, GroupReactionNotice.user_id == actor.user_id, GroupReactionNotice.emoji == emoji,
+    ).first()
+    if told is not None:
+        return
+    db.add(GroupReactionNotice(message_id=message.id, user_id=actor.user_id, emoji=emoji))
+    db.commit()
+    names = common.resolve_names(db, conversation, [actor.user_id], current_user)
+    actor_name = common.name_for_viewer(conversation, author, actor, names) or "Someone"
+    notify.notify_reaction(db, conversation, message, author, actor.user_id, actor_name, emoji)
+
+
+def reaction_details(db: Session, current_user: dict, conversation_id: UUID, message_id: UUID, *, emoji: str | None = None,
+                     page: int = 1, page_size: int = 50) -> dict:
+    """Who reacted with what, named as the caller is allowed to see them. Reading it changes nothing."""
+    conversation = common.load_group(db, conversation_id)
+    member = common.active_member(db, conversation, current_user)
+    message = _message_in_group(db, conversation, member, message_id)
+    if message.hidden_kind:
+        raise HTTPException(status_code=409, detail="This message was removed")
+    counts, _mine = _reactions_for(db, [message.id], member.user_id)
+    query = db.query(MessageReaction).filter(MessageReaction.message_id == message.id)
+    if emoji:
+        query = query.filter(MessageReaction.emoji == emoji)
+    total = query.count()
+    rows = query.order_by(MessageReaction.created_at, MessageReaction.id).offset((page - 1) * page_size).limit(page_size).all()
+    names = _names_in_group(db, conversation, member, [r.user_id for r in rows], current_user)
+    return {"message_id": message.id, "counts": counts.get(message.id, {}), "total": total, "page": page, "page_size": page_size,
+            "items": [{"user_id": r.user_id, "display_name": names.get(r.user_id), "emoji": r.emoji, "reacted_at": r.created_at} for r in rows]}
+
+
+def _names_in_group(db: Session, conversation: Conversation, viewer: ConversationParticipant, user_ids: list[UUID], current_user: dict) -> dict:
+    """{user id: the name `viewer` sees}, including people who have since left."""
+    if not user_ids:
+        return {}
+    rows = {r.user_id: r for r in db.query(ConversationParticipant).filter(
+        ConversationParticipant.conversation_id == conversation.id, ConversationParticipant.user_id.in_(user_ids)).all()}
+    full = common.resolve_names(db, conversation, list(set(user_ids)), current_user)
+    return {uid: common.name_for_viewer(conversation, viewer, rows[uid], full) if uid in rows else full.get(str(uid)) for uid in set(user_ids)}
 
 
 def allowed_reactions(db: Session, current_user: dict, conversation_id: UUID) -> dict:
@@ -468,43 +559,53 @@ def read_status(db: Session, current_user: dict, conversation_id: UUID, message_
     if conversation.group_kind == "program" and member.member_kind != "provider":
         raise HTTPException(status_code=403, detail="Read status is not shown to patients in a program group")
     receipts: dict[UUID, set[UUID]] = {}
+    read_at: dict[UUID, datetime] = {}
     for r in db.query(MessageReadReceipt).filter(MessageReadReceipt.message_id == message.id).all():
         receipts.setdefault(message.id, set()).add(r.user_id)
-    seen, recipient_count = _seen_by(conversation, message, common.active_members(db, conversation.id), receipts)
+        read_at[r.user_id] = r.read_at
+    members = common.active_members(db, conversation.id)
+    seen, recipient_count = _seen_by(conversation, message, members, receipts)
+    last_read = {x.user_id: x.last_read_at for x in members}
+    names = _names_in_group(db, conversation, member, seen, current_user)
+    readers = [{"user_id": uid, "display_name": names.get(uid), "read_at": read_at.get(uid) or last_read.get(uid),
+                "read_at_is_approximate": uid not in read_at} for uid in seen]
+    readers.sort(key=lambda r: (r["read_at"] or datetime.min, str(r["user_id"])))
     return {"message_id": message.id, "seen_by_count": len(seen), "recipient_count": recipient_count,
-            "label": f"seen by {len(seen)} of {recipient_count}", "seen_by": seen}
+            "label": f"seen by {len(seen)} of {recipient_count}", "seen_by": seen, "readers": readers}
 
 
-# ---------------------------------------------------------------- search and files (only what was sent after joining)
+# ---------------------------------------------------------------- search and files (only what the caller may read)
 
 def search_messages(db: Session, current_user: dict, conversation_id: UUID, q: str, *, limit: int = 50) -> dict:
     conversation = common.load_group(db, conversation_id)
-    member = common.active_member(db, conversation, current_user)
+    view = access.reader(db, conversation, current_user)
     text = (q or "").strip()
     if len(text) < 2:
         raise HTTPException(status_code=422, detail="Type at least 2 characters to search")
+    matches = Message.content.ilike(f"%{text}%")
+    if view.cutoff is not None:  # a former member searches what was written when they left, not later edits
+        matches = or_(matches, Message.edited_at > view.cutoff)
     query = db.query(Message).filter(
         Message.conversation_id == conversation.id, Message.is_deleted.is_(False), Message.hidden_kind.is_(None),
-        Message.message_type == "text", Message.content.ilike(f"%{text}%"),
-    )
-    if member.history_from is not None:
-        query = query.filter(Message.created_at > member.history_from)
-    items = query.order_by(Message.created_at.desc()).limit(limit).all()
-    return {"items": render_messages(db, conversation, member, items, current_user), "has_more": False, "next_cursor": None,
+        Message.message_type == "text", matches, view.filter(),
+    ).order_by(Message.created_at.desc())
+    if view.cutoff is None:
+        items = query.limit(limit).all()
+    else:
+        items = [x for x in query.all() if text.casefold() in (access.as_of(x, view.cutoff)[0] or "").casefold()][:limit]
+    return {"items": render_messages(db, conversation, view.member, items, current_user), "has_more": False, "next_cursor": None,
             "unread_count": 0, "first_unread_message_id": None, "pinned_count": 0}
 
 
 def list_files(db: Session, current_user: dict, conversation_id: UUID, *, limit: int = 100) -> dict:
     conversation = common.load_group(db, conversation_id)
-    member = common.active_member(db, conversation, current_user)
+    view = access.reader(db, conversation, current_user)
     query = (
         db.query(ChatAttachment, Message)
         .join(Message, Message.id == ChatAttachment.message_id)
         .filter(ChatAttachment.conversation_id == conversation.id, ChatAttachment.is_deleted.is_(False),
-                Message.is_deleted.is_(False), Message.hidden_kind.is_(None))
+                Message.is_deleted.is_(False), Message.hidden_kind.is_(None), view.filter())
     )
-    if member.history_from is not None:
-        query = query.filter(Message.created_at > member.history_from)
     rows = query.order_by(Message.created_at.desc()).limit(limit).all()
     return {"items": [
         {"attachment_id": a.id, "message_id": m.id, "sender_id": m.sender_id, "file_name": a.file_name, "mime_type": a.mime_type,

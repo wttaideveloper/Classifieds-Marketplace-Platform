@@ -89,6 +89,9 @@ _safe_include("app.api.v1.endpoints.calendar_sync", prefix="/calendar-sync", tag
 # Platform readiness of the calendar and meeting integrations (Super Admin)
 _safe_include("app.api.v1.endpoints.integrations", prefix="/integrations", tags=["Integrations"])
 
+# Individual physicians: onboarding, country registration rules, review, free consultations
+_safe_include("app.api.v1.endpoints.physician", prefix="/physicians", tags=["Physician Onboarding"])
+
 # Payments, multi-currency, tax, invoices, refunds and merchant settlement
 from app.api.v1.endpoints.payment_module import router as payment_module_router
 api_router.include_router(payment_module_router, prefix="/billing")

@@ -93,7 +93,73 @@ def notify_closed(db: Session, conversation: Conversation, members: list[UUID], 
     )
 
 
+def _channels(conversation: Conversation) -> tuple:
+    """A care group's notifications stay inside the app: a name on a lock screen would say who is being treated."""
+    return ("in_app", "push") if previews_enabled(conversation) else ("in_app",)
+
+
+def _stamp(value: datetime | None) -> str | None:
+    return value.replace(microsecond=0).isoformat() + "Z" if value else None
+
+
+def notify_invitation_answered(
+    db: Session, conversation: Conversation, inviter: ConversationParticipant, member_id: UUID, member_name: str, *,
+    accepted: bool, at: datetime | None,
+) -> None:
+    if member_is_muted_now(inviter):
+        return
+    from app.core.config import settings
+
+    action = "accepted" if accepted else "declined"
+    group = conversation.subject or "your group"
+    notify(
+        db, category=f"group_invitation_{action}", user_ids=[inviter.user_id], title=f"Invitation {action}",
+        message=f"{member_name} {action} your invitation to {group}.",
+        metadata={"conversation_id": str(conversation.id), "group_name": conversation.subject, "member_user_id": str(member_id),
+                  "member_name": member_name, "action": action, "responded_at": _stamp(at), "entity_type": "group",
+                  "entity_id": str(conversation.id), "deep_link": settings.GROUP_LINK_GROUP.format(group_id=conversation.id)},
+        tenant_id=conversation.tenant_id, channels=_channels(conversation),
+    )
+
+
+def notify_reaction(
+    db: Session, conversation: Conversation, message: Message, author: ConversationParticipant, actor_id: UUID,
+    actor_name: str, emoji: str,
+) -> None:
+    if member_is_muted_now(author):
+        return
+    from app.core.config import settings
+    from app.repository import chat_repo
+
+    preview = (chat_repo.message_list_preview(message) or "")[:80] if previews_enabled(conversation) else ""
+    notify(
+        db, category="group_reaction", user_ids=[author.user_id], title=conversation.subject or "New reaction",
+        message=f"{actor_name} reacted {emoji} to your message" + (f": {preview}" if preview else ""),
+        metadata={"conversation_id": str(conversation.id), "group_name": conversation.subject, "message_id": str(message.id),
+                  "actor_user_id": str(actor_id), "actor_name": actor_name, "emoji": emoji, "message_preview": preview or None,
+                  "entity_type": "group_message", "entity_id": str(message.id),
+                  "deep_link": settings.GROUP_LINK_MESSAGE.format(group_id=conversation.id, message_id=message.id)},
+        tenant_id=conversation.tenant_id, channels=_channels(conversation),
+    )
+
+
+def notify_report_status(db: Session, conversation: Conversation, reporter_id: UUID, report_id: UUID, status: str) -> None:
+    from app.core.config import settings
+
+    words = {"reviewing": "is being reviewed", "resolved": "has been resolved", "dismissed": "has been reviewed and closed"}
+    notify(
+        db, category="group_report_status", user_ids=[reporter_id], title="Your report was updated",
+        message=f"Your report about {conversation.subject or 'a group'} {words[status]}.",
+        metadata={"conversation_id": str(conversation.id), "group_name": conversation.subject, "report_id": str(report_id),
+                  "status": status, "entity_type": "group_report", "entity_id": str(report_id),
+                  "deep_link": settings.GROUP_LINK_MY_REPORT.format(report_id=report_id)},
+        tenant_id=conversation.tenant_id, channels=_channels(conversation),
+    )
+
+
 def notify_report(db: Session, conversation: Conversation, recipients: list[UUID], report_id: UUID, about_message: bool) -> None:
+    from app.core.config import settings
+
     if not recipients:
         logger.warning(
             "group report %s was saved but nobody could be notified: no clinic or platform admin was found "
@@ -102,7 +168,9 @@ def notify_report(db: Session, conversation: Conversation, recipients: list[UUID
     notify(
         db, category="group_report_filed", user_ids=recipients, title="A group report needs review",
         message="A message was reported." if about_message else "A group was reported.",
-        metadata={"conversation_id": str(conversation.id), "report_id": str(report_id), "entity_type": "group"},
+        metadata={"conversation_id": str(conversation.id), "group_name": conversation.subject, "report_id": str(report_id),
+                  "entity_type": "group", "entity_id": str(conversation.id), "about": "message" if about_message else "group",
+                  "deep_link": settings.GROUP_LINK_REPORT_REVIEW.format(group_id=conversation.id, report_id=report_id)},
         tenant_id=conversation.tenant_id, channels=("in_app",),
     )
 
@@ -121,6 +189,8 @@ def sender_label(db: Session, conversation: Conversation, sender: ConversationPa
     """The sender as the group shows them: a patient by display name ("Priya S."), a provider by full name. Never an e-mail address."""
     from app.services import group_chat_common as common
 
+    if sender is not None and sender.custom_display_name:
+        return sender.custom_display_name
     full = common.resolve_names(db, conversation, [sender_id]).get(str(sender_id))
     if sender is not None and sender.member_kind == "patient":
         return sender.display_name or common.default_display_name(full) or "A member"

@@ -10,12 +10,12 @@ from app.api.v1.endpoints.product import router
 from app.db.database import Base, get_db
 from app.models.enterprise_model import Enterprise
 from app.models.location_model import EnterpriseLocation
-from app.models.product_model import Product
+from app.models.product_model import Product, ProductReview
 
 
 def test_product_provider_create_update_read_and_clear(monkeypatch):
     engine=create_engine('sqlite://',connect_args={'check_same_thread':False},poolclass=StaticPool)
-    Base.metadata.create_all(engine,tables=[Enterprise.__table__,EnterpriseLocation.__table__,Product.__table__])
+    Base.metadata.create_all(engine,tables=[Enterprise.__table__,EnterpriseLocation.__table__,Product.__table__,ProductReview.__table__])
     sessions=sessionmaker(bind=engine)
     enterprise_id=uuid4(); provider_id=uuid4()
     with sessions() as db:
@@ -25,6 +25,10 @@ def test_product_provider_create_update_read_and_clear(monkeypatch):
     def database():
         with sessions() as db: yield db
     app.dependency_overrides[get_db]=database
+    from app.core.catalog_access import CatalogAccess, get_catalog_access
+    from app.core.dependencies import get_current_user
+    app.dependency_overrides[get_current_user]=lambda: {'id':str(uuid4()),'role':'super_admin','email':'root@example.test'}
+    app.dependency_overrides[get_catalog_access]=lambda: CatalogAccess('super_admin',None,None)      # the routes need a signed-in caller
     with TestClient(app) as client:
         response=client.post('/api/v1/products/',json={'enterprise_id':str(enterprise_id),'product_name':'Product','category':'General','price':10,'provider_user_id':str(provider_id),'provider_name':'Provider'})
         assert response.status_code==201,response.text

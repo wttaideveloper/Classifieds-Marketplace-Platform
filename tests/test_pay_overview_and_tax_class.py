@@ -8,7 +8,7 @@ from app.core.config import settings
 from app.models.cart_model import Order, OrderItem
 from app.models.payment_model import ExchangeRate, Refund
 from app.models.product_model import Product
-from tests.pay_support import TENANT_A, TENANT_B, cart_order, india_gst, pay, post_rule, world  # noqa: F401
+from tests.pay_support import TENANT_A, TENANT_B, cart_order, india_gst, pay, post_rule, settleable, world  # noqa: F401
 
 OVERVIEW = "/payment-reports/overview"
 GATEWAY = "/finance/gateway-status"
@@ -16,7 +16,10 @@ GATEWAY = "/finance/gateway-status"
 
 def sale(world, user=None, total="1000", tenant=TENANT_A, **extra):
     user = user or world.people.priya
-    return pay(world, user, cart_order(world, user, total=total, tenant=tenant), **extra).json()
+    order = cart_order(world, user, total=total, tenant=tenant)
+    result = pay(world, user, order, **extra).json()
+    settleable(world, order, result)                              # delivered and cleared: only then is a payment settled
+    return result
 
 
 def setup_sales(world):
@@ -67,7 +70,11 @@ def test_open_overdue_and_failed_things_are_counted_for_attention(world):
     waiting = world.as_user(world.people.ravi).post("/payments", json={"purchase_type": "cart_order", "purchase_id": str(cart_order(world, world.people.ravi, total="400").id),
                                                                        "billing": {"country": "IN", "state": "Karnataka"}})
     assert waiting.status_code == 201
-    request = world.as_user(world.people.priya).post("/refunds", json={"payment_id": sale(world, total="700")["id"], "reason": "Changed my mind"})
+    recent = cart_order(world, world.people.priya, total="700")
+    recent_payment = pay(world, world.people.priya, recent).json()
+    recent.status, recent.delivered_at = "delivered", datetime.utcnow() - timedelta(days=1)                # a refund can only be asked for once the order shipped, and within 7 days
+    world.db.commit()
+    request = world.as_user(world.people.priya).post("/refunds", json={"payment_id": recent_payment["id"], "reason": "Changed my mind"})
     assert request.status_code == 201 and request.json()["status"] == "requested"
     world.db.query(Refund).filter_by(status="requested").update({"sla_due_at": datetime.utcnow() - timedelta(hours=1)})
     world.db.commit()

@@ -298,3 +298,24 @@ def other_heads(script_dir) -> set[str]:
         assert len(descendants) == 1, f"the Training chain branched at {node}: {descendants}"
         node = descendants[0]
     return {"a2b3c4d5e6f7", "f7a8b9c0d1e2", node}
+
+
+def children(script_dir, revision: str) -> list[str]:
+    """Revisions that come directly after `revision`, including a merge revision that lists it among its parents."""
+    out = []
+    for r in script_dir.walk_revisions():
+        parents = r.down_revision if isinstance(r.down_revision, tuple) else (r.down_revision,)
+        if revision in parents:
+            out.append(r.revision)
+    return out
+
+
+def follow_to_head(script_dir, start: str) -> str:
+    """Walks the chain from `start` to a head. It must stay linear (one child at each step); a later merge revision that joins other branches counts as a step."""
+    heads = set(script_dir.get_heads())
+    node = start
+    while node not in heads:
+        kids = children(script_dir, node)
+        assert len(kids) == 1, f"{node} became a branch point: {kids}"
+        node = kids[0]
+    return node

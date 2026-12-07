@@ -63,6 +63,9 @@ class Service(Base):
 
     service_status = Column(Boolean, default=True)
 
+    # a medical consultation: the first N with a physician are free for a patient (see app/services/physician_consultations.py)
+    is_consultation = Column(Boolean, nullable=False, default=False, server_default="false")
+
     status = Column(String(20), default="draft", nullable=False, index=True)
 
     is_deleted = Column(Boolean, default=False, nullable=False)

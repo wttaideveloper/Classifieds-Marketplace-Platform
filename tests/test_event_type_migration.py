@@ -33,7 +33,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 import event_sql_support as _sqlite_jsonb_shim  # noqa: F401
 # (event_sql_support also registers the JSONB -> JSON shim so the migration runs on SQLite)
-from event_sql_support import other_heads
+from event_sql_support import follow_to_head, other_heads
 from app.models.event_type_model import EventTypeConfig
 
 REPO = Path(__file__).resolve().parents[1]
@@ -106,8 +106,7 @@ class TestGraph:
         heads = set(script_dir.get_heads())
         assert PARENT not in heads
         assert [r.revision for r in script_dir.walk_revisions() if r.down_revision == PARENT] == [REVISION]
-        assert REVISION in heads  # this revision IS the current event-domain head
-        assert heads == {REVISION} | other_heads(script_dir)
+        assert follow_to_head(script_dir, REVISION) in heads      # later revisions (a merge, other modules) may sit on top; the chain stays linear
 
     def test_nothing_was_merged_and_history_is_untouched(self, script_dir):
         assert [r.revision for r in script_dir.walk_revisions() if isinstance(r.down_revision, tuple) and REVISION in r.down_revision] == []

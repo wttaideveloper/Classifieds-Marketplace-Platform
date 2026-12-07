@@ -5,7 +5,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from app.models.payment_model import FinanceAuditLog, Invoice, Payment, PaymentTransaction, SavedPaymentMethod, TaxTransaction
-from tests.pay_support import TENANT_A, cart_order, india_gst, pay, post_rule, world  # noqa: F401
+from tests.pay_support import TENANT_A, cart_order, india_gst, pay, post_rule, settleable, world  # noqa: F401
 
 
 def test_1_a_customer_pays_in_a_non_base_currency_with_the_converted_amount_and_tax_shown_first(world):
@@ -92,9 +92,12 @@ def test_4_full_and_partial_refunds_reverse_the_payment_and_update_the_invoice_a
 def test_5_the_settlement_report_reconciles_one_to_one_with_the_payments_and_refunds(world):
     india_gst(world)
     priya, ravi, asha, root = world.people.priya, world.people.ravi, world.people.asha, world.people.root
-    a = pay(world, priya, cart_order(world, priya, total="1000")).json()
-    pay(world, ravi, cart_order(world, ravi, total="2000"), currency="USD")
-    pay(world, ravi, cart_order(world, ravi, total="3000"))
+    orders = [cart_order(world, priya, total="1000"), cart_order(world, ravi, total="2000"), cart_order(world, ravi, total="3000")]
+    a = pay(world, priya, orders[0]).json()
+    b = pay(world, ravi, orders[1], currency="USD").json()
+    c = pay(world, ravi, orders[2]).json()
+    for order, made in zip(orders, (a, b, c)):
+        settleable(world, order, made)                              # delivered and cleared: only then is a payment settled
     world.as_user(asha).post("/refunds", json={"payment_id": a["id"], "amount": "236"})
 
     settled = world.as_user(root).post("/settlements/run", json={"tenant_id": str(TENANT_A)}).json()["settlement"]
@@ -138,7 +141,9 @@ def test_every_financial_change_leaves_a_trail(world):
     root, asha, priya = world.people.root, world.people.asha, world.people.priya
     world.as_user(root).post("/currencies/rates", json={"quote_currency": "USD", "rate": "0.0125"})
     world.as_user(asha).put("/settlements/config", json={"schedule": "daily"})
-    payment = pay(world, priya, cart_order(world, priya)).json()
+    order = cart_order(world, priya)
+    payment = pay(world, priya, order).json()
+    settleable(world, order, payment)
     world.as_user(asha).post("/refunds", json={"payment_id": payment["id"], "amount": "100"})
     world.as_user(root).post("/settlements/run", json={"tenant_id": str(TENANT_A), "force": True})
 

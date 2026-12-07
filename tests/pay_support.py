@@ -201,3 +201,17 @@ def pay(w, user, purchase, *, token="tok_success", currency=None, country="IN", 
         return created
     payment_id = created.json()["payment"]["id"]
     return w.as_user(user).post(f"/payments/{payment_id}/verify", json={"test_token": token})
+
+
+def settleable(w, order, payment) -> None:
+    """Makes a paid cart order eligible for settlement: delivered a while ago, and its funds cleared (both are required before a payment is settled)."""
+    from datetime import datetime, timedelta
+
+    from app.models.payment_model import PaymentEvidence
+
+    payment_id = UUID(payment["id"] if isinstance(payment, dict) else str(payment.id))
+    order.status, order.delivered_at = "delivered", datetime.utcnow() - timedelta(days=8)
+    if w.db.get(PaymentEvidence, payment_id) is None:
+        w.db.add(PaymentEvidence(payment_id=payment_id, clearing_status="cleared", cleared_at=datetime.utcnow() - timedelta(days=8), source="gateway_report",
+                                 reference="test-clearing-evidence"))
+    w.db.commit()

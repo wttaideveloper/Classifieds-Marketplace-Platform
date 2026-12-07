@@ -122,9 +122,7 @@ class TestCustomerRegistrationForm:
         with (
             patch("app.repository.event_repo.get_event_by_id", return_value=event),
             patch(
-                "app.services.event_form_config_service.get_event_form_configuration_service"
-                if False else
-                "app.api.v1.endpoints.event.get_event_form_configuration_service",
+                "app.services.event_form_config_service.get_event_form_configuration_service",     # the endpoint imports it when called
                 return_value=self.FORM_RESP,
             ),
         ):
@@ -177,8 +175,7 @@ class TestCustomerRegistrationForm:
         """Without auth override in production mode → 401."""
         _reset()  # no user override
         from app.core.config import settings
-        monkeypatch.setattr(settings, "is_production", True)
-        monkeypatch.setattr(settings, "ENABLE_DEV_TOKEN", False)
+        monkeypatch.setattr(settings, "ENABLE_DEV_TOKEN", False)      # (is_production is a read-only property; with the dev token off, a request with no token is refused)
         app.dependency_overrides[get_db] = lambda: MagicMock()
         tc = TestClient(app, raise_server_exceptions=False)
         resp = tc.get(f"/api/v1/events/{uuid4()}/registration-form")
@@ -203,7 +200,7 @@ class TestCustomerRegistrationForm:
         with (
             patch("app.repository.event_repo.get_event_by_id", return_value=event),
             patch(
-                "app.api.v1.endpoints.event.get_event_form_configuration_service",
+                "app.services.event_form_config_service.get_event_form_configuration_service",     # the endpoint imports it when called
                 return_value=self.FORM_RESP,
             ),
         ):

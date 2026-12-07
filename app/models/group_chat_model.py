@@ -32,6 +32,8 @@ class GroupAuditLog(Base):
     actor_role = Column(String(20), nullable=True)  # the platform role (admin, provider, customer, super_admin) or "system"
     action = Column(String(40), nullable=False, index=True)
     target_user_id = Column(UUID(as_uuid=True), nullable=True)
+    actor_name = Column(String(255), nullable=True)  # as they were when it happened, so a departed member stays named
+    target_name = Column(String(255), nullable=True)
     message_id = Column(UUID(as_uuid=True), nullable=True)
     reason = Column(String(500), nullable=True)
     details = Column(PORTABLE_JSON, nullable=True)  # what changed (before / after); never message text of a health nature
@@ -70,7 +72,8 @@ class GroupReport(Base):
     reason = Column(String(40), nullable=False)
     details = Column(String(1000), nullable=True)
     status = Column(String(12), default="open", nullable=False, index=True)  # open | reviewing | resolved | dismissed
-    resolution_note = Column(String(1000), nullable=True)
+    resolution_note = Column(String(1000), nullable=True)  # internal to reviewers
+    public_summary = Column(String(500), nullable=True)  # what the reporter is told
     resolved_by = Column(UUID(as_uuid=True), nullable=True)
     resolved_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
@@ -87,6 +90,20 @@ class MessageReaction(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     __table_args__ = (UniqueConstraint("message_id", "user_id", "emoji", name="uq_group_reaction_message_user_emoji"),)
+
+
+class GroupReactionNotice(Base):
+    """A reaction the author has been told about, so taking it back and adding it again does not tell them twice."""
+
+    __tablename__ = "group_reaction_notices"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    message_id = Column(UUID(as_uuid=True), nullable=False)
+    user_id = Column(UUID(as_uuid=True), nullable=False)
+    emoji = Column(String(16), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (UniqueConstraint("message_id", "user_id", "emoji", name="uq_group_reaction_notice"),)
 
 
 class VerifiedProvider(Base):

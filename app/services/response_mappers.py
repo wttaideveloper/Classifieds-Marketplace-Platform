@@ -721,6 +721,7 @@ def _service_base_fields(service: Service) -> dict:
         "blocked_periods": getattr(service, "blocked_periods", None),
         "availability_status": service.availability_status,
         "service_status": service.service_status,
+        "is_consultation": bool(getattr(service, "is_consultation", False)),
         "max_participants": service.max_participants,
         "provider_name": service.provider_name,
         "provider_user_id": service.provider_user_id,

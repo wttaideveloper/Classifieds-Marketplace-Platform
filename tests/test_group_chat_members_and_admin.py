@@ -233,13 +233,14 @@ def test_a_removed_person_can_be_invited_again(world, program):
 
 # --- leaving ------------------------------------------------------------------------------------------------------
 
-def test_anyone_can_leave_and_loses_access(world, program):
+def test_anyone_can_leave_and_keeps_only_read_access(world, program):
     p = world.people
 
     resp = world.as_user(p.priya).post(f"{API}/{program['id']}/leave")
 
     assert resp.status_code == 200 and resp.json()["status"] == "left"
-    assert world.as_user(p.priya).get(f"{API}/{program['id']}/messages").status_code == 403
+    assert world.as_user(p.priya).get(f"{API}/{program['id']}/messages").status_code == 200  # up to leaving, read-only
+    assert say(world, p.priya, program["id"], "still here?").status_code == 403
     assert ("rooms", p.priya["id"], "leave", program["id"]) in world.events
     assert any("left" in t for t in texts(messages_of(world, p.ravi, program["id"])))
     assert "member_left" in audit_actions(world, program["id"])

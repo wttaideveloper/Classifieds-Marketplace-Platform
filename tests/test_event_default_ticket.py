@@ -330,11 +330,12 @@ def test_walk_in_uses_the_default_ticket_with_the_existing_payment_rules(env):
 def test_migration_is_additive_nullable_and_chains_onto_the_event_head():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
+    from event_sql_support import follow_to_head
 
     script_dir = ScriptDirectory.from_config(Config("alembic.ini"))
     revision = script_dir.get_revision("e1f4a7c9b3d5")
     assert revision.down_revision == "c4d8e9f1a2b3"
-    assert "e1f4a7c9b3d5" in script_dir.get_heads()
+    assert follow_to_head(script_dir, "e1f4a7c9b3d5") in script_dir.get_heads()  # later revisions may sit on top; the chain stays linear
     import inspect
     import importlib.util
     spec = importlib.util.spec_from_file_location("m", revision.path)

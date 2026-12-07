@@ -47,6 +47,8 @@ class ServiceBooking(Base):
     amount = Column(Float, nullable=False, default=0)
     currency = Column(String(3))
     paid_at = Column(DateTime)
+    free_consultation = Column(Boolean, nullable=False, default=False, server_default="false")   # one of the patient's free consultations with this physician
+    free_consultation_number = Column(Integer)                        # 1st, 2nd ... of the allowance
     hold_expires_at = Column(DateTime)                               # an unpaid booking holds its place until then
 
     notes = Column(Text)

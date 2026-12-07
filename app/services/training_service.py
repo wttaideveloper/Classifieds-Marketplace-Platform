@@ -125,7 +125,7 @@ def create_training_service(db: Session, data, current_user: dict | None = None,
         create_status = "draft"
     payload["status"] = create_status
     if own_tenant:
-        payload["tenant_id"] = own_tenant                     # the caller's own business (= the enterprise's, checked above), whatever the body said
+        payload["tenant_id"] = UUID(str(own_tenant))          # the caller's own business (= the enterprise's, checked above), whatever the body said
     elif not payload.get("tenant_id"):
         ent = db.query(Enterprise).filter(Enterprise.id == payload["enterprise_id"]).first()
         if ent and ent.tenant_id:
