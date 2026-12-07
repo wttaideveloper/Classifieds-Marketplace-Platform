@@ -129,6 +129,16 @@ def resolve_auth_tenant_id_with_db(
         except (ValueError, TypeError):
             pass
 
+    # an approved individual physician: their one-person business was created here, so the identity service does not know it
+    try:
+        from app.services.physician_service import tenant_for_user
+
+        physician_tenant = tenant_for_user(db, current_user.get("id")) if current_user else None
+        if physician_tenant:
+            return str(physician_tenant)
+    except Exception:
+        pass
+
     # WebAuth sessions sometimes carry tenant_slug without a UUID claim
     tenant_slug = current_user.get("tenant_slug") if current_user else None
     if tenant_slug and hasattr(Enterprise, "slug"):

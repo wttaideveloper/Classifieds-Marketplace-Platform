@@ -19,7 +19,7 @@ from app.services import (
 )
 from tests.event_sql_support import client_for, reset_overrides
 from tests.test_training_workflow_notifications import (  # noqa: F401  (world is a fixture, used by name)
-    LEARNER, OWNER, OWNER_2, SUPER_ADMIN, TENANT, TENANT_USERS, feed, learner_user, make_training, owner_actor,
+    LEARNER, OWNER, OWNER_2, PLATFORM_TENANT, SUPER_ADMIN, TENANT, TENANT_USERS, feed, learner_user, make_training, owner_actor,
     super_admin_actor, world,
 )
 
@@ -71,17 +71,18 @@ def test_with_no_credentials_at_all_nothing_is_requested(monkeypatch, http_calls
 @pytest.fixture
 def seen(monkeypatch, world):
     """Resolvers that record the token they were handed (and still return the shared test fixtures)."""
-    tokens = {"tenants": [], "users": []}
+    tokens = {"super_admins": [], "users": []}
 
-    def tenants(access_token=None):
-        tokens["tenants"].append(access_token)
-        return [{"id": str(t)} for t in TENANT_USERS]
+    def super_admins(access_token=None):
+        tokens["super_admins"].append(access_token)
+        return TENANT_USERS[PLATFORM_TENANT]
 
     def users(tenant_id, access_token=None):
         tokens["users"].append(access_token)
         return TENANT_USERS.get(tenant_id, [])
 
-    monkeypatch.setattr(resolvers, "list_tenants", tenants)
+    monkeypatch.setattr(resolvers, "list_super_admins", super_admins)
+    monkeypatch.setattr(resolvers, "fetch_tenant_me_profile", lambda token: None)  # no call to a real identity service
     monkeypatch.setattr(resolvers, "list_tenant_users", users)
     return tokens
 
@@ -90,7 +91,7 @@ def test_submission_looks_up_super_admins_with_the_callers_token(world, seen):
     tid = make_training(world, status="draft")
     with world.sessions() as db:
         service.update_training_status_service(db, tid, "pending_approval", owner_actor, access_token="tok-owner")
-    assert seen["tenants"] and set(seen["tenants"]) == {"tok-owner"} and set(seen["users"]) == {"tok-owner"}
+    assert seen["super_admins"] and set(seen["super_admins"]) == {"tok-owner"}
     assert feed(world, SUPER_ADMIN, "training_submitted")
 
 
@@ -116,7 +117,7 @@ def test_without_a_token_the_lookups_are_called_exactly_as_before(world, seen):
     tid = make_training(world, status="draft")
     with world.sessions() as db:
         service.update_training_status_service(db, tid, "pending_approval", owner_actor)
-    assert set(seen["tenants"]) == {None} and set(seen["users"]) == {None}
+    assert set(seen["super_admins"]) == {None}
 
 
 @pytest.fixture

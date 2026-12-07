@@ -1,5 +1,5 @@
 """Group chat request / response shapes. The contract is explained in docs/group-chat-api.md."""
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
@@ -97,8 +97,26 @@ class GroupUpdate(BaseModel):
     _avatar = field_validator("avatar_url")(_check_avatar_url)
 
 
+HistoryVisibility = Literal["from_join_date", "full_history", "from_date"]
+
+
 class GroupSettingsUpdate(BaseModel):
-    admins_only_posting: bool = Field(..., description="true: only providers can post (announcements).")
+    admins_only_posting: bool | None = Field(None, description="true: only providers can post (announcements).")
+    history_visibility: HistoryVisibility | None = Field(
+        None, description="Program groups only. What members may read from before they joined: from_join_date (nothing, the "
+                          "default), full_history, or from_date (send history_visible_from).")
+    history_visible_from: datetime | None = Field(None, description="With from_date: the earliest message members may read (UTC).")
+    reason: str | None = Field(None, max_length=255, description="Recorded in the audit trail with a history change.")
+
+    @model_validator(mode="after")
+    def _something_to_change(self):
+        if self.admins_only_posting is None and self.history_visibility is None:
+            raise ValueError("Send admins_only_posting and / or history_visibility")
+        if (self.history_visibility == "from_date") != (self.history_visible_from is not None):
+            raise ValueError("history_visible_from is required with from_date, and only with from_date")
+        if self.history_visible_from is not None and self.history_visible_from.tzinfo is not None:
+            self.history_visible_from = self.history_visible_from.astimezone(timezone.utc).replace(tzinfo=None)
+        return self
 
 
 class InviteMembers(BaseModel):
@@ -177,6 +195,7 @@ class GroupPreferences(BaseModel):
     muted: bool | None = Field(None, description="Mute notifications for this group (never removes access).")
     muted_until: datetime | None = None
     pinned: bool | None = Field(None, description="Pin the group in your own list.")
+    display_name: str | None = Field(None, max_length=120, description="My name in this group. An empty string goes back to my account name.")
 
 
 class SendGroupMessage(BaseModel):
@@ -208,7 +227,8 @@ class ReportCreate(BaseModel):
 
 class ReportResolve(BaseModel):
     status: Literal["reviewing", "resolved", "dismissed"]
-    note: str | None = Field(None, max_length=1000)
+    note: str | None = Field(None, max_length=1000, description="Internal to reviewers. Required to reopen a resolved or dismissed report.")
+    public_summary: str | None = Field(None, max_length=500, description="What the reporter is told. Without it they get a standard sentence.")
 
 
 class LegalHold(BaseModel):
@@ -286,6 +306,8 @@ class GroupPermissions(BaseModel):
     can_set_legal_hold: bool = Field(..., description="Compliance only.")
     can_report: bool
     can_mute_group: bool = Field(..., description="Mute notifications or pin the group for myself (PATCH /groups/{id}/preferences).")
+    can_read_history: bool = Field(False, description="Messages, search, pins and files can be read (a member, or a former member with history).")
+    can_change_history_visibility: bool = Field(False, description="Owner or admin of an open program group.")
 
 
 class GroupResponse(BaseModel):
@@ -324,6 +346,16 @@ class GroupResponse(BaseModel):
     retention_started_at: datetime | None = None
     retention_until: datetime | None = None
     legal_hold: bool = False
+    history_visibility: HistoryVisibility = "from_join_date"
+    history_visible_from: datetime | None = None
+    membership_status: Literal["active", "left"] | None = Field(None, description="The caller's: left covers withdrawn consent too. null for compliance.")
+    consent_status: Literal["granted", "withdrawn"] | None = None
+    left_at: datetime | None = Field(None, description="When the caller left. Nothing after this is visible to them.")
+    withdrawn_at: datetime | None = None
+    history_access: Literal["member", "read_only", "none"] | None = Field(
+        None, description="none: listed only (consent withdrawn while read-back is not enabled).")
+    has_pending_invitation: bool = Field(False, description="A former member who has been invited back and not answered.")
+    my_display_name: str | None = Field(None, description="The name the caller chose for this group, if any.")
 
 
 class GroupListResponse(BaseModel):
@@ -333,7 +365,9 @@ class GroupListResponse(BaseModel):
 
 class MemberResponse(BaseModel):
     user_id: UUID
-    name: str | None = Field(None, description="Full name for providers; a display name for patients where privacy applies.")
+    name: str | None = Field(None, description="The name to show: the one chosen for this group, else the full name (providers) or display name (patients, where privacy applies).")
+    display_name: str | None = Field(None, description="The name the member chose for this group; null if they did not.")
+    account_name: str | None = Field(None, description="The account name, for the people allowed to see it; null for patient-to-patient in a program group.")
     role: GroupRole | None = None
     kind: MemberKind | None = None
     status: MembershipStatus
@@ -394,7 +428,7 @@ class ReadSummary(BaseModel):
     read_count: int | None = Field(None, description="Recipients who have read the group up to this message. null when not available.")
     recipient_count: int | None = Field(None, description="Active members other than the sender who can see this message. null when not available.")
     all_read: bool | None = Field(None, description="read_count equals recipient_count. false when there are no recipients. null when not available.")
-    reason: Literal["not_your_message", "system_message", "hidden", "not_shown_to_patients"] | None = Field(
+    reason: Literal["not_your_message", "system_message", "hidden", "not_shown_to_patients", "not_a_member"] | None = Field(
         None, description="Why `available` is false. null when available.")
 
 
@@ -402,7 +436,8 @@ class GroupMessageResponse(BaseModel):
     id: UUID
     conversation_id: UUID
     sender_id: UUID
-    sender_name: str | None = None
+    sender_name: str | None = Field(None, description="The sender's name in this group (the chosen one, if any).")
+    sender_account_name: str | None = Field(None, description="Their account name, where the viewer may see it.")
     sender_kind: MemberKind | None = None
     message_type: str
     content: str | None = None
@@ -434,12 +469,20 @@ class GroupMessagesResponse(BaseModel):
     pinned_count: int = 0
 
 
+class ReaderResponse(BaseModel):
+    user_id: UUID
+    display_name: str | None = None
+    read_at: datetime | None = None
+    read_at_is_approximate: bool = Field(False, description="true: read_at is when they last read the group, not when they first read this message.")
+
+
 class ReadStatusResponse(BaseModel):
     message_id: UUID
     seen_by_count: int
     recipient_count: int
     label: str = Field(..., description='e.g. "seen by 4 of 6"')
-    seen_by: list[UUID] | None = Field(None, description="Care groups only.")
+    seen_by: list[UUID] | None = Field(None, description="The same people as `readers`, ids only.")
+    readers: list[ReaderResponse] = Field(default_factory=list, description="Who has read it, with names and times.")
 
 
 class AuditEntryResponse(BaseModel):
@@ -455,6 +498,9 @@ class AuditEntryResponse(BaseModel):
     reason: str | None = None
     details: dict | None = None
     created_at: datetime
+    actor_name: str | None = Field(None, description="As it was when this happened.")
+    target_user_name: str | None = Field(None, description="The affected member, as named when this happened.")
+    report_description: str | None = Field(None, description="Report entries, compliance only: what the reporter wrote.")
 
 
 class AuditResponse(BaseModel):
@@ -473,6 +519,7 @@ class ReportResponse(BaseModel):
     details: str | None = None
     status: ReportStatus
     resolution_note: str | None = None
+    public_summary: str | None = None
     resolved_by: UUID | None = None
     resolved_at: datetime | None = None
     created_at: datetime
@@ -716,3 +763,106 @@ class ProviderCandidatesResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+# ---------------------------------------------------------------- former members, invitations I sent, reactions, my reports
+
+class ContextOption(BaseModel):
+    context_type: Literal["training", "event"]
+    context_id: UUID
+    context_name: str | None = None
+    group_count: int
+
+
+class ContextOptionsResponse(BaseModel):
+    items: list[ContextOption]
+    total: int
+
+
+class SentInvitation(BaseModel):
+    group_id: UUID
+    group_name: str
+    group_status: Literal["open", "closed"]
+    recipient_id: UUID
+    recipient_name: str | None = None
+    status: Literal["pending", "accepted", "declined", "withdrawn"] = Field(..., description="withdrawn: cancelled by an admin before an answer.")
+    membership_status: MembershipStatus = Field(..., description="Where the person stands now.")
+    invited_at: datetime | None = None
+    responded_at: datetime | None = None
+    withdrawn_at: datetime | None = None
+
+
+class SentInvitationsResponse(BaseModel):
+    items: list[SentInvitation]
+    total: int
+    page: int
+    page_size: int
+
+
+class ReactionDetail(BaseModel):
+    user_id: UUID
+    display_name: str | None = None
+    emoji: str
+    reacted_at: datetime
+
+
+class ReactionDetailsResponse(BaseModel):
+    message_id: UUID
+    counts: dict[str, int]
+    items: list[ReactionDetail]
+    total: int
+    page: int
+    page_size: int
+
+
+class ReportStatusStep(BaseModel):
+    status: ReportStatus
+    at: datetime
+
+
+class MyReportResponse(BaseModel):
+    """A report as its reporter sees it. Reviewer notes and reviewer identity are never included."""
+    id: UUID
+    group_id: UUID
+    group_name: str | None = None
+    report_type: Literal["message", "group"]
+    message_id: UUID | None = None
+    reason: str
+    details: str | None = None
+    status: ReportStatus
+    submitted_at: datetime
+    updated_at: datetime
+    resolution_summary: str | None = None
+    history: list[ReportStatusStep] = Field(default_factory=list)
+
+
+class MyReportsResponse(BaseModel):
+    items: list[MyReportResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class ReportHistoryEntry(BaseModel):
+    status: ReportStatus
+    at: datetime
+    actor_id: UUID | None = None
+    actor_name: str | None = None
+    actor_role: str | None = None
+    note: str | None = None
+
+
+class ReportHistoryResponse(BaseModel):
+    report_id: UUID
+    items: list[ReportHistoryEntry]
+
+
+class AuditMember(BaseModel):
+    user_id: UUID
+    name: str | None = None
+    membership_status: MembershipStatus | None = None
+
+
+class AuditMembersResponse(BaseModel):
+    items: list[AuditMember]
+    total: int

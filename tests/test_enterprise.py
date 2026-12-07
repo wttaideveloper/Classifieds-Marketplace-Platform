@@ -1,4 +1,17 @@
 from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+
+from app.core.dependencies import get_current_user
+from app.main import app
+
+
+@pytest.fixture(autouse=True)
+def _signed_in_admin(client):
+    """These routes need a signed-in caller; the tests cover routing and the (mocked) service layer. (conftest's `client` clears the override afterwards.)"""
+    app.dependency_overrides[get_current_user] = lambda: {"id": str(uuid4()), "role": "admin", "email": "admin@example.test"}
+    yield
 
 
 @patch("app.api.v1.endpoints.enterprise.create_enterprise_service")

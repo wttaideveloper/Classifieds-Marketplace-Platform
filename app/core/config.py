@@ -201,6 +201,14 @@ class Settings(BaseSettings):
     GROUP_GRIEVANCE_OFFICER_NAME: str = ""
     GROUP_GRIEVANCE_OFFICER_EMAIL: str = ""
     GROUP_GRIEVANCE_OFFICER_PHONE: str = ""
+    # Whether someone who WITHDREW CONSENT may still read what they could see before. Off until Compliance approves: today
+    # withdrawal ends access at once. The group is listed as "consent withdrawn" either way.
+    GROUP_WITHDRAWN_HISTORY_ENABLED: bool = False
+    # Screens the notifications open; set them to the app's own routes.
+    GROUP_LINK_GROUP: str = "/groups/{group_id}"
+    GROUP_LINK_MESSAGE: str = "/groups/{group_id}?message={message_id}"
+    GROUP_LINK_REPORT_REVIEW: str = "/groups/reports?report={report_id}"
+    GROUP_LINK_MY_REPORT: str = "/groups/my-reports/{report_id}"
 
     # --- Payments, multi-currency and tax (docs/payments-api.md)
     # Gateway that takes the card / bank payment: test (no money moves; for development and QA), razorpay or stripe.

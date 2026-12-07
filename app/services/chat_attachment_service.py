@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.chat_model import ChatAttachment
 from app.repository import chat_repo as chat_repo
+from app.services import group_chat_access
 from app.services.attachment_storage import (
     attachment_file_is_available,
     raise_attachment_file_unavailable,
@@ -170,7 +171,8 @@ def get_attachment_service(db: Session, current_user: dict, attachment_id: UUID)
     if not attachment:
         raise HTTPException(status_code=404, detail="Attachment not found")
 
-    _ensure_participant(db, attachment.conversation_id, user_id)
+    if not group_chat_access.assert_attachment_access(db, current_user, attachment):
+        _ensure_participant(db, attachment.conversation_id, user_id)
 
     return {
         "id": attachment.id,
@@ -195,7 +197,8 @@ def download_attachment_service(db: Session, current_user: dict, attachment_id: 
     if not attachment:
         raise HTTPException(status_code=404, detail="Attachment not found")
 
-    _ensure_participant(db, attachment.conversation_id, user_id)
+    if not group_chat_access.assert_attachment_access(db, current_user, attachment):
+        _ensure_participant(db, attachment.conversation_id, user_id)
 
     file_path = resolve_attachment_file_path(attachment)
     if not file_path.is_file():

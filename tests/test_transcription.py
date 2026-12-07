@@ -92,7 +92,7 @@ def test_transcribe_message_endpoint(mock_service):
     assert response.json()["already_transcribed"] is True
 
 
-@patch("app.services.transcription_service.os.path.exists", return_value=True)
+@patch("app.services.transcription_service.resolve_attachment_file_path")  # a stored file that exists
 @patch("app.services.transcription_service.transcribe_audio_file")
 @patch("app.services.transcription_service.chat_repo.save_attachment_transcript")
 @patch("app.services.transcription_service.chat_repo.get_attachment_by_id")
@@ -102,7 +102,7 @@ def test_transcribe_attachment_service_returns_saved_transcript(
     mock_get_attachment,
     mock_save,
     mock_transcribe,
-    _mock_exists,
+    _mock_path,
 ):
     from app.services.transcription_service import transcribe_attachment_service
 

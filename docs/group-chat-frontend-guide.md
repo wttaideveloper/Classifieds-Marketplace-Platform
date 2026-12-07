@@ -19,7 +19,7 @@ This guide tells you which call to make on which screen, what comes back, what t
 | Status | What it means for the app |
 |---|---|
 | 401 | sign in again |
-| 403 | you cannot do this. Often "you are not in this group": remove the group from the list and leave the screen. Otherwise show `detail` |
+| 403 | you cannot do this; show `detail`. Check `GET /groups`: if the group is no longer returned, remove it and leave the screen. A departed group is still returned, read-only (`membership_status: "left"`) |
 | 404 | the group, message or invitation is gone, or the message is from before you joined |
 | 409 | the state does not allow it: group closed, group full, owner must hand over first |
 | 422 | the input is wrong: show `detail` next to the field (name with a patient's name, consent not ticked, guardian missing, reason missing) |
@@ -306,7 +306,7 @@ Loading and reading:
 ### Privacy for the person
 
 - `GET /groups/consents/me` → what they agreed to, per group, with `granted_at`, `withdrawn_at` and the invitation text (`notice`).
-- `POST /groups/{id}/consent/withdraw` → they leave at once.
+- `POST /groups/{id}/consent/withdraw` → they leave at once. The group stays in `GET /groups` as `consent_status: "withdrawn"`; with `history_access: "none"` do not open it.
 - `POST /groups/data-requests` `{ "conversation_id": "…" or null, "note": "…" }` → asks for a copy of their data. `GET /groups/data-requests/me` lists the requests.
 - `GET /groups/grievance-officer` → `{ "name", "email", "phone", "configured" }`. When `configured` is false, say the contact is not set up yet.
 
@@ -396,8 +396,8 @@ Muted groups send no push, and the unread count still grows. An @-tag in a **car
 3. Patients: groups go in a separate **Groups** tab. Providers: groups share the inbox with 1:1 chats, labelled.
 4. No "forward" action, no invite links, no share-to-other-apps for group content. Block screenshots where the phone allows it.
 5. Only the people who can use a control should see it: create group (providers), manage members and moderation (`my_role` owner or admin), pin and "tag everyone" (`my_kind` provider), reactions (program groups), typing and "seen by" (care groups), the message box (open group, and providers-only posting respected).
-6. A message from before the person joined never appears. Do not try to cache a bigger history.
-7. A removed or non-member person gets `403` on everything. Treat it as "leave this group".
+6. A message from before the person joined appears only if the group shares history (`history_visibility`). Show what the API returns and drop cached messages when that setting changes.
+7. A removed or non-member person gets `403` on everything: treat it as "leave this group". A person who **left** can still read up to then: hide the composer and every action `permissions` says no to. See `group-chat-qa-followup.md`.
 8. Do not offer "edit" after the edit window, and do not offer "delete": the actions are **retract** (your own) and **remove** (admin).
 9. The person must tick consent on the invitation; never pre-tick it.
 10. Emergency wording: do not offer chat as a way to reach urgent help.

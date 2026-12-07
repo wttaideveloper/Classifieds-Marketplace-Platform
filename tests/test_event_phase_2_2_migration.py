@@ -24,6 +24,8 @@ import sqlalchemy as sa
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+
+from event_sql_support import follow_to_head
 from alembic.script import ScriptDirectory
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -67,11 +69,8 @@ class TestGraph:
         assert EVENT_HEAD_PARENT not in heads  # replaced, not branched from
         # Later phases may extend the chain (Phase 2.4 chains onto this revision), but it must stay linear and
         # still end in a head: every revision from here on has exactly one child, until the head.
-        node = REVISION
-        while node not in heads:
-            descendants = [r.revision for r in script_dir.walk_revisions() if r.down_revision == node]
-            assert len(descendants) == 1, f"{node} became a branch point: {descendants}"
-            node = descendants[0]
+        node = follow_to_head(script_dir, REVISION)
+        assert node in heads
         # No new branch point on the event chain: its former head has exactly one child.
         children = [r.revision for r in script_dir.walk_revisions() if r.down_revision == EVENT_HEAD_PARENT]
         assert children == [REVISION]
@@ -92,6 +91,8 @@ class TestGraph:
             if path.name.startswith(REVISION):
                 continue
             text = path.read_text(encoding="utf-8")
+            if path.name.startswith(("b7e3d9a1c5f2", "w3e6f9a2c4d8")):
+                continue                                    # payment tables with their own `event_type` (webhooks) / `modules` (coupons): not the events table's
             for name in ("event_type", "modules"):
                 assert not re.search(rf"['\"]{name}['\"]", text), f"{path.name} already references '{name}'"
 

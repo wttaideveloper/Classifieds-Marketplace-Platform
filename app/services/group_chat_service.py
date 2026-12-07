@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -27,6 +27,7 @@ from app.models.chat_model import Conversation, ConversationParticipant, Message
 from app.models.group_chat_model import GroupConsent, VerifiedProvider
 from app.repository import chat_repo
 from app.services import chat_user_names
+from app.services import group_chat_access as access
 from app.services import group_chat_common as common
 from app.services import group_chat_notify as notify
 from app.services import group_chat_event as event_groups
@@ -81,7 +82,9 @@ def system_message(db: Session, conversation: Conversation, actor_id: UUID | Non
 
 
 def short_name(member: ConversationParticipant, full_names: dict[str, str | None]) -> str:
-    """The name used in system messages: a patient is shown by display name, a provider by full name."""
+    """The name used in system messages: the one chosen for the group, else a patient by display name and a provider by full name."""
+    if member.custom_display_name:
+        return member.custom_display_name
     full = full_names.get(str(member.user_id))
     if member.member_kind == "patient":
         return member.display_name or common.default_display_name(full) or "A member"
@@ -107,13 +110,13 @@ def _unread_count(db: Session, conversation: Conversation, member: ConversationP
 def _last_visible_message(db: Session, conversation: Conversation, member: ConversationParticipant) -> Message | None:
     query = db.query(Message).filter(
         Message.conversation_id == conversation.id, Message.is_deleted.is_(False), Message.hidden_kind.is_(None),
+        access.sql_filter(access.ranges(db, conversation, member)),
     )
-    if member.history_from is not None:
-        query = query.filter(Message.created_at > member.history_from)
     return query.order_by(Message.created_at.desc(), Message.id.desc()).first()
 
 
-def permissions_for(conversation: Conversation, member: ConversationParticipant | None, *, compliance: bool = False) -> dict:
+def permissions_for(conversation: Conversation, member: ConversationParticipant | None, *, compliance: bool = False,
+                    standing: "access.Standing | None" = None) -> dict:
     """What the caller can do with the group now, from the same rules the endpoints enforce. `compliance` is true for the
     clinic's Enterprise Admin of this group, or the Super Admin (they may act on a group without being in it)."""
     from fastapi import HTTPException as _Http
@@ -149,7 +152,10 @@ def permissions_for(conversation: Conversation, member: ConversationParticipant 
         "can_transfer_ownership": is_owner,
         "can_reassign_owner": compliance,
         "can_leave": active and not is_owner,
-        "can_withdraw_consent": active and not is_owner,       # the same rule: the owner hands the group over first
+        # the same rule as leaving (the owner hands the group over first); someone who already left can still take consent back
+        "can_withdraw_consent": (active and not is_owner) or bool(standing and standing.former and not standing.withdrawn),
+        "can_read_history": active or bool(standing and standing.readable),
+        "can_change_history_visibility": is_admin and is_open and conversation.group_kind != "care",
         "can_view_audit": is_owner or compliance,
         "can_set_legal_hold": compliance,
         "can_report": active,
@@ -161,14 +167,25 @@ def group_dict(
     db: Session, conversation: Conversation, member: ConversationParticipant | None, *, active_count: int | None = None,
     context_name=_UNSET, compliance: bool = False,
 ) -> dict:
-    """GroupResponse as a dict, for the person `member` (None for a compliance admin who is not in the group)."""
+    """GroupResponse as a dict, for the person `member`: an active member, a former one, or None (a compliance admin
+    who is not in the group)."""
     count = active_count if active_count is not None else common.count_active(db, conversation.id)
     if context_name is _UNSET:
         context_name = context_names(db, [conversation]).get(conversation.id)
+    standing = access.standing(db, member)
+    active = member is not None and member.membership_status == "active"
+    former = standing.former
     last = _last_visible_message(db, conversation, member) if member is not None else None
+    listed_only = former and not standing.readable
+    withdrawn_at = None
+    if standing.withdrawn:
+        withdrawn_at = (
+            db.query(func.max(GroupConsent.withdrawn_at))
+            .filter(GroupConsent.conversation_id == conversation.id, GroupConsent.user_id == member.user_id).scalar()
+        )
     return {
         "id": conversation.id, "name": conversation.subject or "", "kind": conversation.group_kind or "program",
-        "description": conversation.description, "avatar_url": conversation.avatar_url,
+        "description": None if listed_only else conversation.description, "avatar_url": conversation.avatar_url,
         "context_type": conversation.context_type, "context_id": conversation.context_id, "context_name": context_name,
         "tenant_id": conversation.tenant_id, "status": "closed" if conversation.status != "open" else "open",
         "admins_only_posting": bool(conversation.admins_only_posting), "created_by": conversation.created_by,
@@ -178,11 +195,19 @@ def group_dict(
             "max_members": common.max_members(conversation.group_kind, conversation.context_type), "max_admins": settings.GROUP_MAX_ADMINS,
             "edit_window_minutes": settings.GROUP_EDIT_WINDOW_MINUTES,
         },
-        "my_role": member.group_role if member else None, "my_kind": member.member_kind if member else None,
-        "permissions": permissions_for(conversation, member, compliance=compliance),
-        "muted": common.member_is_muted_now(member) if member else False, "pinned": bool(member.pinned) if member else False,
+        "my_role": member.group_role if member and not former else None, "my_kind": member.member_kind if member else None,
+        "permissions": permissions_for(conversation, member, compliance=compliance, standing=standing),
+        "muted": common.member_is_muted_now(member) if active else False, "pinned": bool(member.pinned) if member else False,
         "is_archived": bool(member.is_archived) if member else False,
-        "unread_count": _unread_count(db, conversation, member) if member else 0,
+        "unread_count": _unread_count(db, conversation, member) if active else 0,
+        "history_visibility": conversation.history_visibility or access.FROM_JOIN,
+        "history_visible_from": conversation.history_visible_from,
+        "membership_status": "active" if active else "left" if former else None,
+        "consent_status": "withdrawn" if standing.withdrawn else "granted" if active or former else None,
+        "left_at": standing.ended_at, "withdrawn_at": withdrawn_at,
+        "history_access": "member" if active else ("read_only" if standing.readable else "none") if former else None,
+        "has_pending_invitation": former and member.membership_status == "invited",
+        "my_display_name": member.custom_display_name if member else None,
         "last_message_at": last.created_at if last else None,
         "last_message_preview": chat_repo.message_list_preview(last) if last else None,
         "closed_at": conversation.closed_at, "closed_reason": conversation.closed_reason,
@@ -208,6 +233,8 @@ def _invitee_rows(db: Session, conversation: Conversation, invitees, inviter_id:
             continue
         kind = "provider" if common.is_verified_provider(db, uid, conversation.tenant_id) else "patient"
         row = existing or ConversationParticipant(conversation_id=conversation.id, user_id=uid)
+        if existing is not None:
+            access.keep_periods(db, existing)  # a former member keeps their read-back while the new invitation is open
         row.role = "provider" if kind == "provider" else "customer"
         row.membership_status = "invited"
         row.group_role = "member"
@@ -278,6 +305,7 @@ def create_group(db: Session, current_user: dict, payload, access_token: str | N
 
     full = common.resolve_names(db, Conversation(tenant_id=tenant_id), [i.user_id for i in invitees], current_user)
     common.assert_name_allowed(db, None, payload.name, [n for n in full.values() if n])
+    common.assert_name_free_in_context(db, tenant_id, payload.context_type, payload.context_id, payload.name)
 
     now = datetime.utcnow()
     admins_only = payload.admins_only_posting if payload.admins_only_posting is not None else payload.kind == "program"
@@ -323,32 +351,52 @@ def get_group(db: Session, current_user: dict, conversation_id: UUID, access_tok
     compliance = common.is_compliance_admin(db, current_user, conversation, access_token)
     if member is not None and member.membership_status == "active":
         return group_dict(db, conversation, member, compliance=compliance)
+    if member is not None and access.standing(db, member).readable:
+        return group_dict(db, conversation, member, compliance=compliance)  # left: read-only
     if compliance:
         return group_dict(db, conversation, None, compliance=True)  # read the group's details, not its messages
     raise HTTPException(status_code=403, detail="You are not a member of this group")
 
 
-def list_groups(
-    db: Session, current_user: dict, *, kind: str | None = None, archived: bool = False, search: str | None = None,
-    page: int = 1, page_size: int = 50,
-) -> dict:
-    user_id = common.user_uuid(current_user)
-    query = (
+def _my_groups(db: Session, user_id: UUID, membership: str, archived: bool):
+    """The caller's groups as (Conversation, ConversationParticipant): those they are in and those they were in."""
+    is_active = ConversationParticipant.membership_status == "active"
+    was_member = and_(
+        ConversationParticipant.membership_status != "active",
+        or_(ConversationParticipant.former_at.isnot(None),
+            and_(ConversationParticipant.membership_status == "left", ConversationParticipant.left_at.isnot(None))),
+    )
+    wanted = {"active": is_active, "left": was_member}.get(membership, or_(is_active, was_member))
+    return (
         db.query(Conversation, ConversationParticipant)
         .join(ConversationParticipant, ConversationParticipant.conversation_id == Conversation.id)
         .filter(
             Conversation.conversation_type == common.GROUP_TYPE, Conversation.is_deleted.is_(False),
-            ConversationParticipant.user_id == user_id, ConversationParticipant.membership_status == "active",
-            ConversationParticipant.is_archived.is_(archived),
+            ConversationParticipant.user_id == user_id, wanted, ConversationParticipant.is_archived.is_(archived),
         )
     )
+
+
+def list_groups(
+    db: Session, current_user: dict, *, kind: str | None = None, archived: bool = False, search: str | None = None,
+    page: int = 1, page_size: int = 50, membership: str = "all", context_type: str | None = None, context_id: UUID | None = None,
+) -> dict:
+    query = _my_groups(db, common.user_uuid(current_user), membership, archived)
     if kind:
         query = query.filter(Conversation.group_kind == kind)
+    if context_type:
+        query = query.filter(Conversation.context_type == context_type)
+    if context_id:
+        query = query.filter(Conversation.context_id == context_id)
     if search:
         query = query.filter(Conversation.subject.ilike(f"%{search.strip()}%"))
     total = query.count()
+    is_active = ConversationParticipant.membership_status == "active"
+    # current groups first; a former group sorts by when the caller left, never by what has happened there since
+    recency = case((is_active, Conversation.last_message_at), else_=func.coalesce(ConversationParticipant.former_at, ConversationParticipant.left_at))
     rows = (
-        query.order_by(ConversationParticipant.pinned.desc(), Conversation.last_message_at.desc().nullslast(), Conversation.created_at.desc())
+        query.order_by(case((is_active, 0), else_=1), ConversationParticipant.pinned.desc(), recency.desc().nullslast(),
+                       Conversation.created_at.desc())
         .offset((page - 1) * page_size).limit(page_size).all()
     )
     ids = [c.id for c, _ in rows]
@@ -359,6 +407,93 @@ def list_groups(
     ) if ids else {}
     titles = context_names(db, [c for c, _ in rows])
     return {"items": [group_dict(db, c, m, active_count=counts.get(c.id, 0), context_name=titles.get(c.id)) for c, m in rows], "total": total}
+
+
+def context_options(db: Session, current_user: dict, *, membership: str = "all", archived: bool = False) -> dict:
+    """The trainings and events the caller has groups in, for the filter drop-downs."""
+    rows = (
+        _my_groups(db, common.user_uuid(current_user), membership, archived)
+        .filter(Conversation.context_type.in_((training_groups.LINK_TYPE, event_groups.LINK_TYPE)), Conversation.context_id.isnot(None))
+        .all()
+    )
+    titles = context_names(db, [c for c, _ in rows])
+    options: dict = {}
+    for conversation, _member in rows:
+        key = (conversation.context_type, conversation.context_id)
+        option = options.setdefault(key, {"context_type": key[0], "context_id": key[1], "context_name": None, "group_count": 0})
+        option["context_name"] = option["context_name"] or titles.get(conversation.id)
+        option["group_count"] += 1
+    items = sorted(options.values(), key=lambda o: (o["context_type"], (o["context_name"] or "~").casefold(), str(o["context_id"])))
+    return {"items": items, "total": len(items)}
+
+
+def sent_invitations(
+    db: Session, current_user: dict, *, group_id: UUID | None = None, status: str | None = None, page: int = 1, page_size: int = 20,
+) -> dict:
+    """Invitations the caller sent, in the groups they can still invite to (owner or admin). One row per person and group:
+    a second invitation replaces the first."""
+    chat_user_names.remember_display_name(db, current_user)
+    user_id = common.user_uuid(current_user)
+    mine = (
+        db.query(ConversationParticipant.conversation_id)
+        .filter(ConversationParticipant.user_id == user_id, ConversationParticipant.membership_status == "active",
+                ConversationParticipant.group_role.in_(common.ADMIN_ROLES))
+    )
+    state = ConversationParticipant.membership_status
+    cancelled = and_(state == "removed", ConversationParticipant.responded_at.is_(None))
+    by_status = {
+        "pending": state == "invited", "declined": state == "declined", "withdrawn": cancelled,
+        "accepted": or_(state.in_(("active", "left")), and_(state == "removed", ConversationParticipant.responded_at.isnot(None))),
+    }
+    query = (
+        db.query(Conversation, ConversationParticipant)
+        .join(ConversationParticipant, ConversationParticipant.conversation_id == Conversation.id)
+        .filter(Conversation.conversation_type == common.GROUP_TYPE, Conversation.is_deleted.is_(False),
+                Conversation.id.in_(mine), ConversationParticipant.invited_by == user_id)
+    )
+    if group_id:
+        query = query.filter(Conversation.id == group_id)
+    if status:
+        query = query.filter(by_status[status])
+    total = query.count()
+    rows = (
+        query.order_by(ConversationParticipant.invited_at.desc().nullslast(), ConversationParticipant.id)
+        .offset((page - 1) * page_size).limit(page_size).all()
+    )
+    names: dict = {}
+    for conversation in {c.id: c for c, _ in rows}.values():
+        ids = [m.user_id for c, m in rows if c.id == conversation.id]
+        found = common.resolve_names(db, conversation, ids, current_user)
+        enrolled = {**training_groups.enrolment_names(db, conversation, ids), **event_groups.registrant_names(db, conversation, ids)}
+        for uid in ids:
+            names[(conversation.id, uid)] = found.get(str(uid)) or enrolled.get(uid)
+
+    def label(m: ConversationParticipant) -> str:
+        if m.membership_status == "invited":
+            return "pending"
+        if m.membership_status == "declined":
+            return "declined"
+        return "withdrawn" if m.membership_status == "removed" and m.responded_at is None else "accepted"
+
+    return {"items": [
+        {"group_id": c.id, "group_name": c.subject or "", "group_status": "closed" if c.status != "open" else "open",
+         "recipient_id": m.user_id, "recipient_name": m.custom_display_name or names.get((c.id, m.user_id)) or m.display_name,
+         "status": label(m), "membership_status": m.membership_status, "invited_at": m.invited_at,
+         "responded_at": m.responded_at, "withdrawn_at": m.left_at if label(m) == "withdrawn" else None}
+        for c, m in rows
+    ], "total": total, "page": page, "page_size": page_size}
+
+
+def _history_notice(conversation: Conversation) -> str:
+    """The sentence of the invitation that says who can read what; it is saved with the consent."""
+    mode = conversation.history_visibility or access.FROM_JOIN
+    if conversation.group_kind != "care" and mode == access.FULL_HISTORY:
+        return ("Everyone in the group, including people who join later, can read every message and file of the group, "
+                "including what was posted before they joined. ")
+    if conversation.group_kind != "care" and mode == access.FROM_DATE and conversation.history_visible_from:
+        return (f"Everyone in the group, including people who join later, can read the messages and files posted since "
+                f"{conversation.history_visible_from.date().isoformat()}, or since they joined if that is earlier. ")
+    return "Everyone in the group can read every message and file posted after they join. "
 
 
 def _invitation_dict(db: Session, conversation: Conversation, member: ConversationParticipant, current_user: dict) -> dict:
@@ -384,7 +519,7 @@ def _invitation_dict(db: Session, conversation: Conversation, member: Conversati
         "invited_by_name": inviter_name, "provider_names": provider_names,
         "member_count": len(active), "visibility_notice": common.visibility_notice(len(active)),
         "what_members_can_see": (
-            "Everyone in the group can read every message and file posted after they join. "
+            _history_notice(conversation)
             + ("Members of the care team are named in full. " if conversation.group_kind == "care"
                else "Patients see each other by display name only; no phone numbers or profile details are shared. ")
             + "You can leave at any time."
@@ -439,6 +574,8 @@ def update_group(db: Session, current_user: dict, conversation_id: UUID, payload
         )
         names = common.resolve_names(db, conversation, [row[0] for row in patients], current_user)
         common.assert_name_allowed(db, conversation.id, new_name, [n for n in names.values() if n])
+        common.assert_name_free_in_context(db, conversation.tenant_id, conversation.context_type, conversation.context_id,
+                                           new_name, exclude_id=conversation.id)
         changes["name"] = {"from": conversation.subject, "to": new_name}
         conversation.subject = new_name
     if payload.description is not None and payload.description != conversation.description:
@@ -464,17 +601,48 @@ def update_settings(db: Session, current_user: dict, conversation_id: UUID, payl
     member = common.active_member(db, conversation, current_user)
     common.require_admin(member, "change the group settings")
     common.assert_open(conversation)
-    if bool(conversation.admins_only_posting) != payload.admins_only_posting:
+    changed: dict = {}
+    lines: list[str] = []
+    names = common.resolve_names(db, conversation, [member.user_id], current_user)
+    who = short_name(member, names)
+
+    if payload.history_visibility is not None:
+        if conversation.group_kind == "care" and payload.history_visibility != access.FROM_JOIN:
+            raise HTTPException(status_code=409, detail={
+                "code": "HISTORY_VISIBILITY_NOT_ALLOWED",
+                "message": "A care group shares earlier history one person at a time, with the patient's agreement (share-history)",
+            })
+        if payload.history_visible_from is not None and payload.history_visible_from > datetime.utcnow():
+            raise HTTPException(status_code=422, detail="history_visible_from cannot be in the future")
+        before = (conversation.history_visibility or access.FROM_JOIN, conversation.history_visible_from)
+        after = (payload.history_visibility, payload.history_visible_from)
+        if before != after:
+            conversation.history_visibility, conversation.history_visible_from = after
+            common.audit(
+                db, conversation, actor=current_user, action="history_visibility_changed", reason=payload.reason,
+                details={"from": before[0], "to": after[0], "visible_from": after[1].isoformat() if after[1] else None,
+                         "previously_visible_from": before[1].isoformat() if before[1] else None},
+            )
+            changed["history_visibility"] = after[0]
+            # everyone is told: it changes who can read what they have written
+            lines.append({
+                access.FULL_HISTORY: f"{who} made all earlier messages visible to members, including people who join later",
+                access.FROM_DATE: f"{who} made messages since {after[1].date().isoformat() if after[1] else ''} visible to members",
+                access.FROM_JOIN: f"{who} limited earlier messages to what was posted after each person joined",
+            }[after[0]])
+
+    if payload.admins_only_posting is not None and bool(conversation.admins_only_posting) != payload.admins_only_posting:
         common.audit(db, conversation, actor=current_user, action="settings_changed",
                      details={"admins_only_posting": {"from": bool(conversation.admins_only_posting), "to": payload.admins_only_posting}})
         conversation.admins_only_posting = payload.admins_only_posting
-        names = common.resolve_names(db, conversation, [member.user_id], current_user)
-        system_message(
-            db, conversation, member.user_id,
-            f"{short_name(member, names)} turned {'on' if payload.admins_only_posting else 'off'} posting by providers only",
-        )
+        changed["admins_only_posting"] = payload.admins_only_posting
+        lines.append(f"{who} turned {'on' if payload.admins_only_posting else 'off'} posting by providers only")
+
+    if changed:
+        for line in lines:
+            system_message(db, conversation, member.user_id, line)
         db.commit()
-        notify.emit_group(conversation.id, "group_updated", {"admins_only_posting": conversation.admins_only_posting})
+        notify.emit_group(conversation.id, "group_updated", changed)
     return group_dict(db, conversation, member)
 
 
@@ -529,6 +697,8 @@ def list_members(db: Session, current_user: dict, conversation_id: UUID) -> dict
             **eligibility(r),
             "user_id": r.user_id,
             "name": common.name_for_viewer(conversation, viewer, r, full) or (pending_names.get(r.user_id) if r.membership_status == "invited" else None),
+            "display_name": r.custom_display_name,
+            "account_name": common.account_name_for_viewer(conversation, viewer, r, full),
             "role": r.group_role,
             "kind": r.member_kind, "status": r.membership_status, "is_me": r.user_id == viewer.user_id,
             "joined_at": r.joined_at if r.membership_status == "active" else None,
@@ -660,8 +830,11 @@ def accept_invitation(db: Session, current_user: dict, conversation_id: UUID, pa
     member.responded_at = now
     member.joined_at = now
     member.history_from = now  # nothing sent before this moment is visible to them
+    chosen = common.clean_display_name(payload.display_name)
+    if chosen:
+        member.custom_display_name = chosen
     member.display_name = (
-        common.clean_display_name(payload.display_name) or member.display_name
+        chosen or member.display_name
         or (common.default_display_name(full.get(str(user_id))) if member.member_kind == "patient" else None)
         or (common.clean_display_name(current_user.get("name")) if member.member_kind == "provider" else None)
     )
@@ -682,7 +855,20 @@ def accept_invitation(db: Session, current_user: dict, conversation_id: UUID, pa
     db.commit()
     notify.sync_rooms(user_id, conversation.id, join=True)
     notify.emit_group(conversation.id, "member_joined", {"user_id": str(user_id), "role": "member", "kind": member.member_kind})
+    _tell_inviter(db, conversation, member, current_user, accepted=True)
     return group_dict(db, conversation, member)
+
+
+def _tell_inviter(db: Session, conversation: Conversation, member: ConversationParticipant, current_user: dict, *, accepted: bool) -> None:
+    """The person who sent the invitation hears the answer: nobody else, and only while they are still in the group."""
+    if not member.invited_by or member.invited_by == member.user_id:
+        return
+    inviter = common.get_member(db, conversation.id, member.invited_by)
+    if inviter is None or inviter.membership_status != "active":
+        return
+    names = common.resolve_names(db, conversation, [member.user_id], current_user)
+    name = common.name_for_viewer(conversation, inviter, member, names) or "Someone you invited"
+    notify.notify_invitation_answered(db, conversation, inviter, member.user_id, name, accepted=accepted, at=member.responded_at)
 
 
 def decline_invitation(db: Session, current_user: dict, conversation_id: UUID, payload) -> dict:
@@ -695,6 +881,7 @@ def decline_invitation(db: Session, current_user: dict, conversation_id: UUID, p
     member.responded_at = datetime.utcnow()
     common.audit(db, conversation, actor=current_user, action="consent_declined", target_user_id=user_id, reason=payload.reason if payload else None)
     db.commit()
+    _tell_inviter(db, conversation, member, current_user, accepted=False)
     return {"conversation_id": conversation.id, "status": "declined"}
 
 
@@ -719,8 +906,16 @@ def remove_member(db: Session, current_user: dict, conversation_id: UUID, target
     if target_id == actor_id:
         raise HTTPException(status_code=422, detail="Use leave to leave the group yourself")
     target = common.get_member(db, conversation.id, target_id)
-    if target is None or target.membership_status not in ("active", "invited"):
+    former = target is not None and target.membership_status not in ("active", "invited") and access.standing(db, target).former
+    if target is None or (target.membership_status not in ("active", "invited") and not former):
         raise HTTPException(status_code=404, detail="Member not found")
+    if former:  # they have already left: what is left to take away is reading the history back
+        access.revoke(target)
+        target.membership_status = "removed"
+        target.removed_by, target.removed_reason = actor_id, (reason or None)
+        common.audit(db, conversation, actor=current_user, action="history_access_revoked", target_user_id=target_id, reason=reason)
+        db.commit()
+        return {"conversation_id": conversation.id, "user_id": target_id, "status": "removed"}
     if target.group_role == "owner":
         raise HTTPException(status_code=403, detail="The owner cannot be removed. Hand the group over or ask compliance to reassign it")
     if target.group_role == "admin" and caller_role != "owner" and not compliance:
@@ -730,6 +925,8 @@ def remove_member(db: Session, current_user: dict, conversation_id: UUID, target
 
     was_active = target.membership_status == "active"
     now = datetime.utcnow()
+    if was_active:
+        access.revoke(target)
     target.membership_status = "removed"
     target.removed_by, target.removed_reason, target.left_at = actor_id, (reason or None), now
     target.group_role = "member" if target.group_role == "admin" else target.group_role
@@ -796,33 +993,47 @@ def leave_group(db: Session, current_user: dict, conversation_id: UUID) -> dict:
 
 
 def withdraw_consent(db: Session, current_user: dict, conversation_id: UUID) -> dict:
-    """Take consent back: the same as leaving, and the consent record shows it was withdrawn."""
+    """Take consent back: the person leaves, and the consent record shows it was withdrawn. Someone who already left
+    can still withdraw, which applies the withdrawal rule to the history they could read back."""
     conversation = common.load_group(db, conversation_id)
     user_id = common.user_uuid(current_user)
     member = common.get_member(db, conversation.id, user_id)
-    if member is None or member.membership_status not in ("active", "invited"):
+    standing = access.standing(db, member)
+    if member is None or (member.membership_status not in ("active", "invited") and (not standing.former or standing.withdrawn)):
         raise HTTPException(status_code=404, detail="You have no active consent for this group")
-    if member.group_role == "owner":
+    if member.group_role == "owner" and member.membership_status == "active":
         raise HTTPException(status_code=409, detail="The owner must hand the group over before withdrawing")
+    now = datetime.utcnow()
     consent = (
         db.query(GroupConsent).filter(GroupConsent.conversation_id == conversation.id, GroupConsent.user_id == user_id,
                                       GroupConsent.withdrawn_at.is_(None)).order_by(GroupConsent.granted_at.desc()).first()
     )
     if consent is not None:
-        consent.withdrawn_at = datetime.utcnow()
-    if member.membership_status == "invited":
-        member.membership_status, member.responded_at = "declined", datetime.utcnow()
+        consent.withdrawn_at = now
+    details = {"withdrawn_at": now.isoformat(), "consent_id": str(consent.id) if consent is not None else None,
+               "history_access": "read_only" if settings.GROUP_WITHDRAWN_HISTORY_ENABLED else "none"}
+    if member.membership_status == "active":
+        _deactivate(db, conversation, member, current_user, status="left", action="consent_withdrawn", at=now, details=details)
+    elif member.membership_status == "invited":
+        access.mark_withdrawn(db, member)
+        member.membership_status, member.responded_at = "declined", now
         common.audit(db, conversation, actor=current_user, action="consent_declined", target_user_id=user_id)
         db.commit()
+        _tell_inviter(db, conversation, member, current_user, accepted=False)
     else:
-        _deactivate(db, conversation, member, current_user, status="left", action="consent_withdrawn")
+        access.mark_withdrawn(db, member)
+        common.audit(db, conversation, actor=current_user, action="consent_withdrawn", target_user_id=user_id, details=details)
+        db.commit()
     return {"conversation_id": conversation.id, "status": "withdrawn"}
 
 
-def _deactivate(db, conversation, member, current_user, *, status: str, action: str) -> None:
+def _deactivate(db, conversation, member, current_user, *, status: str, action: str, at: datetime | None = None,
+                details: dict | None = None) -> None:
     names = common.resolve_names(db, conversation, [member.user_id], current_user)
-    member.membership_status, member.left_at = status, datetime.utcnow()
-    common.audit(db, conversation, actor=current_user, action=action, target_user_id=member.user_id)
+    ended = at or datetime.utcnow()
+    access.close_period(db, conversation, member, ended, access.WITHDRAWN if action == "consent_withdrawn" else access.LEFT)
+    member.membership_status, member.left_at = status, ended
+    common.audit(db, conversation, actor=current_user, action=action, target_user_id=member.user_id, details=details)
     system_message(db, conversation, member.user_id, f"{short_name(member, names)} left")
     db.commit()
     notify.emit_group(conversation.id, "member_left", {"user_id": str(member.user_id)})
@@ -937,7 +1148,7 @@ def close_group(db: Session, current_user: dict, conversation_id: UUID, payload)
     names = common.resolve_names(db, conversation, [caller.user_id], current_user)
     system_message(db, conversation, caller.user_id, f"{short_name(caller, names)} closed the group. It is now read-only")
     db.commit()
-    members = [m.user_id for m in common.active_members(db, conversation.id)]
+    members = [m.user_id for m in common.active_members(db, conversation.id) if m.user_id != caller.user_id]
     notify.notify_closed(db, conversation, members)
     notify.emit_group(conversation.id, "group_closed", {"closed_at": now})
     return group_dict(db, conversation, caller)
@@ -957,7 +1168,8 @@ def reopen_group(db: Session, current_user: dict, conversation_id: UUID, payload
     common.audit(db, conversation, actor=current_user, action="group_reopened", reason=payload.reason)
     system_message(db, conversation, common.user_uuid(current_user), "The group was reopened")
     db.commit()
-    notify.notify_closed(db, conversation, [m.user_id for m in common.active_members(db, conversation.id)], reopened=True)
+    actor_id = common.user_uuid(current_user)
+    notify.notify_closed(db, conversation, [m.user_id for m in common.active_members(db, conversation.id) if m.user_id != actor_id], reopened=True)
     notify.emit_group(conversation.id, "group_reopened", {})
     return group_dict(db, conversation, member if member is not None and member.membership_status == "active" else None)
 
@@ -975,5 +1187,18 @@ def update_preferences(db: Session, current_user: dict, conversation_id: UUID, p
         member.muted_until = payload.muted_until
     if payload.pinned is not None:
         member.pinned = payload.pinned
+    if payload.display_name is not None:
+        chosen = common.clean_display_name(payload.display_name)
+        if payload.display_name.strip() and chosen is None:
+            raise HTTPException(status_code=422, detail="An e-mail address cannot be used as a display name")
+        if chosen != member.custom_display_name:
+            common.audit(db, conversation, actor=current_user, action="display_name_changed", target_user_id=member.user_id,
+                         details={"from": member.custom_display_name, "to": chosen})
+            member.custom_display_name = chosen
+            if chosen is None:  # back to the name the group would have used if none had been chosen
+                full = common.resolve_names(db, conversation, [member.user_id], current_user).get(str(member.user_id))
+                member.display_name = common.default_display_name(full) if member.member_kind == "patient" else full
+            else:
+                member.display_name = chosen
     db.commit()
     return group_dict(db, conversation, member)

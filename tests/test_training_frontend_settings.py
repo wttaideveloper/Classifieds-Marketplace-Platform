@@ -117,7 +117,8 @@ def test_core_rules_and_historical_update_use_merged_state():
     db = MagicMock()
     db.query.return_value.filter.return_value.first.return_value = SimpleNamespace(sections=raw)
     training = SimpleNamespace(form_configuration_version_id=uuid4(), title="Course", category="Safety", delivery_mode="physical", description="x", custom_values=[])
-    assert service.apply_form_configuration_to_training_update(db, training, TrainingUpdate(title="Renamed"), {}) == {"custom_values": []}
+    unchanged = service.apply_form_configuration_to_training_update(db, training, TrainingUpdate(title="Renamed"), {})
+    assert unchanged["custom_values"] == [] and not unchanged.get("private_custom_values")      # (private values are returned alongside the public ones)
     with pytest.raises(HTTPException):
         service.apply_form_configuration_to_training_update(db, training, TrainingUpdate(delivery_mode="online"), {})
 

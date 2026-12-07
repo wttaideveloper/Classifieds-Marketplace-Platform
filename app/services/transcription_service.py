@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.models.chat_model import ChatAttachment
 from app.repository import chat_repo as chat_repo
+from app.services import group_chat_access
 from app.schemas.chat_schema import TranscribeResponse
 from app.services.attachment_storage import (
     raise_attachment_file_unavailable,
@@ -69,7 +70,8 @@ def transcribe_attachment_service(
     if not attachment:
         raise HTTPException(status_code=404, detail="Attachment not found")
 
-    _ensure_participant(db, attachment.conversation_id, user_id)
+    if not group_chat_access.assert_attachment_access(db, current_user, attachment, active_only=True):
+        _ensure_participant(db, attachment.conversation_id, user_id)
 
     if conversation_id and conversation_id != attachment.conversation_id:
         raise HTTPException(status_code=400, detail="Attachment does not belong to this conversation")

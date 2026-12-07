@@ -40,7 +40,6 @@ def test_combined_deploy_rejects_multiple_workers():
                 "GOOGLE_REDIRECT_URI": "http://localhost/callback",
                 "email_user": "test@example.com",
                 "email_pass": "pass",
-                "WEB_CONCURRENCY": 4,
-                "SOCKET_WORKERS": 1,
+                "SOCKET_WORKERS": 4,      # the combined deployment keeps Engine.IO sessions in memory per worker, so more than one is refused
             }
         )

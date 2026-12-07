@@ -21,7 +21,8 @@ from app.models.chat_model import (
     NotificationPreference, ProviderAssignment, TypingIndicator,
 )
 from app.models.group_chat_model import (
-    ClinicalRecordEntry, GroupAuditLog, GroupConsent, GroupDataRequest, GroupReport, MessageReaction, VerifiedProvider,
+    ClinicalRecordEntry, GroupAuditLog, GroupConsent, GroupDataRequest, GroupReactionNotice, GroupReport, MessageReaction,
+    VerifiedProvider,
 )
 from app.models.notification_model import Notification, NotificationLog, UserNotification
 from app.services import chat_user_names, group_chat_notify, group_chat_service
@@ -33,6 +34,7 @@ TABLES = [
     Conversation, ConversationParticipant, Message, MessageReadReceipt, ChatAttachment, ChatNotification,
     NotificationPreference, DeviceToken, TypingIndicator, GroupAuditLog, GroupConsent, GroupReport, MessageReaction,
     VerifiedProvider, ClinicalRecordEntry, GroupDataRequest, Notification, UserNotification, NotificationLog, ProviderAssignment,
+    GroupReactionNotice,
 ]
 
 

@@ -270,6 +270,13 @@ def create_booking(db: Session, actor: Actor, body, idempotency_key: str | None 
         raise _err(409, "DUPLICATE_BOOKING", "There is already a booking for this person at that time", booking_id=str(dup[0]))
 
     amount = round(float(service.service_price or 0) * participants, 2)
+    enterprise = service.enterprise or db.get(Enterprise, service.enterprise_id)
+    from app.services import physician_consultations
+
+    physician_consultations.ensure_accepting(enterprise)
+    free_number = physician_consultations.claim_free(db, service, enterprise, customer_id, email) if amount > 0 else None      # a patient's first consultations with a physician cost nothing
+    if free_number:
+        amount = 0.0
     if body.paid and actor.role == "provider":      # a Provider cannot modify payments (docs: Provider permissions), so they cannot mark a booking paid either
         raise _err(403, "PROVIDER_CANNOT_RECORD_PAYMENT", "Only the Enterprise Admin can record a payment")
     paid_up = bool(manual and body.paid and amount > 0)
@@ -279,7 +286,6 @@ def create_booking(db: Session, actor: Actor, body, idempotency_key: str | None 
         status, payment, hold = "confirmed", "paid", None
     else:
         status, payment, hold = "confirmed", "not_required", None          # no approval step: `requires_approval` is retired for new bookings
-    enterprise = service.enterprise or db.get(Enterprise, service.enterprise_id)
     booking_id = uuid4()
     booking = ServiceBooking(
         id=booking_id, reference=make_reference(booking_id), tenant_id=_service_tenant(db, service), enterprise_id=service.enterprise_id, service_id=service.id, customer_user_id=customer_id,
@@ -287,11 +293,11 @@ def create_booking(db: Session, actor: Actor, body, idempotency_key: str | None 
         provider_user_id=service.provider_user_id, provider_name=service.provider_name or service.instructor_name, delivery_mode=mode, starts_at=starts,
         ends_at=starts + timedelta(minutes=slots.duration_of(service)), time_zone=service.time_zone or slots.DEFAULT_TIME_ZONE, participants=participants,
         status=status, payment_status=payment, amount=amount, currency=service.currency, paid_at=now if paid_up else None, hold_expires_at=hold,
-        notes=(body.notes or None), idempotency_key=key,
+        notes=(body.notes or None), idempotency_key=key, free_consultation=bool(free_number), free_consultation_number=free_number,
     )
     db.add(booking)
     db.flush()
-    _log(db, booking, "created", actor, to_status=status, detail={"payment_status": payment, "participants": participants, "on_behalf": manual})
+    _log(db, booking, "created", actor, to_status=status, detail={"payment_status": payment, "participants": participants, "on_behalf": manual, **({"free_consultation": free_number} if free_number else {})})
     if paid_up:
         _log(db, booking, "paid", actor, detail={"amount": amount})
     try:
@@ -603,7 +609,8 @@ def booking_view(db: Session, booking: ServiceBooking, actor: Actor, *, detail: 
         cancel_blocked = decision["reason"]
     row = {
         "id": booking.id, "reference": booking.reference or make_reference(booking.id), "status": booking.status, "stage": stage_of(booking), "source": source_of(booking),
-        "payment_status": booking.payment_status, "refund_status": live_refund_status(db, booking), "service_id": booking.service_id, "service_name": service.service_name,
+        "payment_status": booking.payment_status, "free_consultation": bool(booking.free_consultation), "free_consultation_number": booking.free_consultation_number,
+        "refund_status": live_refund_status(db, booking), "service_id": booking.service_id, "service_name": service.service_name,
         "provider_id": booking.provider_user_id, "provider_name": booking.provider_name, "enterprise_id": booking.enterprise_id,
         "enterprise_name": getattr(enterprise, "business_short_name", None), "delivery_mode": booking.delivery_mode,
         "starts_at": slots.to_local_iso(booking.starts_at, tz), "ends_at": slots.to_local_iso(booking.ends_at, tz), "timezone": booking.time_zone,

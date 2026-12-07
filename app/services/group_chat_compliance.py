@@ -17,11 +17,37 @@ from app.models.chat_model import Conversation, ConversationParticipant
 from app.models.group_chat_model import (
     GroupAuditLog, GroupConsent, GroupDataRequest, GroupReport, VerifiedProvider,
 )
+from app.services import group_chat_access as access
 from app.services import group_chat_common as common
 from app.services import group_chat_notify as notify
 
 
 # ---------------------------------------------------------------- audit trail (read only)
+
+def _audit_reader(db: Session, current_user: dict, conversation_id: UUID, access_token: str | None) -> tuple[Conversation, bool]:
+    """(the group, whether the caller is compliance). 403 unless they are its owner or compliance."""
+    conversation = common.load_group(db, conversation_id)
+    member = common.get_member(db, conversation.id, common.user_uuid(current_user))
+    is_owner = member is not None and member.membership_status == "active" and member.group_role == "owner"
+    compliance = common.is_compliance_admin(db, current_user, conversation, access_token)
+    if not is_owner and not compliance:
+        raise HTTPException(status_code=403, detail="Only the group owner and compliance can read the audit trail")
+    return conversation, compliance
+
+
+def _names_for(db: Session, conversation: Conversation, user_ids, current_user: dict) -> dict:
+    """{user id: name} for rows written before names were saved with them, and for people who have gone."""
+    ids = list({u for u in user_ids if u})
+    if not ids:
+        return {}
+    found = common.resolve_names(db, conversation, ids, current_user)
+    kept = {
+        m.user_id: m.custom_display_name or m.display_name
+        for m in db.query(ConversationParticipant).filter(
+            ConversationParticipant.conversation_id == conversation.id, ConversationParticipant.user_id.in_(ids)).all()
+    }
+    return {uid: found.get(str(uid)) or kept.get(uid) for uid in ids}
+
 
 def list_audit(
     db: Session, current_user: dict, conversation_id: UUID, *, action: str | None = None, target_user_id: UUID | None = None,
@@ -29,22 +55,72 @@ def list_audit(
 ) -> dict:
     """Every admin action, role change, consent and message edit, newest first. Readable by the group's owner and by
     compliance. There is no way to change or delete an entry."""
-    conversation = common.load_group(db, conversation_id)
-    member = common.get_member(db, conversation.id, common.user_uuid(current_user))
-    is_owner = member is not None and member.membership_status == "active" and member.group_role == "owner"
-    if not is_owner and not common.is_compliance_admin(db, current_user, conversation, access_token):
-        raise HTTPException(status_code=403, detail="Only the group owner and compliance can read the audit trail")
+    conversation, compliance = _audit_reader(db, current_user, conversation_id, access_token)
     query = db.query(GroupAuditLog).filter(GroupAuditLog.conversation_id == conversation.id)
     if action:
         query = query.filter(GroupAuditLog.action == action)
     if target_user_id:
         query = query.filter(GroupAuditLog.target_user_id == target_user_id)
     total = query.count()
-    items = query.order_by(GroupAuditLog.created_at.desc(), GroupAuditLog.id).offset((page - 1) * page_size).limit(page_size).all()
+    rows = query.order_by(GroupAuditLog.created_at.desc(), GroupAuditLog.id).offset((page - 1) * page_size).limit(page_size).all()
+    missing = [r.actor_id for r in rows if not r.actor_name] + [r.target_user_id for r in rows if not r.target_name]
+    names = _names_for(db, conversation, missing, current_user)
+    # what a reporter wrote is for the people who review reports, not for everyone who can read the trail
+    described: dict = {}
+    if compliance:
+        wanted = {r.details.get("report_id") for r in rows if r.action.startswith("report_") and r.details}
+        ids = [UUID(x) for x in wanted if x]
+        if ids:
+            described = {str(i): text for i, text in db.query(GroupReport.id, GroupReport.details).filter(GroupReport.id.in_(ids)).all()}
+    items = [
+        {"id": r.id, "conversation_id": r.conversation_id, "actor_id": r.actor_id, "actor_role": r.actor_role, "action": r.action,
+         "target_user_id": r.target_user_id, "message_id": r.message_id, "reason": r.reason, "details": r.details,
+         "created_at": r.created_at, "actor_name": r.actor_name or names.get(r.actor_id),
+         "target_user_name": r.target_name or names.get(r.target_user_id),
+         "report_description": described.get((r.details or {}).get("report_id")) if r.action.startswith("report_") else None}
+        for r in rows
+    ]
     return {"items": items, "total": total}
 
 
+def audit_members(db: Session, current_user: dict, conversation_id: UUID, *, access_token: str | None = None) -> dict:
+    """The people who appear as the affected member in this group's trail, for the filter (send `target_user_id`)."""
+    conversation, _compliance = _audit_reader(db, current_user, conversation_id, access_token)
+    rows = (
+        db.query(GroupAuditLog.target_user_id, GroupAuditLog.target_name)
+        .filter(GroupAuditLog.conversation_id == conversation.id, GroupAuditLog.target_user_id.isnot(None))
+        .order_by(GroupAuditLog.created_at.desc()).all()
+    )
+    latest: dict = {}
+    for user_id, name in rows:
+        latest[user_id] = latest.get(user_id) or name
+    names = _names_for(db, conversation, [u for u, n in latest.items() if not n], current_user)
+    states = dict(
+        db.query(ConversationParticipant.user_id, ConversationParticipant.membership_status)
+        .filter(ConversationParticipant.conversation_id == conversation.id).all()
+    )
+    items = [{"user_id": u, "name": n or names.get(u), "membership_status": states.get(u)} for u, n in latest.items()]
+    items.sort(key=lambda i: ((i["name"] or "~").casefold(), str(i["user_id"])))
+    return {"items": items, "total": len(items)}
+
+
 # ---------------------------------------------------------------- reports
+
+_ADMIN_ONLY_ACTIONS = ("group_created", "legal_hold_set", "legal_hold_cleared", "owner_reassigned",
+                       "report_reviewing", "report_resolved", "report_dismissed")
+
+
+def _known_admins(db: Session, tenant_id: UUID | None) -> list[UUID]:
+    """Administrators of the clinic this service has itself seen acting as one. Used when the identity service will not
+    list them to the person reporting (it answers with the caller's own token)."""
+    if tenant_id is None:
+        return []
+    acted = db.query(GroupAuditLog.actor_id).filter(
+        GroupAuditLog.tenant_id == tenant_id, GroupAuditLog.actor_id.isnot(None),
+        GroupAuditLog.actor_role.in_(("admin", "super_admin")), GroupAuditLog.action.in_(_ADMIN_ONLY_ACTIONS),
+    ).distinct().all()
+    return [row[0] for row in acted]
+
 
 def _compliance_recipients(db: Session, conversation: Conversation, access_token: str | None) -> list[UUID]:
     """The clinic's Enterprise Admins and the Platform Super Admins."""
@@ -61,9 +137,9 @@ def _compliance_recipients(db: Session, conversation: Conversation, access_token
             tenant_id = conversation.tenant_id
 
         admins, _ = recipients.resolve_enterprise_admin_user_ids(db, _Owner(), access_token=access_token)
-        ids += admins
     except Exception:
-        pass
+        admins = []
+    ids += admins or _known_admins(db, conversation.tenant_id)
     return list(dict.fromkeys(ids))
 
 
@@ -75,10 +151,13 @@ def create_report(db: Session, current_user: dict, conversation_id: UUID, payloa
         from app.repository import chat_repo
 
         message = chat_repo.get_message_by_id(db, payload.message_id)
-        if message is None or message.conversation_id != conversation.id or (
-            member.history_from is not None and message.created_at <= member.history_from
-        ):
+        if message is None or message.conversation_id != conversation.id or not access.reader_for(db, conversation, member).sees(message.created_at):
             raise HTTPException(status_code=404, detail="Message not found")
+    # the same person reporting the same thing again while it is still open is saved, but does not alert anyone twice
+    repeat = db.query(GroupReport.id).filter(
+        GroupReport.conversation_id == conversation.id, GroupReport.reporter_id == member.user_id,
+        GroupReport.message_id == payload.message_id, GroupReport.status.in_(("open", "reviewing")),
+    ).first() is not None
     report = GroupReport(
         conversation_id=conversation.id, tenant_id=conversation.tenant_id, message_id=payload.message_id,
         reporter_id=member.user_id, reason=payload.reason, details=payload.details,
@@ -89,7 +168,9 @@ def create_report(db: Session, current_user: dict, conversation_id: UUID, payloa
                  details={"report_id": str(report.id), "reason": payload.reason})
     db.commit()
     db.refresh(report)
-    notify.notify_report(db, conversation, _compliance_recipients(db, conversation, access_token), report.id, payload.message_id is not None)
+    if not repeat:
+        recipients = [u for u in _compliance_recipients(db, conversation, access_token) if u != member.user_id]
+        notify.notify_report(db, conversation, recipients, report.id, payload.message_id is not None)
     return report
 
 
@@ -121,21 +202,120 @@ def list_reports(
     return {"items": items, "total": total}
 
 
+REPORT_TRANSITIONS = {
+    "open": ("reviewing", "resolved", "dismissed"),
+    "reviewing": ("resolved", "dismissed"),
+    "resolved": ("reviewing",),      # reopening: a note is required
+    "dismissed": ("reviewing",),
+}
+
+
 def resolve_report(db: Session, current_user: dict, report_id: UUID, payload, access_token: str | None = None) -> GroupReport:
+    """Changes the report's status only. Hiding a message, removing or muting a member and closing a group are separate
+    actions with their own endpoints and audit entries."""
     tenant = _report_scope(db, current_user, access_token)
     report = db.query(GroupReport).filter(GroupReport.id == report_id).first()
     if report is None or (tenant is not None and report.tenant_id != tenant):
         raise HTTPException(status_code=404, detail="Report not found")
+    previous = report.status
+    changed = payload.status != previous
+    if changed and payload.status not in REPORT_TRANSITIONS.get(previous, ()):
+        raise HTTPException(status_code=409, detail={
+            "code": "REPORT_TRANSITION_NOT_ALLOWED", "message": f"A {previous} report cannot be moved to {payload.status}",
+        })
+    reopening = changed and previous in ("resolved", "dismissed")
+    if reopening and not (payload.note and payload.note.strip()):
+        raise HTTPException(status_code=422, detail={"code": "REPORT_NOTE_REQUIRED", "message": "A note is required to reopen a report"})
     conversation = db.query(Conversation).filter(Conversation.id == report.conversation_id).first()
-    report.status, report.resolution_note = payload.status, payload.note
+    report.status = payload.status
+    report.resolution_note = payload.note
+    if payload.public_summary is not None:
+        report.public_summary = payload.public_summary.strip() or None
     if payload.status in ("resolved", "dismissed"):
         report.resolved_by, report.resolved_at = common.user_uuid(current_user), datetime.utcnow()
+    if reopening:
+        report.resolved_by = report.resolved_at = report.public_summary = None
     if conversation is not None:
         common.audit(db, conversation, actor=current_user, action="report_" + payload.status, message_id=report.message_id,
-                     reason=payload.note, details={"report_id": str(report.id)})
+                     reason=payload.note, details={"report_id": str(report.id), "previous_status": previous})
     db.commit()
     db.refresh(report)
+    if changed and conversation is not None and report.reporter_id != common.user_uuid(current_user):
+        notify.notify_report_status(db, conversation, report.reporter_id, report.id, report.status)
     return report
+
+
+def _report_steps(db: Session, report: GroupReport) -> list[GroupAuditLog]:
+    """The audit entries of one report, oldest first."""
+    rows = (
+        db.query(GroupAuditLog)
+        .filter(GroupAuditLog.conversation_id == report.conversation_id,
+                GroupAuditLog.action.in_(("report_filed", "report_reviewing", "report_resolved", "report_dismissed")))
+        .order_by(GroupAuditLog.created_at, GroupAuditLog.id).all()
+    )
+    return [r for r in rows if (r.details or {}).get("report_id") == str(report.id)]
+
+
+def _status_of(entry: GroupAuditLog) -> str:
+    return "open" if entry.action == "report_filed" else entry.action.removeprefix("report_")
+
+
+_DEFAULT_SUMMARY = {
+    "resolved": "Your report was reviewed and resolved.",
+    "dismissed": "Your report was reviewed. No further action was taken.",
+}
+
+
+def _own_report(db: Session, report: GroupReport, group_name: str | None) -> dict:
+    """What the reporter sees: never the reviewer's note or identity."""
+    history = [{"status": _status_of(e), "at": e.created_at} for e in _report_steps(db, report)]
+    return {
+        "id": report.id, "group_id": report.conversation_id, "group_name": group_name,
+        "report_type": "message" if report.message_id else "group", "message_id": report.message_id, "reason": report.reason,
+        "details": report.details, "status": report.status, "submitted_at": report.created_at,
+        "updated_at": history[-1]["at"] if history else report.resolved_at or report.created_at,
+        "resolution_summary": report.public_summary or _DEFAULT_SUMMARY.get(report.status), "history": history,
+    }
+
+
+def my_reports(db: Session, current_user: dict, *, status: str | None = None, page: int = 1, page_size: int = 20) -> dict:
+    query = (
+        db.query(GroupReport, Conversation.subject)
+        .outerjoin(Conversation, Conversation.id == GroupReport.conversation_id)
+        .filter(GroupReport.reporter_id == common.user_uuid(current_user))
+    )
+    if status:
+        query = query.filter(GroupReport.status == status)
+    total = query.count()
+    rows = query.order_by(GroupReport.created_at.desc(), GroupReport.id).offset((page - 1) * page_size).limit(page_size).all()
+    return {"items": [_own_report(db, r, name) for r, name in rows], "total": total, "page": page, "page_size": page_size}
+
+
+def my_report(db: Session, current_user: dict, report_id: UUID) -> dict:
+    row = (
+        db.query(GroupReport, Conversation.subject)
+        .outerjoin(Conversation, Conversation.id == GroupReport.conversation_id)
+        .filter(GroupReport.id == report_id, GroupReport.reporter_id == common.user_uuid(current_user)).first()
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    return _own_report(db, row[0], row[1])
+
+
+def report_history(db: Session, current_user: dict, report_id: UUID, access_token: str | None = None) -> dict:
+    """For compliance: who moved the report, when, and their internal note."""
+    tenant = _report_scope(db, current_user, access_token)
+    report = db.query(GroupReport).filter(GroupReport.id == report_id).first()
+    if report is None or (tenant is not None and report.tenant_id != tenant):
+        raise HTTPException(status_code=404, detail="Report not found")
+    entries = _report_steps(db, report)
+    conversation = db.query(Conversation).filter(Conversation.id == report.conversation_id).first()
+    names = _names_for(db, conversation, [e.actor_id for e in entries if not e.actor_name], current_user) if conversation else {}
+    return {"report_id": report.id, "items": [
+        {"status": _status_of(e), "at": e.created_at, "actor_id": e.actor_id, "actor_name": e.actor_name or names.get(e.actor_id),
+         "actor_role": e.actor_role, "note": e.reason}
+        for e in entries
+    ]}
 
 
 # ---------------------------------------------------------------- legal hold

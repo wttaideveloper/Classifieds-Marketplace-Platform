@@ -249,7 +249,7 @@ def test_an_enrolled_learner_sees_the_live_session_links(senv, monkeypatch):
     env.db.add(TrainingEnrolment(training_id=env.training.id, participant_name="Lee", participant_email="lee@example.com", status="enrolled", qr_code="Q1"))
     env.db.add(TrainingEnrolment(training_id=env.training.id, participant_name="Pat", participant_email="pat@example.com", status="pending_approval", qr_code="Q2"))
     env.db.add(TrainingEnrolment(training_id=env.training.id, participant_name="Old", participant_email="old@example.com", status="enrolled", qr_code="Q3",
-                                 access_expires_at=datetime.utcnow() - timedelta(days=1)))
+                                 access_expires_at=datetime(2026, 1, 1)))  # expired, also by the frozen clock used below
     env.db.commit()
     as_user(env, env.admin).put(f"{M}/trainings/{env.training.id}/sessions/{env.live.id}", json={"provider": "zoom"})
     as_user(env, env.admin).post(f"{M}/trainings/{env.training.id}/sessions/{env.live.id}/generate")

@@ -13,10 +13,12 @@ from fastapi import HTTPException
 from app.services import training_service
 
 
-VIDEO_LESSON = {"id": "lv1", "type": "video", "title": "Intro", "duration": 10, "content_url": "https://cdn/v.mp4"}
-LIVE_LESSON = {"id": "lv2", "type": "live", "title": "Live practice", "meeting_link": "https://meet/x", "join_meta": "Opens 10 min before"}
-VENUE_LESSON = {"id": "lv3", "type": "venue", "title": "Studio floor", "venue": "Studio B", "address": "214 Oak St", "pass_code": "CODE1", "check_in_window": "9-9:20am"}
-EXAM_LESSON = {"id": "lv4", "type": "exam", "title": "Checkpoint", "assessment_id": "assess-1"}
+# Only MANDATORY lessons gate the next section (get_secure_training_content_service), so the first section's lessons are marked mandatory.
+VIDEO_LESSON = {"id": "lv1", "type": "video", "title": "Intro", "duration": 10, "content_url": "https://cdn/v.mp4", "is_mandatory": True}
+LIVE_LESSON = {"id": "lv2", "type": "live", "title": "Live practice", "meeting_link": "https://meet/x", "join_meta": "Opens 10 min before", "is_mandatory": True}
+VENUE_LESSON = {"id": "lv3", "type": "venue", "title": "Studio floor", "venue": "Studio B", "address": "214 Oak St", "pass_code": "CODE1", "check_in_window": "9-9:20am",
+                "is_mandatory": True}
+EXAM_LESSON = {"id": "lv4", "type": "exam", "title": "Checkpoint", "assessment_id": "assess-1", "is_mandatory": True}
 
 ASSESSMENT = {
     "id": "assess-1",

@@ -70,6 +70,8 @@ class BookingListItem(BaseModel):
     stage: BookingStage = Field(..., description="What the booking is waiting for: `pending` is split into pending_payment and legacy_pending_approval (made before approval was retired); otherwise the status.")
     source: Literal["customer", "manual"] = Field(..., description="customer: booked in the app; manual: booked by the clinic for the customer.")
     payment_status: PaymentStatus
+    free_consultation: bool = Field(False, description="One of the patient's free consultations with this physician: nothing to pay")
+    free_consultation_number: int | None = Field(None, description="Which one of the allowance: 1, 2")
     refund_status: RefundStatus | None = Field(None, description="Independent of the booking and payment status. null: no refund owed. pending: owed, not yet processed by the payment "
                                                                "gateway. completed only after the gateway confirms it. A cancelled booking stays cancelled whatever the refund does.")
     service_id: UUID

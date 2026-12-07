@@ -72,7 +72,7 @@ def test_dev_token_works_with_chat_dependency():
     from app.core.dependencies import get_current_user as resolve_user
     from fastapi.security import HTTPAuthorizationCredentials
 
-    user = resolve_user(HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))
+    user = resolve_user(None, HTTPAuthorizationCredentials(scheme="Bearer", credentials=token))      # (request, credentials): a bearer token needs no request
     assert user["id"] == TEST_PROVIDER_USER_ID
     assert user["role"] == "provider"
 

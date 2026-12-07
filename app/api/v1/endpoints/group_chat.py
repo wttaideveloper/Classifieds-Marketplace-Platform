@@ -21,6 +21,8 @@ from app.schemas.group_chat_schema import (
     PostingMute, ReactionBody, ReadStatusResponse, ReassignOwner, ReopenGroup, ReportCreate, ReportResolve, ReportResponse,
     ReportsResponse, RoleChange, SaveToRecord, SendGroupMessage, ShareHistory, TransferOwnership, VerifiedProviderCreate,
     VerifiedProviderResponse, ProviderCandidatesResponse,
+    AuditMembersResponse, ContextOptionsResponse, MyReportResponse, MyReportsResponse, ReactionDetailsResponse,
+    ReportHistoryResponse, SentInvitationsResponse,
 )
 from app.services import group_chat_compliance as compliance
 from app.services import group_chat_messages as messages
@@ -54,14 +56,33 @@ def create_group(request: Request, payload: GroupCreate, db: Session = Depends(g
 
 @router.get(
     "", response_model=GroupListResponse, summary="My groups (the Groups tab)",
-    description="Groups the caller is an active member of. `archived=true` lists the ones they archived (use `PATCH /conversations/{id}/archive`).",
+    description=(
+        "The groups the caller is in, then the ones they left (`membership_status: left`, read-only; `consent_status: withdrawn` when "
+        "they withdrew consent). `membership=active|left` narrows it. `context_type` + `context_id` give one training's or event's "
+        "groups. `archived=true` lists the ones they archived (use `PATCH /conversations/{id}/archive`)."
+    ),
 )
 def list_groups(
     kind: str | None = Query(None, pattern="^(care|program)$"), archived: bool = False, q: str | None = None,
     page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=100),
+    membership: str = Query("all", pattern="^(all|active|left)$"),
+    context_type: str | None = Query(None, pattern="^(training|event|program|appointment_series|care_episode)$"),
+    context_id: UUID | None = None,
     db: Session = Depends(get_db), current_user: dict = Depends(get_current_user),
 ):
-    return service.list_groups(db, current_user, kind=kind, archived=archived, search=q, page=page, page_size=page_size)
+    return service.list_groups(db, current_user, kind=kind, archived=archived, search=q, page=page, page_size=page_size,
+                               membership=membership, context_type=context_type, context_id=context_id)
+
+
+@router.get(
+    "/context-options", response_model=ContextOptionsResponse, summary="The trainings and events I have groups in (for filters)",
+    description="Distinct training / event id and name across all of the caller's groups, whatever the page. Same `membership` and `archived` as GET /groups.",
+)
+def group_context_options(
+    membership: str = Query("all", pattern="^(all|active|left)$"), archived: bool = False,
+    db: Session = Depends(get_db), current_user: dict = Depends(get_current_user),
+):
+    return service.context_options(db, current_user, membership=membership, archived=archived)
 
 
 # ---- training groups: pick a training, pick the people, create the group (docs/group-chat-training.md)
@@ -201,6 +222,21 @@ def list_invitations(db: Session = Depends(get_db), current_user: dict = Depends
 
 
 @router.get(
+    "/invitations/sent", response_model=SentInvitationsResponse, summary="Invitations I sent",
+    description=(
+        "For the owner and admins: the invitations the caller sent, in groups where they can still invite, with the current "
+        "status (pending | accepted | declined | withdrawn). One row per person and group: inviting again replaces the earlier one."
+    ),
+)
+def sent_invitations(
+    group_id: UUID | None = None, status_filter: str | None = Query(None, alias="status", pattern="^(pending|accepted|declined|withdrawn)$"),
+    page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db), current_user: dict = Depends(get_current_user),
+):
+    return service.sent_invitations(db, current_user, group_id=group_id, status=status_filter, page=page, page_size=page_size)
+
+
+@router.get(
     "/invitations/{group_id}", response_model=InvitationResponse,
     summary="One invitation, as the person is shown it before agreeing",
     description="What the group is for, who the providers are, how many people can see it, and what members can see. Nothing from inside the group.",
@@ -293,7 +329,34 @@ def list_reports(
                                    access_token=token(request))
 
 
-@router.patch("/reports/{report_id}", response_model=ReportResponse, summary="Review or resolve a report")
+@router.get("/reports/me", response_model=MyReportsResponse, summary="Reports I submitted",
+            description="Only the caller's own reports, with their status and the outcome they may be told. Never reviewer notes or identity.")
+def my_reports(
+    status_filter: str | None = Query(None, alias="status", pattern="^(open|reviewing|resolved|dismissed)$"),
+    page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db), current_user: dict = Depends(get_current_user),
+):
+    return compliance.my_reports(db, current_user, status=status_filter, page=page, page_size=page_size)
+
+
+@router.get("/reports/me/{report_id}", response_model=MyReportResponse, summary="One report I submitted")
+def my_report(report_id: UUID, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    return compliance.my_report(db, current_user, report_id)
+
+
+@router.get("/reports/{report_id}/history", response_model=ReportHistoryResponse, summary="Who moved a report, and when (compliance)")
+def report_history(request: Request, report_id: UUID, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    return compliance.report_history(db, current_user, report_id, token(request))
+
+
+@router.patch(
+    "/reports/{report_id}", response_model=ReportResponse, summary="Review or resolve a report",
+    description=(
+        "Allowed: open to reviewing, resolved or dismissed; reviewing to resolved or dismissed; resolved or dismissed back to "
+        "reviewing (a `note` is required). Anything else is 409 REPORT_TRANSITION_NOT_ALLOWED. `note` is internal; `public_summary` "
+        "is what the reporter sees. Only the status changes: moderation actions are separate."
+    ),
+)
 def resolve_report(request: Request, report_id: UUID, payload: ReportResolve, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
     return compliance.resolve_report(db, current_user, report_id, payload, token(request))
 
@@ -326,8 +389,13 @@ def update_group(request: Request, group_id: UUID, payload: GroupUpdate, db: Ses
     return service.update_group(db, current_user, group_id, payload, token(request))
 
 
-@router.patch("/{group_id}/settings", response_model=GroupResponse, summary="Posting by providers only (announcements)",
-              description="Owner or admin. On by default for a program group, off for a care group.")
+@router.patch("/{group_id}/settings", response_model=GroupResponse, summary="Who can post, and how far back members can read",
+              description=(
+                  "Owner or admin. `admins_only_posting`: on by default for a program group, off for a care group. `history_visibility` "
+                  "(program, training and event groups): from_join_date (default), full_history, or from_date. It applies to every member "
+                  "as soon as it changes, is written to the audit trail and announced in the group. A care group answers 409 "
+                  "HISTORY_VISIBILITY_NOT_ALLOWED."
+              ))
 def update_settings(group_id: UUID, payload: GroupSettingsUpdate, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
     return service.update_settings(db, current_user, group_id, payload)
 
@@ -352,13 +420,16 @@ def decline_invitation(group_id: UUID, payload: DeclineInvitation | None = None,
 
 
 @router.post("/{group_id}/consent/withdraw", summary="Withdraw my consent",
-             description="Takes effect at once: the person leaves the group and loses access. The consent record is kept with the withdrawal time.")
+             description=(
+                 "Takes effect at once: the person leaves the group. The consent record is kept with the withdrawal time. The group "
+                 "stays in their list as consent withdrawn; they can read nothing unless GROUP_WITHDRAWN_HISTORY_ENABLED is on."
+             ))
 def withdraw_consent(group_id: UUID, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
     return service.withdraw_consent(db, current_user, group_id)
 
 
 @router.post("/{group_id}/leave", summary="Leave the group",
-             description="The owner must hand the group over first (409).")
+             description="The owner must hand the group over first (409). The group stays in the person's list, read-only, up to this moment.")
 def leave_group(group_id: UUID, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
     return service.leave_group(db, current_user, group_id)
 
@@ -408,7 +479,7 @@ def invite_registered(request: Request, group_id: UUID, payload: InviteRegistere
 
 
 @router.delete("/{group_id}/members/{user_id}", summary="Remove a member (or cancel an invitation)",
-               description="Owner or admin. The person is told and loses access straight away. The owner cannot be removed. Removing an admin needs the owner or compliance, and a `reason`.")
+               description="Owner or admin. The person is told and loses access straight away. The owner cannot be removed. Removing an admin needs the owner or compliance, and a `reason`. For someone who already left, it takes away their read-only history.")
 def remove_member(
     request: Request, group_id: UUID, user_id: UUID, reason: str | None = Query(None, max_length=255),
     db: Session = Depends(get_db), current_user: dict = Depends(get_current_user),
@@ -486,6 +557,12 @@ def clear_legal_hold(request: Request, group_id: UUID, db: Session = Depends(get
 
 # ---- audit and reports
 
+@router.get("/{group_id}/audit/members", response_model=AuditMembersResponse, summary="Affected members in the audit trail",
+            description="Owner and compliance. For the Affected Member filter: send the chosen `user_id` as `target_user_id` to GET .../audit.")
+def audit_members(request: Request, group_id: UUID, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    return compliance.audit_members(db, current_user, group_id, access_token=token(request))
+
+
 @router.get("/{group_id}/audit", response_model=AuditResponse, summary="Audit trail (read only)",
             description="Admin actions, role changes, consents and message edits, newest first. The group owner and compliance can read it; nobody can change it.")
 def audit_trail(
@@ -506,9 +583,20 @@ def report(request: Request, group_id: UUID, payload: ReportCreate, db: Session 
 
 # ---- messages
 
+@router.get("/{group_id}/messages/{message_id}/reactions", response_model=ReactionDetailsResponse, summary="Who reacted",
+            description="Members of the group. Names follow the same privacy rules as the member list. Reading changes nothing.")
+def reaction_details(
+    group_id: UUID, message_id: UUID, emoji: str | None = Query(None, max_length=16),
+    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db), current_user: dict = Depends(get_current_user),
+):
+    return messages.reaction_details(db, current_user, group_id, message_id, emoji=emoji, page=page, page_size=page_size)
+
+
 @router.get("/{group_id}/messages", response_model=GroupMessagesResponse, summary="Read the messages",
             description=(
-                "Newest page first by `cursor`; items are returned oldest to newest. Only messages sent after the caller joined. "
+                "Newest page first by `cursor`; items are returned oldest to newest. Only messages sent after the caller joined, unless the "
+                "group shares history; someone who left gets what they could read up to then. "
                 "A retracted message shows `placeholder: \"Message retracted\"`, one an admin removed shows \"Message removed by admin\", "
                 "with no content. `first_unread_message_id` is where to put the \"new messages\" marker. Mark the group read with `POST /groups/{id}/read`."
             ))
@@ -537,12 +625,12 @@ def list_pinned(group_id: UUID, db: Session = Depends(get_db), current_user: dic
 
 
 @router.get("/{group_id}/search", response_model=GroupMessagesResponse, summary="Search this group",
-            description="Only messages sent after the caller joined.")
+            description="Only messages the caller may read (see GET .../messages).")
 def search(group_id: UUID, q: str = Query(..., min_length=2), limit: int = Query(50, ge=1, le=100), db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
     return messages.search_messages(db, current_user, group_id, q, limit=limit)
 
 
-@router.get("/{group_id}/files", summary="Shared files", description="Only files sent after the caller joined.")
+@router.get("/{group_id}/files", summary="Shared files", description="Only files of messages the caller may read.")
 def list_files(group_id: UUID, limit: int = Query(100, ge=1, le=200), db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
     return messages.list_files(db, current_user, group_id, limit=limit)
 
