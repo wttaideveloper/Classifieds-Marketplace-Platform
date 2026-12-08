@@ -36,6 +36,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models.event_aux_models import EventRegistration, EventRegistrationOption
+from app.services import event_holds
 from app.utils.event_accommodation import (
     AccommodationSelectionError,
     option_price as accommodation_option_price,
@@ -177,7 +178,7 @@ def _count_active_selections(db: Session, event_id: UUID, option_type: str, opti
             EventRegistrationOption.event_id == event_id,
             EventRegistrationOption.option_type == option_type,
             EventRegistrationOption.option_id == option_id,
-            EventRegistration.status.in_(_ACTIVE_REGISTRATION_STATUSES),
+            EventRegistration.status.in_(event_holds.SEAT_STATUSES),
         )
         .count()
     )

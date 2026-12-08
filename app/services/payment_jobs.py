@@ -58,9 +58,10 @@ def run_jobs(db: Session, which: tuple[str, ...] = JOBS, *, access_token: str | 
 
                 out[job] = payment_gateway_health.check(db, access_token=access_token)
             elif job == "holds":
-                from app.services import training_holds
+                from app.services import event_holds, training_holds
 
-                out[job] = {"training_orders_expired": training_holds.expire_stale(db, access_token=access_token)}
+                out[job] = {"training_orders_expired": training_holds.expire_stale(db, access_token=access_token),
+                            "event_orders_expired": event_holds.expire_stale(db)}
             elif job == "tax":
                 from app.services import tax_engine
 

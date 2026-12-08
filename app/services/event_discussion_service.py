@@ -99,7 +99,8 @@ def viewer_for(db: Session, event: Event, user: dict, token: str | None = None) 
         return Viewer(role="participant", **base)
     if user.get("role") == "admin":
         return Viewer(role=None, locked_reason="NOT_EVENT_ADMIN", **base)
-    return Viewer(role=None, locked_reason="REGISTRATION_CANCELLED" if rows else "NOT_REGISTERED", **base)
+    cancelled = any(r[0] not in ("pending_payment", "expired") for r in rows)          # an unpaid checkout is simply not registered yet
+    return Viewer(role=None, locked_reason="REGISTRATION_CANCELLED" if cancelled else "NOT_REGISTERED", **base)
 
 
 def _touch_member(db: Session, viewer: Viewer) -> None:

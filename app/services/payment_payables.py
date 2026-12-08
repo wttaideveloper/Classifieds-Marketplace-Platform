@@ -159,12 +159,17 @@ def _cart_order(db: Session, actor, body) -> Payable:
 
 def _event_order(db: Session, actor, body) -> Payable:
     from app.models.event_aux_models import EventOrder
+    from app.services import event_holds
 
-    order = db.get(EventOrder, _uuid(body.purchase_id, "purchase_id"))
+    order_id = _uuid(body.purchase_id, "purchase_id")
+    event_holds.expire_stale(db)                               # a hold that ran out is released first (it commits)
+    order = db.get(EventOrder, order_id)
     if order is None:
         raise _not_found("Order")
-    if not actor.is_super_admin and (actor.email or "") != (order.participant_email or "").strip().lower():
+    if not actor.is_super_admin and (actor.email or "").strip().lower() != (order.participant_email or "").strip().lower():
         raise _forbidden()
+    if order.status == "expired":
+        raise HTTPException(status_code=409, detail="The seat hold ran out before the payment. Check out again")
     if order.status in ("cancelled", "refunded") or order.payment_status not in ("pending", "failed"):
         raise HTTPException(status_code=409, detail="This order is not waiting for payment")
     event = order.event
@@ -318,13 +323,15 @@ def on_paid(db: Session, payment) -> None:
                 _paid_without_fulfilment(payment, problem)
         elif payment.purchase_type == "event_order":
             from app.models.event_aux_models import EventOrder
+            from app.services import event_holds
 
             order = db.get(EventOrder, UUID(payment.purchase_id))
-            if order is not None and order.status in ("cancelled", "refunded", "refund_requested"):
-                _paid_without_fulfilment(payment, f"the event order is {order.status}")      # cancelled meanwhile: flagged for refund
-            elif order is not None:
-                order.payment_status = "confirmed"
-                order.payment_provider = "marketplace"
+            if order is not None:
+                problem, registered = event_holds.confirm_paid(db, order)       # confirms the order and the held registration
+                if problem:
+                    _paid_without_fulfilment(payment, problem)                  # cancelled / full meanwhile: flagged for refund
+                elif registered:
+                    payment.extra = {**(payment.extra or {}), "event_registration_confirmed": True}
     except Exception:
         logger.exception("could not update the order after payment %s", payment.id)
 
@@ -363,7 +370,9 @@ def _confirm_training_order(db: Session, order_id: UUID) -> str | None:
 
 def after_paid(payment) -> None:
     """After the payment is committed: tell the business about the booking / enrolment (the customer already gets payment_succeeded)."""
-    if payment.purchase_type not in ("service_order", "training_order") or payment.status not in ("succeeded",):
+    if payment.purchase_type not in ("service_order", "training_order", "event_order") or payment.status not in ("succeeded",):
+        return
+    if payment.purchase_type == "event_order" and not (payment.extra or {}).get("event_registration_confirmed"):
         return
 
     def runner(payment_id: str, purchase_type: str, purchase_id: str):
@@ -385,6 +394,18 @@ def after_paid(payment) -> None:
                         from app.services import scheduling_sync
 
                         scheduling_sync.booking_changed(booking.id)
+                elif purchase_type == "event_order":
+                    from app.models.event_aux_models import EventOrder, EventRegistration
+                    from app.services import scheduling_sync
+                    from app.services.notification_triggers import notify_registration_confirmation
+
+                    order = db.get(EventOrder, UUID(purchase_id))
+                    registration = (db.query(EventRegistration).filter(EventRegistration.event_id == order.event_id, EventRegistration.status == "confirmed",
+                                                                       func.lower(EventRegistration.participant_email) == (order.participant_email or "").lower())
+                                    .first()) if order is not None else None
+                    if registration is not None:
+                        notify_registration_confirmation(db, order.event, registration)
+                        scheduling_sync.event_changed(order.event_id)       # the attendee's calendar invitation
                 else:
                     from app.models.training_model import Training, TrainingEnrolment, TrainingOrder
                     from app.services import training_workflow_notifications

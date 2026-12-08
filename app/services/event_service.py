@@ -31,7 +31,7 @@ from app.repository.event_repo import (
     viewer_owns_event,
 )
 from app.repository.query_utils import build_pagination_meta
-from app.services import event_speakers, review_audit
+from app.services import event_holds, event_speakers, review_audit
 from app.services.review_common import ListOptions, apply_list_options, not_deleted, rating_distribution, shown_reason, status_label
 from app.schemas.event_schema import (
     EventDetailResponse,
@@ -709,6 +709,7 @@ def get_event_service(
     # 404 (not 403) for events the reader may not see, so hidden events are indistinguishable from absent ones.
     if not event or not can_view_event(db, event, viewer, access_token=access_token):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found")
+    event_holds.expire_stale(db, event_id)          # so seats of unpaid checkouts that ran out do not read as taken
     detail = apply_event_inventory(db, event, map_event_detail(event))
     email = (current_user or {}).get("email")
     registration = None
@@ -1085,11 +1086,11 @@ def _seats_taken(db: Session, event_id: UUID, ticket_type_id: str | None = None)
 
     reg_conditions = [
         EventRegistration.event_id == event_id,
-        EventRegistration.status.in_(_ACTIVE_REGISTRATION_STATUSES),
+        EventRegistration.status.in_(event_holds.SEAT_STATUSES),
     ]
     order_conditions = [
         EventOrder.event_id == event_id,
-        EventOrder.status == "confirmed",
+        EventOrder.status.in_(("confirmed", "pending")),
         EventOrder.quantity != "1",
     ]
     if ticket_type_id is not None:
@@ -1117,7 +1118,7 @@ def _seats_taken_grouped(db: Session, event_id: UUID) -> tuple[int, dict[str, in
         db.query(EventRegistration.ticket_type_id, sa.func.count(EventRegistration.id))
         .filter(
             EventRegistration.event_id == event_id,
-            EventRegistration.status.in_(_ACTIVE_REGISTRATION_STATUSES),
+            EventRegistration.status.in_(event_holds.SEAT_STATUSES),
         )
         .group_by(EventRegistration.ticket_type_id)
         .all()
@@ -1128,7 +1129,7 @@ def _seats_taken_grouped(db: Session, event_id: UUID) -> tuple[int, dict[str, in
             by_ticket[str(ticket_id)] = by_ticket.get(str(ticket_id), 0) + count
     order_rows = (
         db.query(EventOrder.ticket_type_id, EventOrder.quantity)
-        .filter(EventOrder.event_id == event_id, EventOrder.status == "confirmed", EventOrder.quantity != "1")
+        .filter(EventOrder.event_id == event_id, EventOrder.status.in_(("confirmed", "pending")), EventOrder.quantity != "1")
         .all()
     )
     for ticket_id, quantity in order_rows:
@@ -1262,6 +1263,10 @@ def _cancel_registration_and_release_seat(db: Session, event, reg, *, actor: str
     count is over confirmed/attended registrations). The audit row is staged in the same transaction.
     """
     previous = reg.status
+    if previous == event_holds.PENDING:                # nothing was paid: the unpaid order closes with it
+        held = event_holds.order_of(db, reg)
+        if held is not None:
+            held.status, held.payment_status = "cancelled", "cancelled"
     reg.status = "cancelled"
     _log_audit(
         db, event.id, audit_action,
@@ -1329,6 +1334,8 @@ def create_registration_service(db: Session, event_id: UUID, payload, current_us
     if group_size < 1:
         group_size = 1
 
+    event_holds.expire_stale(db, event_id)          # before the lock: it commits
+
     # --- Phase A: Duplicate registration protection ---
     # Normalise email for comparison — strip + lowercase, matching project convention.
     # Only block if an *active* (confirmed/attended) registration already exists.
@@ -1364,7 +1371,7 @@ def create_registration_service(db: Session, event_id: UUID, payload, current_us
             max_capacity = int(float(str(event.capacity).strip()))
             current_count = db.query(EventRegistration).filter(
                 EventRegistration.event_id == event_id,
-                EventRegistration.status.in_(["confirmed", "attended"])
+                EventRegistration.status.in_(event_holds.SEAT_STATUSES)
             ).count()
             if current_count + need > max_capacity:
                 raise HTTPException(
@@ -1378,7 +1385,7 @@ def create_registration_service(db: Session, event_id: UUID, payload, current_us
             if isinstance(t, dict) and str(t.get("id")) == str(payload.ticket_type_id) and t.get("capacity"):
                 try:
                     cap = int(float(str(t["capacity"]).strip()))
-                    cnt = db.query(EventRegistration).filter(EventRegistration.event_id==event_id, EventRegistration.ticket_type_id==payload.ticket_type_id, EventRegistration.status.in_(["confirmed","attended"])).count()
+                    cnt = db.query(EventRegistration).filter(EventRegistration.event_id==event_id, EventRegistration.ticket_type_id==payload.ticket_type_id, EventRegistration.status.in_(event_holds.SEAT_STATUSES)).count()
                     if cnt + need > cap:
                         raise HTTPException(status_code=400, detail=f"Ticket type at capacity ({cap})")
                 except ValueError:
@@ -1386,7 +1393,7 @@ def create_registration_service(db: Session, event_id: UUID, payload, current_us
     if event.max_participants:
         try:
             max_p = int(float(str(event.max_participants).strip()))
-            current = db.query(EventRegistration).filter(EventRegistration.event_id==event_id, EventRegistration.status.in_(["confirmed","attended"])).count()
+            current = db.query(EventRegistration).filter(EventRegistration.event_id==event_id, EventRegistration.status.in_(event_holds.SEAT_STATUSES)).count()
             if current + need > max_p:
                 raise HTTPException(status_code=400, detail=f"Maximum participants reached ({max_p})")
         except ValueError:
@@ -1806,7 +1813,7 @@ def get_event_attendance_service(db: Session, event_id: UUID):
     from app.schemas.event_schema import EventAttendanceItem, EventAttendanceResponse
 
     event = _get_event_or_404(db, event_id)
-    regs = db.query(EventRegistration).filter(EventRegistration.event_id == event_id).all()
+    regs = db.query(EventRegistration).filter(EventRegistration.event_id == event_id, EventRegistration.status.notin_(event_holds.UNPAID)).all()
     attended = [r for r in regs if r.status == "attended"]
     no_show = [r for r in regs if r.status == "no_show"]
 
@@ -2305,7 +2312,7 @@ def get_event_reports_service(db: Session, event_id: UUID, report_type: str):
     from app.models.event_aux_models import EventFeedback, EventRegistration
 
     event = _get_event_or_404(db, event_id)
-    regs = db.query(EventRegistration).filter(EventRegistration.event_id == event_id).all()
+    regs = db.query(EventRegistration).filter(EventRegistration.event_id == event_id, EventRegistration.status.notin_(event_holds.UNPAID)).all()
 
     if report_type == "registration":
         by_status: dict = {}
@@ -2630,6 +2637,18 @@ def create_event_checkout_service(db: Session, event_id: UUID, payload, current_
         ticket_currency=ticket_currency if ticket_subtotal_decimal > 0 else None,
     )
 
+    # Phase 2.8: grand total = ticket + meal + accommodation. A free ticket (ticket_subtotal 0) with paid extras still
+    # produces a payable order — "free event" is a ticket-price concept, not a total-due one.
+    currency = priced_options.currency or ticket_currency
+    grand_total_decimal = (
+        ticket_subtotal_decimal + priced_options.meal_subtotal + priced_options.accommodation_subtotal
+    ).quantize(Decimal("0.01"))
+    amount = str(grand_total_decimal)
+    needs_payment = event_holds.required(payload.payment_provider, grand_total_decimal)
+    meal_ids = [line.option_id for line in priced_options.meal_lines]
+    accommodation_ids = [line.option_id for line in priced_options.accommodation_lines]
+    event_holds.expire_stale(db, event_id)          # before the lock: it commits
+
     try:
         # capacity per ticket type — lock Event row to prevent race
         db.query(Event).filter(Event.id == event_id).with_for_update().first()
@@ -2643,6 +2662,22 @@ def create_event_checkout_service(db: Session, event_id: UUID, payload, current_
         
         if existing_reg:
             raise HTTPException(status_code=409, detail="Participant is already registered for this event.")
+
+        held = event_holds.current(db, event_id, participant_email)
+        if held:
+            held_order, held_reg = held
+            own = ((current_user or {}).get("email") or "").strip().lower() == participant_email
+            if not own and not _is_owning_staff(db, event, current_user or {}, access_token):
+                raise HTTPException(status_code=409, detail="A payment is already pending for this participant.")
+            if needs_payment and event_holds.same_purchase(
+                    held_order, held_reg, ticket_type_id=payload.ticket_type_id, quantity=payload.quantity, amount=amount,
+                    currency=currency, meals=meal_ids, accommodation=accommodation_ids):
+                db.commit()                                  # releases the lock; the same unpaid order is paid, not a second one
+                db.refresh(held_order)
+                return held_order
+            if event_holds.payment_in_flight(db, held_order):
+                raise HTTPException(status_code=409, detail="A payment for this participant's order is being processed.")
+            event_holds.release(db, held_order, held_reg, "cancelled", offer="payment_pending")    # the selection changed
 
         if ticket and ticket.get("capacity"):
             try:
@@ -2688,18 +2723,8 @@ def create_event_checkout_service(db: Session, event_id: UUID, payload, current_
                         )
                 except ValueError:
                     pass
-        currency = priced_options.currency or ticket_currency
-
-        # Phase 2.8: grand total = ticket + meal + accommodation. A free ticket (ticket_subtotal 0) with paid
-        # extras still produces a payable order — "free event" is a ticket-price concept, not a total-due one.
-        # Computed directly in Decimal (compute_totals' float-for-JSON output is for API responses, e.g. the
-        # quote endpoint — not for this persisted amount string).
-        grand_total_decimal = (
-            ticket_subtotal_decimal + priced_options.meal_subtotal + priced_options.accommodation_subtotal
-        ).quantize(Decimal("0.01"))
-        amount = str(grand_total_decimal)
-
-        payment_status = "confirmed"  # stub: payment always confirmed (marketplace/merchant)
+        # Unpaid until POST /payments is verified; otherwise (free, collected by the merchant, or the switch off) confirmed at once.
+        order_state = "pending" if needs_payment else "confirmed"
         order = EventOrder(
             event_id=event_id,
             participant_name=payload.participant_name,
@@ -2708,8 +2733,8 @@ def create_event_checkout_service(db: Session, event_id: UUID, payload, current_
             quantity=str(payload.quantity),
             amount=amount,
             currency=currency,
-            payment_status=payment_status,
-            status="confirmed",
+            payment_status=order_state,
+            status=order_state,
             payment_provider=payload.payment_provider or "marketplace",
             ticket_subtotal=str(ticket_subtotal_decimal),
             meal_subtotal=str(priced_options.meal_subtotal),
@@ -2724,10 +2749,10 @@ def create_event_checkout_service(db: Session, event_id: UUID, payload, current_
             participant_name=payload.participant_name,
             participant_email=participant_email, # Normalized email
             ticket_type_id=payload.ticket_type_id,
-            status="confirmed",
-            qr_code=str(uuid.uuid4())[:12].upper(),
-            meal_selections=[line.option_id for line in priced_options.meal_lines] or None,
-            accommodation_selections=[line.option_id for line in priced_options.accommodation_lines] or None,
+            status=event_holds.PENDING if needs_payment else "confirmed",
+            qr_code=None if needs_payment else str(uuid.uuid4())[:12].upper(),      # the ticket exists once it is paid
+            meal_selections=meal_ids or None,
+            accommodation_selections=accommodation_ids or None,
         )
         from app.services.event_registration_identity import stamp_registration
         stamp_registration(reg, current_user, access_token)
@@ -2758,6 +2783,9 @@ def create_event_checkout_service(db: Session, event_id: UUID, payload, current_
         db.rollback()
         logger.error(f"Unexpected error during checkout: {e}")
         raise HTTPException(status_code=500, detail="An error occurred during checkout processing.")
+
+    if needs_payment:
+        return order          # confirmations and invitations follow the verified payment (payment_payables.after_paid)
 
     try:
         from app.services.notification_triggers import notify_payment_success
@@ -2846,6 +2874,8 @@ def create_event_refund_service(
             raise HTTPException(status_code=400, detail="Already refunded")
         if order.payment_status == "refunded":
             raise HTTPException(status_code=400, detail="Already refunded")
+        if order.status in ("pending", "expired"):
+            raise HTTPException(status_code=400, detail="This order has not been paid, so there is nothing to refund")
         # if attended, no refund per spec
         # check registration attended
         reg = db.query(EventRegistration).filter(EventRegistration.event_id==event_id, EventRegistration.participant_email==order.participant_email, EventRegistration.status=="attended").first()
@@ -3086,6 +3116,16 @@ def batch_checkin_service(db: Session, event_id: UUID, participants: list, curre
             })
             failed += 1
             continue
+        if reg.status in event_holds.UNPAID:
+            results.append({
+                "registration_id": reg.id,
+                "participant_name": reg.participant_name,
+                "participant_email": reg.participant_email,
+                "status": "failed",
+                "message": "Registration is not paid"
+            })
+            failed += 1
+            continue
         if reg.status == "attended":
             results.append({
                 "registration_id": reg.id,
@@ -3230,7 +3270,8 @@ def cancel_all_registrations(db: Session, event, *, reason: str | None, actor: s
 
     reason = (reason or "").strip() or "The event was cancelled"
     now = datetime.utcnow()
-    regs = db.query(EventRegistration).filter(EventRegistration.event_id == event.id, EventRegistration.status == "confirmed").all()
+    regs = db.query(EventRegistration).filter(EventRegistration.event_id == event.id,
+                                              EventRegistration.status.in_(("confirmed", event_holds.PENDING))).all()
     for reg in regs:
         reg.status, reg.cancel_reason, reg.cancelled_at, reg.cancelled_by, reg.cancelled_by_role = "cancelled", reason, now, actor, "merchant"
     waiting = db.query(EventWaitlist).filter(EventWaitlist.event_id == event.id, EventWaitlist.status.in_(("waiting", "payment_pending"))).all()
@@ -3457,6 +3498,8 @@ def check_in_service(db: Session, event_id: UUID, payload, current_user: dict | 
     if ev_chk and ev_chk.status in ["cancelled", "completed", "archived", "suspended"]:
         raise HTTPException(status_code=400, detail=f"Cannot check-in: event is {ev_chk.status}")
     _validate_session_for_event(ev_chk, payload.session_id)
+    if reg.status in event_holds.UNPAID:
+        raise HTTPException(status_code=400, detail="Cannot check-in: registration is not paid")
     if reg.status == "cancelled":
         raise HTTPException(status_code=400, detail="Cannot check-in: registration is cancelled")
     if reg.status == "attended":
@@ -3610,6 +3653,8 @@ def validate_qr_service(db: Session, event_id: UUID, qr_code: str | None):
         ticket_type_id=reg.ticket_type_id,
     )
     # A cancelled (or refunded) registration is not a valid ticket, even though the QR still resolves.
+    if reg.status in event_holds.UNPAID:
+        return EventQRValidateResponse(valid=False, message="Registration is not paid", **identity)
     if reg.status == "cancelled":
         return EventQRValidateResponse(valid=False, message="Registration is cancelled", **identity)
     if _registration_is_refunded(db, reg):
@@ -4007,6 +4052,8 @@ def update_event_order_status_service(db: Session, event_id: UUID, order_id: UUI
         "cancelled": [],
         "refunded": [],
         "completed": [],
+        "pending": ["cancelled"],
+        "expired": [],
     }
     order = db.query(EventOrder).filter(EventOrder.id == order_id, EventOrder.event_id == event_id).first()
     if not order:
@@ -4023,7 +4070,11 @@ def update_event_order_status_service(db: Session, event_id: UUID, order_id: UUI
         reg = _active_registration_for_order(db, order)
         if reg is not None and reg.status == "attended":
             raise HTTPException(status_code=400, detail=f"Cannot mark order {new_status}: participant already attended")
+        if order.status == "pending":
+            reg = event_holds.registration_of(db, order, (event_holds.PENDING,)) or reg
     previous = order.status
+    if previous == "pending":
+        order.payment_status = "cancelled"
     order.status = new_status
     if new_status == "refunded":
         order.payment_status = "refunded"

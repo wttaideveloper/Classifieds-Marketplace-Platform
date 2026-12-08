@@ -20,7 +20,7 @@ from app.db.database import Base, get_db
 from app.models import payment_model
 from app.models.cart_model import Cart, CartItem, Order, OrderItem
 from app.models.enterprise_model import Enterprise
-from app.models.event_aux_models import EventOrder
+from app.models.event_aux_models import EventAudit, EventOrder, EventRegistration, EventRegistrationOption, EventWaitlist
 from app.models.event_model import Event
 from app.models.notification_model import NotificationEventLog
 from app.models.payment_model import Currency, ExchangeRate
@@ -55,6 +55,7 @@ def world(monkeypatch):
 
     platform_settings.forget()                     # the settings cache is per process: start every test from the server settings
     tables = PAY_TABLES + [m.__table__ for m in (Enterprise, NotificationEventLog, Order, OrderItem, Cart, CartItem, Product, Event, EventOrder,
+                                                 EventRegistration, EventRegistrationOption, EventWaitlist, EventAudit,
                                                  PlatformSetting, MerchantCurrency, Coupon, CouponRedemption, EnterpriseLocation, Service,
                                                  ServiceBooking, ServiceBookingEvent, ServiceBookingReschedule, Training, TrainingEnrolment, TrainingOrder)]
     Base.metadata.create_all(engine, tables=tables)

@@ -52,6 +52,7 @@ from app.schemas.event_walk_in_schema import (
     WalkInSessionCheckIn,
     WalkInTicket,
 )
+from app.services import event_holds
 from app.services.event_attendee_service import get_attendee_service
 from app.services.event_dashboard_service import _parse_capacity
 from app.services.event_option_pricing_service import assert_capacity_available, persist_line_items, resolve_priced_selections
@@ -243,7 +244,7 @@ def _assert_capacity(db: Session, event, ticket_type_id: str | None, ticket) -> 
     if max_participants is not None:
         active = db.execute(
             sa.select(sa.func.count(EventRegistration.id)).where(
-                EventRegistration.event_id == event.id, EventRegistration.status.in_(["confirmed", "attended"])
+                EventRegistration.event_id == event.id, EventRegistration.status.in_(event_holds.SEAT_STATUSES)
             )
         ).scalar_one()
         if active + 1 > max_participants:

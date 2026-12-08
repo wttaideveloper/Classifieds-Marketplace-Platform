@@ -846,7 +846,11 @@ def checkout_quote(event_id: UUID, payload: EventCheckoutQuoteRequest, db: Sessi
     return get_checkout_quote_service(db, event_id, payload)
 
 
-@router.post("/{event_id}/checkout", response_model=EventOrderResponse, status_code=status.HTTP_201_CREATED, summary="Checkout — Paid Registration")
+@router.post("/{event_id}/checkout", response_model=EventOrderResponse, status_code=status.HTTP_201_CREATED, summary="Checkout — Paid Registration",
+             description="When online payment is required (EVENT_CHECKOUT_REQUIRES_PAYMENT), a paid checkout whose payment_provider is not `merchant` "
+                         "returns status and payment_status `pending`: pay it with POST /payments/quote and POST /payments (purchase_type event_order, "
+                         "purchase_id = this order's id), then POST /payments/{id}/verify. Only then is the registration confirmed. "
+                         "Repeating the same checkout returns the same unpaid order.")
 def checkout(request: Request, event_id: UUID, payload: EventCheckoutRequest, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
     return create_event_checkout_service(db, event_id, payload, current_user, extract_access_token(request))
 
@@ -1044,6 +1048,9 @@ def get_qr_image(request: Request, event_id: UUID, reg_id: UUID, db: Session = D
         if ev is None:
             raise HTTPException(status_code=404, detail="Event not found")
         assert_event_access(db, ev, current_user, access_token=extract_access_token(request))
+
+    if not reg.qr_code:
+        raise HTTPException(status_code=409, detail="The ticket is available once the registration is paid")
 
     try:
         import qrcode
