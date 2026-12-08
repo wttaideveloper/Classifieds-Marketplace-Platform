@@ -6,11 +6,10 @@ disagree.
 
 Order state model (verified from every write in event_service.py):
 
-    EventOrder.status          confirmed | completed | cancelled | refund_requested | refunded
-    EventOrder.payment_status  confirmed | refund_requested | refunded          (pending / failed are
-                                                                                  only documented, never written;
-                                                                                  a cancelled order can keep a
-                                                                                  stale refund_requested here)
+    EventOrder.status          pending | confirmed | completed | cancelled | expired | refund_requested | refunded
+    EventOrder.payment_status  pending | confirmed | cancelled | expired | refund_requested | refunded
+                               (pending / expired: a checkout waiting for online payment, app/services/event_holds.py;
+                                a cancelled order can keep a stale refund_requested here)
 
 EventOrder has no registration foreign key; a registration is paired with its order by event + participant
 email, taking the latest order created at or before the registration (a checkout creates the order first,
@@ -51,7 +50,7 @@ def derive_payment_status(order_status: Any, order_payment_status: Any) -> str:
     payment = str(order_payment_status or "").lower()
     if status == "refunded" or payment == "refunded":
         return PAYMENT_REFUNDED
-    if status == "cancelled":
+    if status in ("cancelled", "expired"):          # expired: an unpaid checkout whose seat hold ran out
         return PAYMENT_CANCELLED
     if status == "refund_requested" or payment == "refund_requested":
         return PAYMENT_REFUND_REQUESTED
@@ -75,7 +74,7 @@ def payment_status_sql(order_id_col, order_status_col, order_payment_col, *, no_
     return sa.case(
         (order_id_col.is_(None), no_order_label),
         (sa.or_(status == "refunded", payment == "refunded"), PAYMENT_REFUNDED),
-        (status == "cancelled", PAYMENT_CANCELLED),
+        (status.in_(("cancelled", "expired")), PAYMENT_CANCELLED),
         (sa.or_(status == "refund_requested", payment == "refund_requested"), PAYMENT_REFUND_REQUESTED),
         (payment == "failed", PAYMENT_FAILED),
         (payment == "pending", PAYMENT_PENDING),

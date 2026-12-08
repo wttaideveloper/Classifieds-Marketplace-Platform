@@ -19,7 +19,7 @@ AttendeePaymentStatus = Literal[
     "free", "unpaid", "pending", "paid", "refund_requested", "refunded", "cancelled", "failed"
 ]
 # EventRegistration.status values the backend writes today.
-RegistrationStatusFilter = Literal["confirmed", "attended", "cancelled", "no_show"]
+RegistrationStatusFilter = Literal["confirmed", "attended", "cancelled", "no_show", "pending_payment", "expired"]
 AttendeeSort = Literal["newest", "oldest", "name", "email"]
 # How a registration was made. NULL in the database (every pre-existing row and every online registration) reads as "online".
 RegistrationSource = Literal["online", "walk_in"]

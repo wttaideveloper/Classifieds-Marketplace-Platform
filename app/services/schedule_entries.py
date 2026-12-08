@@ -133,6 +133,7 @@ def booking_sync_entry(db: Session, booking) -> Entry:
 
 def event_entries(db: Session, event) -> list[Entry]:
     from app.models.event_aux_models import EventRegistration
+    from app.services import event_holds
     from app.services import meeting_service as ms
 
     regs = db.query(EventRegistration).filter(EventRegistration.event_id == event.id).all()
@@ -144,7 +145,7 @@ def event_entries(db: Session, event) -> list[Entry]:
 
     def people(session_id: str | None) -> list[Attendee]:
         return [Attendee(r.participant_email, r.participant_name, r.status in REGISTRATION_ACTIVE) for r in regs
-                if r.participant_email and (session_id is None or (r.session_id or "") in ("", session_id))]
+                if r.participant_email and r.status not in event_holds.UNPAID and (session_id is None or (r.session_id or "") in ("", session_id))]
 
     sessions = [s for s in (event.sessions or []) if isinstance(s, dict) and s.get("id")]
     out = []

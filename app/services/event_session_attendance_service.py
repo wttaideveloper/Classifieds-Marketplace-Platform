@@ -35,6 +35,7 @@ from app.schemas.event_session_attendance_schema import (
     EventSessionBatchCheckInResponse,
     EventSessionBatchCheckInResultItem,
 )
+from app.services import event_holds
 from app.services.event_service import (
     _actor_id,
     _actor_uuid,
@@ -91,6 +92,8 @@ def _assert_event_accepts_check_in(event) -> None:
 
 
 def _assert_registration_can_check_in(db: Session, reg) -> None:
+    if reg.status in event_holds.UNPAID:
+        raise HTTPException(status_code=400, detail="Cannot check-in: registration is not paid")
     if reg.status == "cancelled":
         raise HTTPException(status_code=400, detail="Cannot check-in: registration is cancelled")
     if _registration_is_refunded(db, reg):
@@ -318,6 +321,9 @@ def _batch_pass(db: Session, event, session: dict, participants: list, current_u
         identity = dict(registration_id=reg.id, qr_code=item.qr_code, participant_name=reg.participant_name, participant_email=reg.participant_email)
         if reg.status == "cancelled":
             results.append(EventSessionBatchCheckInResultItem(**identity, status="failed", message="Registration is cancelled"))
+            continue
+        if reg.status in event_holds.UNPAID:
+            results.append(EventSessionBatchCheckInResultItem(**identity, status="failed", message="Registration is not paid"))
             continue
         if reg.id in refunded:
             results.append(EventSessionBatchCheckInResultItem(**identity, status="failed", message="Registration was refunded"))
