@@ -23,10 +23,13 @@ MODULE_TYPES = {
 KEY_TYPES = {"tags": "tags", "primary_image": "additional_images", "instructor_photo": "additional_images", "gallery_images": "additional_images", "videos": "video",
              "promotional_video": "video", "documents": "supporting_document", "start_time": "time", "end_time": "time"}
 SINGLE_VALUE_KEYS = {"primary_image": 1, "instructor_photo": 1, "promotional_video": 1}
-RENDERER_TYPES = {"text": "short_text", "textarea": "long_text", "number": "number", "url": "reference_url", "date": "date", "time": "time", "select": "dropdown",
-                  "multi_select": "checkbox", "checkbox": "toggle", "datetime": "datetime", "image": "additional_images", "document": "supporting_document", "video": "video",
-                  "tags": "tags", "venue": "venue", "sessions": "sessions", "ticket_types": "ticket_types", "registration_fields": "registration_fields", "json": "json",
-                  "media": "additional_images"}
+RENDERER_TYPES = {
+    **{meta["renderer"]: name for name, meta in TYPES.items()},
+    "text": "short_text", "textarea": "long_text", "number": "number", "url": "reference_url", "date": "date", "time": "time", "select": "dropdown",
+    "multi_select": "checkbox", "checkbox": "toggle", "datetime": "datetime", "image": "additional_images", "document": "supporting_document", "video": "video",
+    "tags": "tags", "venue": "venue", "sessions": "sessions", "ticket_types": "ticket_types", "registration_fields": "registration_fields", "json": "json",
+    "media": "additional_images",
+}
 
 
 def type_of(field: dict, registry: dict) -> str:

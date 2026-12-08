@@ -182,3 +182,29 @@ def test_the_builder_sees_the_draft_and_everything_and_the_enterprise_admin_the_
     assert view["audience"] == "enterprise_admin" and view["version"] == 1 and "staff_only" in keys and "old_field" not in keys and "in_hidden" not in keys
     speaker = next(f for s in view["definition"]["sections"] for f in s["fields"] if f["key"] == "speaker")
     assert speaker["required"] is True and speaker["validation"] == {"max_length": 60} and speaker["type"] == "short_text" and speaker["renderer"] == "text_input"
+
+
+def test_common_renderers_without_field_type_map_directly():
+    sections = [{
+        "id": "sec-custom", "title": "Screening", "position": 0, "is_enabled": True,
+        "fields": [
+            {"id": "f1", "stable_key": "cost_type", "source": "custom", "renderer": "radio_group", "label": "Cost Type", "is_enabled": True, "position": 0},
+            {"id": "f2", "stable_key": "prep", "source": "custom", "renderer": "rich_text_editor", "label": "Prep", "is_enabled": True, "position": 1},
+            {"id": "f3", "stable_key": "sheet", "source": "custom", "renderer": "document_uploader", "label": "Sheet", "is_enabled": True, "position": 2},
+            {"id": "f4", "stable_key": "imgs", "source": "custom", "renderer": "image_uploader", "label": "Images", "is_enabled": True, "position": 3},
+            {"id": "f5", "stable_key": "vid", "source": "custom", "renderer": "video_input", "label": "Video", "is_enabled": True, "position": 4},
+            {"id": "f6", "stable_key": "tags", "source": "custom", "renderer": "tag_input", "label": "Tags", "is_enabled": True, "position": 5},
+            {"id": "f7", "stable_key": "t", "source": "custom", "renderer": "time_picker", "label": "Time", "is_enabled": True, "position": 6},
+        ],
+    }]
+    out = legacy.to_common(sections, registry={}, domain_required=set())
+    by_key = {f["key"]: (f["type"], f["renderer"]) for f in out["sections"][0]["fields"]}
+    assert by_key == {
+        "cost_type": ("radio", "radio_group"),
+        "prep": ("rich_text", "rich_text_editor"),
+        "sheet": ("supporting_document", "document_uploader"),
+        "imgs": ("additional_images", "image_uploader"),
+        "vid": ("video", "video_input"),
+        "tags": ("tags", "tag_input"),
+        "t": ("time", "time_picker"),
+    }
