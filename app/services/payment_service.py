@@ -362,14 +362,18 @@ def _resume_or_block(db: Session, actor, payable, body) -> Payment | None:
     return None
 
 
+def gateway_for(db: Session, payable) -> tuple[str, str]:
+    """(gateway, source) a payment for this purchase would use. The quote shows it and the payment is created on it."""
+    if payable.purchase_type == "subscription_cycle":
+        return payable.extra["subscription_provider"], "subscription"
+    return payment_routing.for_tenant(db, payable.tenant_id)
+
+
 def _create(db: Session, actor, payable, body, *, key: str | None, attempt_no: int = 1, retry_of: Payment | None = None,
             access_token: str | None = None) -> tuple[Payment, dict]:
     if attempt_no > settings.PAYMENT_MAX_ATTEMPTS:
         raise _err(429, f"This order has had {settings.PAYMENT_MAX_ATTEMPTS} payment attempts. Contact support")
-    provider, gateway_source = payment_routing.for_tenant(db, payable.tenant_id)
-    if payable.purchase_type == "subscription_cycle":
-        provider = payable.extra["subscription_provider"]
-        gateway_source = "subscription"
+    provider, gateway_source = gateway_for(db, payable)
     billing = _billing(actor, payable, body.billing)
     charge_currency = (body.currency or payable.currency).upper()
     payer = payable.payer_user_id or actor.user_uuid

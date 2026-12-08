@@ -215,6 +215,9 @@ class PaymentListResponse(BaseModel):
 
 class QuoteResponse(BaseModel):
     """The price shown to the customer before they confirm: items, tax, the exchange rate and the final amount."""
+    gateway: Literal["stripe", "razorpay", "paypal", "plaid", "test"] = Field(
+        ..., description="The payment gateway POST /payments will use for this purchase (the business's assigned gateway, else the platform's). "
+                         "Show only its payment method. A saved method works only if its `provider` equals this")
     purchase_type: str
     purchase_id: str
     description: str

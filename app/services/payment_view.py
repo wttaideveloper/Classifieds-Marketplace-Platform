@@ -120,6 +120,7 @@ def quote_response(db: Session, pricing, payable, billing: dict | None = None) -
     updated = currency_service.rate_updated_at(db, payable.currency, pricing.charge_currency)
     row = currency_service.get_currency(db, pricing.charge_currency)
     return QuoteResponse(
+        gateway=payment_service.gateway_for(db, payable)[0],
         purchase_type=payable.purchase_type, purchase_id=payable.purchase_id, description=payable.description, item_currency=payable.currency,
         charge_currency=pricing.charge_currency, exchange_rate=pricing.rate, rate_updated_at=updated, subtotal_amount=calc["subtotal"], tax_amount=calc["tax_total"],
         total_amount=calc["total"], charge_subtotal=pricing.subtotal, charge_tax=pricing.tax, charge_total=pricing.total, base_currency=pricing.base_currency,

@@ -16,6 +16,7 @@ router = APIRouter(tags=["Payments"])
 
 @router.post("/quote", response_model=QuoteResponse, summary="Price of a payment before the customer confirms it",
              description="Shows the items, the tax per component, the exchange rate and the amount in the currency the customer will pay in. "
+                         "`gateway` is the one POST /payments will use, so the app can show only that payment method. "
                          "Nothing is saved and no gateway is called (FR-PAY-01, usability: tax and currency are shown before payment).")
 def quote_payment(payload: PaymentRequest = Body(...), db: Session = Depends(get_db), actor: PayActor = Depends(get_pay_actor)):
     pricing, payable = payment_service.quote(db, actor, payload)

@@ -47,6 +47,33 @@ def test_the_super_admin_assigns_a_gateway_per_business_and_new_payments_follow_
     assert cleared["payment_gateway"] is None and cleared["effective_payment_gateway"] == "test"
 
 
+def test_the_quote_names_the_gateway_the_payment_will_use(world, monkeypatch):
+    w = world
+    for name, value in (("RAZORPAY_KEY_ID", "rzp_test_placeholder"), ("RAZORPAY_KEY_SECRET", "placeholder"), ("STRIPE_SECRET_KEY", "sk_test_placeholder")):
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr("app.services.payment_service.get_gateway", lambda name=None: TestGateway())
+    root = lambda: w.as_user(w.people.root)                                                   # noqa: E731
+    order_a, order_b = cart_order(w, w.people.priya), cart_order(w, w.people.priya, tenant=TENANT_B)
+
+    def quoted(order):
+        resp = w.as_user(w.people.priya).post("/payments/quote", json={"purchase_type": "cart_order", "purchase_id": str(order.id), "billing": BILLING})
+        assert resp.status_code == 200, resp.text
+        return resp.json()["gateway"]
+
+    assert quoted(order_a) == "test"
+    assert root().put("/billing/policy", json={"platform_gateway": "razorpay", "enterprise_gateway_selection": True}).status_code == 200
+    assert root().put(f"/settlements/config?tenant_id={TENANT_A}", json={"payment_gateway": "stripe"}).status_code == 200
+    assert quoted(order_a) == "stripe" and quoted(order_b) == "razorpay"
+
+    paid = w.as_user(w.people.priya).post("/payments", json={"purchase_type": "cart_order", "purchase_id": str(order_a.id), "billing": BILLING})
+    assert paid.status_code == 201 and paid.json()["payment"]["provider"] == "stripe", paid.text
+
+    assert root().put("/billing/policy", json={"platform_gateway": "razorpay", "enterprise_gateway_selection": False}).status_code == 200
+    assert quoted(order_b) == "razorpay"
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "")                                    # not set up: the price is still shown
+    assert quoted(order_b) == "razorpay"
+
+
 def test_a_listing_can_use_any_enabled_currency_and_none_means_the_base_currency(world):
     db = world.db
     assert currency_service.listing_currency(db, None) == "INR" and currency_service.listing_currency(db, " jpy ") == "JPY"

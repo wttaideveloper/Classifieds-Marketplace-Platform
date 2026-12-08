@@ -12,7 +12,7 @@ Someone else's payment, refund or invoice always answers 404, exactly as if it d
 
 ## 1. How a payment works
 
-1. **Quote** (optional but recommended): `POST /payments/quote` shows the items, the tax per component, the exchange rate and the final amount in the currency the customer will pay in. Show this before the customer confirms.
+1. **Quote** (optional but recommended): `POST /payments/quote` shows the items, the tax per component, the exchange rate and the final amount in the currency the customer will pay in. Show this before the customer confirms. `gateway` (`razorpay`, `stripe`, `paypal`, `plaid` or `test`) is the one `POST /payments` will use for this purchase: show only that payment method, and only saved methods whose `provider` matches. It does not promise the gateway is set up; if it is not, `POST /payments` answers 503. If an admin changes the gateway in between, the created payment's `provider` is the one to use.
 2. **Create**: `POST /payments` with what is being bought. The amount is never sent: it is read from the order. The answer has the `payment` and `checkout`, which is what the gateway's SDK needs.
 3. **Pay** in the gateway's SDK (Razorpay Checkout, Stripe.js / mobile SDK). 3-D Secure / OTP is handled there.
 4. **Verify**: `POST /payments/{id}/verify` with what the SDK returned. The gateway's own answer decides; a forged signature is refused. The gateway also calls our webhook, so the payment completes even if the app is closed.
