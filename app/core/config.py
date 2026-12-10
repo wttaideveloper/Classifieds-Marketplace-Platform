@@ -159,6 +159,9 @@ class Settings(BaseSettings):
     PRODUCT_MAX_IMAGE_MB: int = 10
     PRODUCT_MAX_VIDEO_MB: int = 50
     PRODUCT_MEDIA_ORPHAN_DAYS: int = 7                      # an upload no Product refers to is deleted after this
+    # Where products can be bought (docs/product-shipping-and-currency.md)
+    GEO_COUNTRY_HEADER: str = ""                            # the CDN header with the visitor's country, e.g. "CF-IPCountry". Empty = only what the app sends
+    PRODUCT_SELLING_REQUIRES_BANK_ACCOUNT: bool = False     # true: a product goes on sale only with a bank account in the business's base currency
     # Orders (docs/order-cancellation-and-refunds.md)
     ORDER_REFUND_WINDOW_DAYS: int = 7                       # a customer can ask for a refund this long after delivery
     # Service bookings (docs/service-bookings.md)

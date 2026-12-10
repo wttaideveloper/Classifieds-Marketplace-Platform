@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.models.cart_model import Cart, Order
 from app.models.product_model import Product
+from app.services import product_availability
 from app.repository.cart_repo import (
     add_order_item,
     create_order,
@@ -309,6 +310,7 @@ def checkout_service(db: Session, user_id: UUID, payload: CheckoutRequest) -> Or
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
             "message": "Your cart has items from different businesses. Check out one business at a time: remove the items of the other.", "code": "CART_MIXED_BUSINESSES"})
     shipping_dict = payload.shipping_address.model_dump() if payload and payload.shipping_address else None
+    product_availability.require_shippable(products.values(), (shipping_dict or {}).get("country"))
     order = create_order(db, user_id, cart.tenant_id or (next(iter(tenants)) if tenants else None), total, currency, shipping_address=shipping_dict)
     db.flush()
 

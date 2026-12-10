@@ -64,6 +64,8 @@ class Enterprise(Base):
 
     tagline = Column(String(255))
 
+    base_currency = Column(String(3))                                       # chosen at onboarding; its bank account must match
+
     status = Column(String(20), default="draft", nullable=False, index=True)
 
     is_deleted = Column(Boolean, default=False, nullable=False)

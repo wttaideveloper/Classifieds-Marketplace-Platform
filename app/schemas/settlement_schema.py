@@ -17,7 +17,7 @@ class SettlementConfigBody(BaseModel):
     month_day: int | None = Field(None, ge=1, le=28, description="Monthly: day of the month, 1 to 28")
     currency: str | None = Field(None, description="The currency the business is paid out in")
     min_payout: Decimal | None = Field(None, ge=0, description="Smaller totals wait for the next run")
-    payout_account: dict[str, Any] | None = Field(None, description="Masked details only: bank name, last four digits, holder. Never a full account number")
+    payout_account: dict[str, Any] | None = Field(None, description="Masked details only: bank name, last four digits, holder, and the account's currency (needed to sell products). Never a full account number")
     # platform only
     commission_percent: Decimal | None = Field(None, ge=0, le=100, description="Platform only. Empty = the platform default")
     fixed_fee: Decimal | None = Field(None, ge=0, description="Platform only. Charged per payment, in the payout currency")

@@ -4,7 +4,7 @@ from app.core.catalog_access import scope_catalog_query
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.product_model import Product
-from app.services import inline_media
+from app.services import inline_media, product_availability
 from app.repository.query_utils import (
     apply_ilike_search,
     apply_soft_delete_filter,
@@ -35,6 +35,7 @@ def get_products(
     page_size: int = 20,
     include_deleted: bool = False,
     access=None,
+    ship_country: str | None = None,
 ):
     query = (
         db.query(Product)
@@ -42,6 +43,7 @@ def get_products(
     )
     query = scope_catalog_query(query, Product, access)
     query = apply_soft_delete_filter(query, Product, include_deleted)
+    query = product_availability.only_shippable(query, ship_country, access)
 
     if tenant_id:
         query = query.filter(Product.tenant_id == tenant_id)

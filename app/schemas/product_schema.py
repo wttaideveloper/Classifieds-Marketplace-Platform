@@ -1,11 +1,33 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 from app.services.review_common import edit_label, is_public, public_name, shown_reason, status_label
+from app.utils.countries import country_code, encode_countries
 
 from app.schemas.common_schema import EntityStatus, PaginatedResponse, CatalogReviewItem, PaginationMeta
+
+
+KIND = "physical (shipped) or digital (available everywhere)"
+GLOBALLY = "Physical products: true = ships everywhere. false = only to shipping_countries"
+COUNTRIES = 'Physical products: the countries it ships to, e.g. ["IN", "US"]'
+
+
+def _check_shipping(data):
+    """Normalises the country list and refuses an answer that contradicts itself."""
+    if data.shipping_countries is not None:
+        codes = [country_code(value) for value in data.shipping_countries]
+        unknown = [str(value) for value, code in zip(data.shipping_countries, codes) if code is None]
+        if unknown:
+            raise ValueError(f"Unknown countries: {', '.join(unknown)}")
+        data.shipping_countries = sorted(set(codes))
+    if data.ships_globally is False and not data.shipping_countries:
+        raise ValueError("List at least one country in shipping_countries, or set ships_globally to true")
+    if data.ships_globally and data.shipping_countries:
+        raise ValueError("Send ships_globally: true or a list of shipping_countries, not both")
+    return data
 
 
 class ProductCreate(BaseModel):
@@ -83,6 +105,13 @@ class ProductCreate(BaseModel):
         None,
         description="Delivery fee label, e.g. free delivery.",
     )
+    product_kind: Literal["physical", "digital"] | None = Field(None, description=KIND + ". Omitted = physical")
+    ships_globally: bool | None = Field(None, description=GLOBALLY + ". Omitted with no countries = everywhere")
+    shipping_countries: list[str] | None = Field(None, description=COUNTRIES)
+
+    @model_validator(mode="after")
+    def check_shipping(self):
+        return _check_shipping(self)
 
     @model_validator(mode="before")
     @classmethod
@@ -139,6 +168,8 @@ class ProductCreate(BaseModel):
             "listing_type": self.listing_type or "one_time",
             "delivery_interval": self.delivery_interval,
             "delivery_fee": self.delivery_fee,
+            "product_kind": self.product_kind or "physical",
+            "shipping_countries": None if self.product_kind == "digital" else encode_countries(self.shipping_countries),
         }
 
 
@@ -177,6 +208,13 @@ class ProductUpdate(BaseModel):
     listing_type: str | None = None
     delivery_interval: str | None = None
     delivery_fee: str | None = None
+    product_kind: Literal["physical", "digital"] | None = Field(None, description=KIND)
+    ships_globally: bool | None = Field(None, description=GLOBALLY)
+    shipping_countries: list[str] | None = Field(None, description=COUNTRIES)
+
+    @model_validator(mode="after")
+    def check_shipping(self):
+        return _check_shipping(self)
 
     @model_validator(mode="before")
     @classmethod
@@ -217,6 +255,11 @@ class ProductUpdate(BaseModel):
                 mapped[key] = value
         if "status" in mapped:
             mapped["product_status"] = mapped["status"] == "active"
+        if mapped.get("product_kind") is None:
+            mapped.pop("product_kind", None)
+        everywhere = mapped.pop("ships_globally", None) or mapped.get("product_kind") == "digital"
+        if everywhere or "shipping_countries" in mapped:
+            mapped["shipping_countries"] = None if everywhere else encode_countries(mapped.get("shipping_countries"))
         return mapped
 
 
@@ -261,6 +304,13 @@ class ProductResponse(BaseModel):
     delivery_interval: str | None = None
     delivery_fee: str | None = None
     created_at: datetime | None = None
+    product_kind: str = Field("physical", description=KIND)
+    ships_globally: bool = Field(True, description="false = only to shipping_countries")
+    shipping_countries: list[str] = Field(default_factory=list, description="Empty when ships_globally")
+    ships_to_you: bool | None = Field(None, description="Whether it can be bought from the buyer's country. null when the country is unknown")
+    display_currency: str | None = Field(None, description="The currency asked for with ?display_currency=")
+    display_price: float | None = Field(None, description="price converted at today's rate, for showing only. null without ?display_currency= or without a rate")
+    display_sale_price: float | None = None
 
 
 class ProductListItemResponse(ProductResponse):

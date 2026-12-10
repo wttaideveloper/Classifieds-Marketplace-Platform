@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.core.dependencies import extract_access_token, get_optional_current_user
 from app.db.database import get_db
+from app.services.product_availability import buyer_country
 from app.repository.event_repo import build_event_viewer
 from app.schemas.common_schema import DEFAULT_PAGE, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from app.schemas.enterprise_schema import EnterprisePaginatedResponse
@@ -72,10 +73,14 @@ def search_products(
     status_filter: str | None = Query(None, alias="status", description="Filter by status."),
     page: int = Query(DEFAULT_PAGE, ge=1),
     page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
+    display_currency: str | None = Query(None, min_length=3, max_length=3, description="Also return each price converted to this currency (display_price)."),
+    ship_country: str | None = Depends(buyer_country),
     db: Session = Depends(get_db),
 ):
     return search_products_service(
         db,
+        ship_country=ship_country,
+        display_currency=display_currency,
         query=query,
         tenant_id=tenant_id,
         enterprise_id=enterprise_id,

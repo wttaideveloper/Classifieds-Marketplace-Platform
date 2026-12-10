@@ -6,7 +6,7 @@ from app.models.location_model import EnterpriseLocation
 from app.models.product_model import Product
 from app.models.service_model import Service
 from app.schemas.common_schema import EnterpriseStatusLabel
-from app.services import catalog_reviews, inline_media
+from app.services import catalog_reviews, inline_media, product_availability
 from app.services.catalog_enrichment import (
     build_delivery_text,
     enrich_enterprise_detail_fields,
@@ -259,6 +259,7 @@ def _enterprise_base_fields(enterprise: Enterprise) -> dict:
         "secondary_phone": enterprise.secondary_phone,
         "brand_color": enterprise.brand_color,
         "tagline": enterprise.tagline,
+        "base_currency": enterprise.base_currency if isinstance(getattr(enterprise, "base_currency", None), str) else None,
         "created_at": enterprise.created_at,
     }
 
@@ -363,7 +364,14 @@ def _product_base_fields(product: Product) -> dict:
         "delivery_interval": getattr(product, "delivery_interval", None),
         "delivery_fee": getattr(product, "delivery_fee", None),
         "created_at": product.created_at,
+        **_shipping_fields(product),
     }
+
+
+def _shipping_fields(product) -> dict:
+    kind = getattr(product, "product_kind", None)
+    countries = product_availability.allowed_countries(product)
+    return {"product_kind": kind if isinstance(kind, str) else "physical", "ships_globally": not countries, "shipping_countries": countries}
 
 
 def map_service_list_item(service: Service) -> dict:

@@ -94,6 +94,13 @@ class EnterpriseCreate(BaseModel):
         examples=["#1A73E8"],
     )
     tagline: str | None = None
+    base_currency: str | None = Field(
+        None,
+        min_length=3,
+        max_length=3,
+        description="Ask at onboarding: the currency the business works in. A bank account in it is needed to sell products.",
+        examples=["INR"],
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -167,6 +174,7 @@ class EnterpriseUpdate(BaseModel):
     secondary_phone: str | None = None
     brand_color: str | None = None
     tagline: str | None = None
+    base_currency: str | None = Field(None, min_length=3, max_length=3, description="The currency the business works in, e.g. INR")
 
     @model_validator(mode="before")
     @classmethod
@@ -212,6 +220,7 @@ class EnterpriseResponse(BaseModel):
     secondary_phone: str | None = None
     brand_color: str | None = None
     tagline: str | None = None
+    base_currency: str | None = None
     created_at: datetime | None = None
 
 

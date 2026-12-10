@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.services import product_media_service as product_media
+from app.services.product_availability import buyer_country
 
 from app.db.database import get_db
 from app.schemas.common_schema import DEFAULT_PAGE, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
@@ -116,6 +117,8 @@ def get_products(
     status_filter: str | None = Query(None, alias="status", description="Filter by status."),
     page: int = Query(DEFAULT_PAGE, ge=1),
     page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
+    display_currency: str | None = Query(None, min_length=3, max_length=3, description="Also return each price converted to this currency (display_price)."),
+    ship_country: str | None = Depends(buyer_country),
     db: Session = Depends(get_db),
     access=Depends(get_catalog_access),
 ):
@@ -130,6 +133,8 @@ def get_products(
         page=page,
         page_size=page_size,
         access=access,
+        ship_country=ship_country,
+        display_currency=display_currency,
     )
 
 
@@ -141,10 +146,12 @@ def get_products(
 )
 def get_product(
     product_id: UUID = Path(..., description="Unique identifier of the product"),
+    display_currency: str | None = Query(None, min_length=3, max_length=3, description="Also return the price converted to this currency (display_price)."),
+    ship_country: str | None = Depends(buyer_country),
     db: Session = Depends(get_db),
     access=Depends(get_catalog_access),
 ):
-    return get_product_service(db, product_id, access=access)
+    return get_product_service(db, product_id, access=access, ship_country=ship_country, display_currency=display_currency)
 
 
 @router.put(

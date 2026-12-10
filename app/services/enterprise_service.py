@@ -12,6 +12,7 @@ from app.repository.enterprise_repo import (
     update_enterprise,
 )
 from app.repository.query_utils import build_pagination_meta
+from app.services import currency_service
 from app.schemas.enterprise_schema import (
     EnterpriseDetailResponse,
     EnterpriseListItemResponse,
@@ -26,6 +27,12 @@ from app.services.response_mappers import (
 )
 
 
+def _check_base_currency(db: Session, data) -> None:
+    """A base currency must be one the platform has enabled; stored in capitals."""
+    if getattr(data, "base_currency", None):
+        data.base_currency = currency_service.require_active_currency(db, data.base_currency).code
+
+
 def create_enterprise_service(db: Session, enterprise_data):
     existing = get_enterprise_by_email(db, enterprise_data.business_email)
     if existing:
@@ -33,6 +40,7 @@ def create_enterprise_service(db: Session, enterprise_data):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Business email already exists",
         )
+    _check_base_currency(db, enterprise_data)
 
     return EnterpriseResponse.model_validate(
         map_enterprise_write(create_enterprise(db, enterprise_data))
@@ -109,6 +117,7 @@ def update_enterprise_service(db: Session, enterprise_id: UUID, update_data):
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Enterprise not found",
         )
+    _check_base_currency(db, update_data)
 
     return EnterpriseResponse.model_validate(
         map_enterprise_write(update_enterprise(db, enterprise, update_data))

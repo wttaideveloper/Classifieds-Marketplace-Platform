@@ -14,7 +14,7 @@ from app.repository.product_repo import (
     update_product,
 )
 from app.repository.query_utils import build_pagination_meta
-from app.services import catalog_reviews, currency_service
+from app.services import catalog_reviews, currency_service, product_availability
 from app.schemas.product_schema import (
     ProductDetailResponse,
     ProductListItemResponse,
@@ -66,6 +66,8 @@ def create_product_service(db: Session, product_data, *, access=None):
     from app.services import tax_config as _tax_config
     _tax_config.apply_tax_class(db, product_data)
     _validate_references(db, product_data.enterprise_id, product_data.location_id)
+    if product_data.status == "active":
+        product_availability.require_payout_bank(db, product_data.enterprise_id)
     return ProductResponse.model_validate(
         map_product_write(create_product(db, product_data))
     )
@@ -89,6 +91,8 @@ def get_products_service(
     page: int = 1,
     page_size: int = 20,
     access=None,
+    ship_country: str | None = None,
+    display_currency: str | None = None,
 ) -> ProductPaginatedResponse:
     items, total = get_products(
         db,
@@ -101,18 +105,17 @@ def get_products_service(
         page=page,
         page_size=page_size,
         access=access,
+        ship_country=ship_country,
     )
     stats = catalog_reviews.approved_stats(db, "product", [product.id for product in items])
+    cards = [ProductListItemResponse.model_validate(_with_review_stats(map_product_list_item(product), stats.get(product.id))) for product in items]
     return ProductPaginatedResponse(
-        items=[
-            ProductListItemResponse.model_validate(_with_review_stats(map_product_list_item(product), stats.get(product.id)))
-            for product in items
-        ],
+        items=product_availability.for_buyer(db, cards, country=ship_country, display_currency=display_currency),
         pagination=build_pagination_meta(total, page, page_size),
     )
 
 
-def get_product_service(db: Session, product_id: UUID, *, access=None) -> ProductDetailResponse:
+def get_product_service(db: Session, product_id: UUID, *, access=None, ship_country: str | None = None, display_currency: str | None = None) -> ProductDetailResponse:
     product = get_product_by_id(db, product_id, access=access)
     if not product:
         raise HTTPException(
@@ -120,7 +123,8 @@ def get_product_service(db: Session, product_id: UUID, *, access=None) -> Produc
             detail="Product not found",
         )
 
-    return ProductDetailResponse.model_validate(map_product_detail(product, db))
+    detail = ProductDetailResponse.model_validate(map_product_detail(product, db))
+    return product_availability.for_buyer(db, [detail], country=ship_country, display_currency=display_currency)[0]
 
 
 def update_product_service(db: Session, product_id: UUID, update_data, *, access=None):
@@ -137,6 +141,8 @@ def update_product_service(db: Session, product_id: UUID, update_data, *, access
     _tax_config.apply_tax_class(db, update_data)
     location_id = update_data.location_id if update_data.location_id is not None else product.location_id
     _validate_references(db, product.enterprise_id, location_id)
+    if getattr(update_data, "status", None) == "active" and product.status != "active":
+        product_availability.require_payout_bank(db, product.enterprise_id)
 
     return ProductResponse.model_validate(
         map_product_write(update_product(db, product, update_data))

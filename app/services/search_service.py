@@ -17,7 +17,7 @@ from app.schemas.enterprise_schema import EnterpriseListItemResponse, Enterprise
 from app.schemas.event_schema import EventListItemResponse, EventPaginatedResponse
 from app.schemas.product_schema import ProductListItemResponse, ProductPaginatedResponse
 from app.schemas.service_schema import ServiceListItemResponse, ServicePaginatedResponse
-from app.services import catalog_reviews
+from app.services import catalog_reviews, product_availability
 from app.services.response_mappers import (
     map_enterprise_list_item,
     map_event_list_item,
@@ -97,12 +97,15 @@ def search_products_service(
     status_filter: str | None = None,
     page: int = 1,
     page_size: int = 20,
+    ship_country: str | None = None,
+    display_currency: str | None = None,
 ) -> ProductPaginatedResponse:
     db_query = (
         db.query(Product)
         .options(joinedload(Product.enterprise))
     )
     db_query = apply_soft_delete_filter(db_query, Product, False)
+    db_query = product_availability.only_shippable(db_query, ship_country)
 
     if tenant_id:
         db_query = db_query.filter(Product.tenant_id == tenant_id)
@@ -132,11 +135,9 @@ def search_products_service(
     db_query = db_query.order_by(Product.created_at.desc())
     items, total = paginate_query(db_query, page, page_size)
     stats = catalog_reviews.approved_stats(db, "product", [item.id for item in items])
+    cards = [ProductListItemResponse.model_validate(_with_review_stats(map_product_list_item(item), stats.get(item.id))) for item in items]
     return ProductPaginatedResponse(
-        items=[
-            ProductListItemResponse.model_validate(_with_review_stats(map_product_list_item(item), stats.get(item.id)))
-            for item in items
-        ],
+        items=product_availability.for_buyer(db, cards, country=ship_country, display_currency=display_currency),
         pagination=build_pagination_meta(total, page, page_size),
     )
 

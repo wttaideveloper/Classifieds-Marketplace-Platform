@@ -98,6 +98,10 @@ class Product(Base):
 
     delivery_fee = Column(String(100))
 
+    product_kind = Column(String(10), default="physical", server_default="physical", nullable=False)   # physical | digital
+
+    shipping_countries = Column(Text)                                       # NULL = everywhere, else ",IN,US,"
+
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     enterprise = relationship("Enterprise", backref="products")
