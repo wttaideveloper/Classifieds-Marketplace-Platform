@@ -224,6 +224,17 @@ Commission is the platform's share of the **pre-tax** amount (the business's own
 
 ### The reports
 
+**Base-currency totals.** Each payment keeps the base currency it was taken in, and the platform's base currency can change later.
+Base amounts are grouped by that stored currency and never added across currencies. This applies to the payments, refunds, currency
+and tax reports and to the overview:
+
+- `totals_by_base_currency`: always present, one entry per stored base currency.
+- One stored currency: `base_currency` names it and the combined `base_*` totals are filled, as before.
+- More than one: `mixed_base_currencies: true`, `base_currency` and the combined totals are `null`.
+- Currency and tax report rows each have a `base_currency` (also a CSV column), so one currency or group can have two rows.
+
+Nothing is converted at today's rate.
+
 All reports take `date_from`, `date_to`, `format=json|csv`; a business sees its own figures, the Super Admin all (`tenant_id` narrows). Every report response is typed in Swagger with a sample (`PaymentReportOut`, `RefundReportOut`, `SettlementReportOut`, `CurrencyReportOut`, `ExchangeRateReportOut`, `ReconciliationReportOut`, `TaxReportOut`). `format=csv` returns the same rows with `Content-Type: text/csv`. The JSON reports page with `page` and `page_size` (max 1000), and the `totals` cover every match, not just the page.
 
 | Report | Path |

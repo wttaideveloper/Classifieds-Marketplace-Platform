@@ -1074,6 +1074,14 @@ def _event_is_paid(event) -> bool:
     return False
 
 
+def _orders_taking_seats(db: Session, conditions: list) -> list:
+    """The orders matching `conditions` whose seats count: confirmed ones, and pending ones still holding a seat for payment."""
+    from app.models.event_aux_models import EventOrder
+
+    return [order for order in db.query(EventOrder).filter(*conditions).all()
+            if order.status != "pending" or event_holds.registration_of(db, order, (event_holds.PENDING,)) is not None]
+
+
 def _seats_taken(db: Session, event_id: UUID, ticket_type_id: str | None = None) -> int:
     """Seats consumed, counting every seat once.
 
@@ -1097,7 +1105,7 @@ def _seats_taken(db: Session, event_id: UUID, ticket_type_id: str | None = None)
         reg_conditions.append(EventRegistration.ticket_type_id == ticket_type_id)
         order_conditions.append(EventOrder.ticket_type_id == ticket_type_id)
     seats = db.query(EventRegistration).filter(*reg_conditions).count()
-    for order in db.query(EventOrder).filter(*order_conditions).all():
+    for order in _orders_taking_seats(db, order_conditions):
         seats += max(_to_int(order.quantity, 1) - 1, 0)
     return seats
 
@@ -1127,13 +1135,10 @@ def _seats_taken_grouped(db: Session, event_id: UUID) -> tuple[int, dict[str, in
         total += count
         if ticket_id is not None:
             by_ticket[str(ticket_id)] = by_ticket.get(str(ticket_id), 0) + count
-    order_rows = (
-        db.query(EventOrder.ticket_type_id, EventOrder.quantity)
-        .filter(EventOrder.event_id == event_id, EventOrder.status.in_(("confirmed", "pending")), EventOrder.quantity != "1")
-        .all()
-    )
-    for ticket_id, quantity in order_rows:
-        extra = max(_to_int(quantity, 1) - 1, 0)
+    order_conditions = [EventOrder.event_id == event_id, EventOrder.status.in_(("confirmed", "pending")), EventOrder.quantity != "1"]
+    for order in _orders_taking_seats(db, order_conditions):
+        ticket_id = order.ticket_type_id
+        extra = max(_to_int(order.quantity, 1) - 1, 0)
         total += extra
         if ticket_id is not None:
             by_ticket[str(ticket_id)] = by_ticket.get(str(ticket_id), 0) + extra
@@ -2663,7 +2668,7 @@ def create_event_checkout_service(db: Session, event_id: UUID, payload, current_
         if existing_reg:
             raise HTTPException(status_code=409, detail="Participant is already registered for this event.")
 
-        held = event_holds.current(db, event_id, participant_email)
+        held = event_holds.current(db, event_id, participant_email) if event_holds.enabled() else None
         if held:
             held_order, held_reg = held
             own = ((current_user or {}).get("email") or "").strip().lower() == participant_email

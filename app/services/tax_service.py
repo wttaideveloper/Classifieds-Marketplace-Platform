@@ -521,8 +521,12 @@ def tax_history(db: Session, actor, *, tenant_id: UUID | None = None, payment_id
 
 def tax_report(db: Session, actor, *, tenant_id: UUID | None = None, date_from: datetime | None = None, date_to: datetime | None = None,
                group_by: str = "tax_type", **filters) -> dict:
-    """Tax collected (net of refunds) grouped by tax_type, country, state, name, month or day, with the amounts in the base currency."""
-    query = _scope(db.query(TaxTransaction, Payment.base_rate).join(Payment, Payment.id == TaxTransaction.payment_id), actor, None) \
+    """Tax collected (net of refunds) grouped by tax_type, country, state, name, month or day, with the amounts in the base currency.
+
+    A group whose payments were stored in different base currencies gives one row per base currency."""
+    from app.services.payment_report_service import by_base_currency
+
+    query = _scope(db.query(TaxTransaction, Payment.base_rate, Payment.base_currency).join(Payment, Payment.id == TaxTransaction.payment_id), actor, None) \
         if actor.role != "customer" else None
     if query is None:
         raise HTTPException(status_code=403, detail="Tax reports are for merchants and the platform")
@@ -533,16 +537,15 @@ def tax_report(db: Session, actor, *, tenant_id: UUID | None = None, date_from: 
         query = query.filter(TaxTransaction.created_at >= date_from)
     if date_to:
         query = query.filter(TaxTransaction.created_at <= date_to)
-    base = currency_service.base_currency()
-    base_decimals = currency_service.decimals_for(db, base)
     groups: dict = {}
-    for tx, base_rate in query.all():
+    for tx, base_rate, base_currency in query.all():
         key_value = {"tax_type": tx.tax_type, "country": tx.country, "state": tx.state or "", "name": tx.name,
                      "day": tx.created_at.strftime("%Y-%m-%d"), "month": tx.created_at.strftime("%Y-%m"), "tax_source": tx.tax_source or "manual",
                      "provider": tx.provider or "manual", "tax_exempt": str(bool(tx.is_exempt)).lower(),
                      "reverse_charge": str(bool(tx.is_reverse_charge)).lower()}[group_by]
-        bucket = groups.setdefault(key_value, {group_by: key_value, "transactions": 0, "taxable_amount": {}, "tax_amount": {}, "tax_amount_base": Decimal(0),
-                                               "reverse_charge_taxable": {}, "exempt_taxable": {}})
+        bucket = groups.setdefault((str(key_value), base_currency),
+                                   {group_by: key_value, "transactions": 0, "taxable_amount": {}, "tax_amount": {}, "base_currency": base_currency,
+                                    "tax_amount_base": Decimal(0), "reverse_charge_taxable": {}, "exempt_taxable": {}})
         bucket["transactions"] += 1
         bucket["tax_amount"][tx.item_currency] = bucket["tax_amount"].get(tx.item_currency, Decimal(0)) + to_decimal(tx.tax_amount)
         bucket["taxable_amount"][tx.item_currency] = bucket["taxable_amount"].get(tx.item_currency, Decimal(0)) + to_decimal(tx.taxable_amount)
@@ -551,10 +554,13 @@ def tax_report(db: Session, actor, *, tenant_id: UUID | None = None, date_from: 
             bucket["reverse_charge_taxable"][tx.item_currency] = bucket["reverse_charge_taxable"].get(tx.item_currency, Decimal(0)) + to_decimal(tx.taxable_amount)
         if tx.is_exempt:
             bucket["exempt_taxable"][tx.item_currency] = bucket["exempt_taxable"].get(tx.item_currency, Decimal(0)) + to_decimal(tx.taxable_amount)
-    rows = sorted(groups.values(), key=lambda r: str(r[group_by]))
+    rows = [groups[key] for key in sorted(groups)]
+    buckets: dict[str, dict] = {}
     for row in rows:
-        row["tax_amount_base"] = quantize(row["tax_amount_base"], base_decimals)
+        row["tax_amount_base"] = quantize(row["tax_amount_base"], currency_service.decimals_for(db, row["base_currency"]))
+        b = buckets.setdefault(row["base_currency"], {"total_tax_base": Decimal(0)})
+        b["total_tax_base"] += row["tax_amount_base"]
         for name in ("taxable_amount", "tax_amount", "reverse_charge_taxable", "exempt_taxable"):
             row[name] = {code: quantize(value, currency_service.decimals_for(db, code)) for code, value in row[name].items()}
-    return {"group_by": group_by, "base_currency": base, "rows": rows,
-            "total_tax_base": quantize(sum((r["tax_amount_base"] for r in rows), Decimal(0)), base_decimals)}
+    header, combined = by_base_currency(db, buckets, ("total_tax_base",))
+    return {"group_by": group_by, **header, "rows": rows, **combined}

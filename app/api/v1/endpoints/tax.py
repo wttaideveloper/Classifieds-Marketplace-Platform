@@ -120,8 +120,8 @@ def get_tax_report(
     report = svc.tax_report(db, actor, tenant_id=tenant_id, date_from=date_from, date_to=date_to, group_by=group_by, tax_source=tax_source, provider=provider,
                             country=country, state=state, tax_type=tax_type, tax_exempt=tax_exempt, reverse_charge=reverse_charge)
     if format == "csv":
-        rows = [{**r, "tax_amount_base": r["tax_amount_base"]} for r in report["rows"]]
-        return payment_export.csv_response(rows, [group_by, "transactions", "taxable_amount", "tax_amount", "tax_amount_base", "reverse_charge_taxable", "exempt_taxable"], "tax-report.csv")
+        return payment_export.csv_response(report["rows"], [group_by, "transactions", "taxable_amount", "tax_amount", "base_currency", "tax_amount_base",
+                                                            "reverse_charge_taxable", "exempt_taxable"], "tax-report.csv")
     return finance_audit.jsonable(report)
 
 

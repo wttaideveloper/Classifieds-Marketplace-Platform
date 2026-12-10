@@ -216,9 +216,12 @@ def create_plan(body: PlanBody, db: Session = Depends(get_db), actor: PayActor =
     return plan_out(billing.create_plan(db, actor, body))
 
 
-@router.get("/plans")
+@router.get("/plans", description="A business's active subscription plans. Customers can read any business's plans (to subscribe), an Enterprise Admin "
+                                  "only their own business's (403 otherwise), the Super Admin all.")
 def list_plans(tenant_id: UUID, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100),
                db: Session = Depends(get_db), actor: PayActor = Depends(get_pay_actor)):
+    if actor.role == "merchant" and actor.tenant_id != tenant_id:
+        raise HTTPException(403, "You can only list your own business's plans")
     query = db.query(SubscriptionPlan).filter_by(tenant_id=tenant_id, active=True)
     return {"items": [plan_out(row) for row in query.order_by(SubscriptionPlan.created_at.desc()).offset(offset).limit(limit)], "total": query.count()}
 

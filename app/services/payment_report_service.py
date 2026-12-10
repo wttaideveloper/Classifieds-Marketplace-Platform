@@ -3,6 +3,9 @@
 A business sees its own figures, the platform sees everything (and can narrow to one business with tenant_id). Every report gives
 rows and totals; the totals are also given in the base currency so different currencies can be added up. Amounts are strings in
 JSON and exact in CSV.
+
+Every payment keeps the base currency it was taken in, and the platform's base currency can change later. Base amounts are therefore
+grouped by that stored currency (`by_base_currency`): amounts in different currencies are never added together or relabelled.
 """
 from decimal import Decimal
 from uuid import UUID
@@ -33,8 +36,16 @@ def _q(db: Session, value, code: str):
     return None if value is None else quantize(to_decimal(value), currency_service.decimals_for(db, code))
 
 
-def _base_total(db: Session, amount: Decimal) -> Decimal:
-    return quantize(amount, currency_service.decimals_for(db, currency_service.base_currency()))
+def by_base_currency(db: Session, buckets: dict[str, dict], amounts: tuple[str, ...]) -> tuple[dict, dict]:
+    """Totals of stored base amounts. `buckets` is {stored base currency: {name: sum or count}}; `amounts` names the money in it.
+
+    Returns (the top-level response fields, the combined amounts). With records in one base currency the combined amounts are its
+    totals and `base_currency` names it. With more than one, both are None: only `totals_by_base_currency` can be shown."""
+    groups = [{"base_currency": code, **{k: _q(db, v, code) if k in amounts else v for k, v in buckets[code].items()}} for code in sorted(buckets)]
+    mixed = len(groups) > 1
+    code = None if mixed else groups[0]["base_currency"] if groups else currency_service.base_currency()
+    combined = {name: None if mixed else _q(db, buckets[code][name] if groups else Decimal(0), code) for name in amounts}
+    return {"base_currency": code, "mixed_base_currencies": mixed, "totals_by_base_currency": groups}, combined
 
 
 def payment_report(db: Session, actor, *, tenant_id=None, date_from=None, date_to=None, status=None, currency=None, page=1, page_size=100) -> dict:
@@ -61,14 +72,17 @@ def payment_report(db: Session, actor, *, tenant_id=None, date_from=None, date_t
         "method": f"{p.method_brand or ''} {p.method_last4 or ''}".strip() or None, "failure_code": p.failure_code, "invoice_number": invoices.get(p.id),
     } for p in everything]
     paid = [p for p in everything if p.status in PAID_STATES]
-    totals = {
-        "payments": len(everything), "paid": len(paid), "failed": sum(1 for p in everything if p.status == "failed"),
-        "base_collected": _base_total(db, sum((to_decimal(p.base_total) for p in paid), Decimal(0))),
-        "base_refunded": _base_total(db, sum((to_decimal(p.refunded_amount) * to_decimal(p.base_rate) for p in paid), Decimal(0))),
-        "base_tax": _base_total(db, sum((to_decimal(p.charge_tax) * to_decimal(p.base_rate) for p in paid), Decimal(0))),
-    }
+    buckets: dict[str, dict] = {}
+    for p in paid:
+        b = buckets.setdefault(p.base_currency, {"paid": 0, "base_collected": Decimal(0), "base_refunded": Decimal(0), "base_tax": Decimal(0)})
+        b["paid"] += 1
+        b["base_collected"] += to_decimal(p.base_total)
+        b["base_refunded"] += to_decimal(p.refunded_amount) * to_decimal(p.base_rate)
+        b["base_tax"] += to_decimal(p.charge_tax) * to_decimal(p.base_rate)
+    header, combined = by_base_currency(db, buckets, ("base_collected", "base_refunded", "base_tax"))
+    totals = {"payments": len(everything), "paid": len(paid), "failed": sum(1 for p in everything if p.status == "failed"), **combined}
     start = (page - 1) * page_size
-    return {"base_currency": currency_service.base_currency(), "rows": rows[start:start + page_size], "total_rows": len(rows), "page": page, "page_size": page_size, "totals": totals}
+    return {**header, "rows": rows[start:start + page_size], "total_rows": len(rows), "page": page, "page_size": page_size, "totals": totals}
 
 
 def refund_report(db: Session, actor, *, tenant_id=None, date_from=None, date_to=None, status=None, page=1, page_size=100) -> dict:
@@ -84,15 +98,22 @@ def refund_report(db: Session, actor, *, tenant_id=None, date_from=None, date_to
     rows = [{
         "refund_id": str(r.id), "payment_id": str(r.payment_id), "created_at": r.created_at, "approved_at": r.approved_at, "completed_at": r.completed_at, "status": r.status,
         "refund_type": r.refund_type, "destination": r.destination, "currency": r.currency, "amount": _q(db, r.amount, r.currency), "tax_refunded": _q(db, r.tax_refunded, r.currency),
+        "base_currency": p.base_currency,
         "base_amount": quantize(to_decimal(r.amount) * to_decimal(p.base_rate), currency_service.decimals_for(db, p.base_currency)), "reason": r.reason,
         "requested_by_role": r.requested_by_role, "sla_due_at": r.sla_due_at, "escalated": r.escalated_at is not None,
         "turnaround_hours": round((r.completed_at - r.created_at).total_seconds() / 3600, 1) if r.completed_at else None,
     } for r, p in pairs]
     done = [row for row in rows if row["status"] == "completed"]
+    buckets: dict[str, dict] = {}
+    for row in done:
+        b = buckets.setdefault(row["base_currency"], {"completed": 0, "base_refunded": Decimal(0)})
+        b["completed"] += 1
+        b["base_refunded"] += row["base_amount"]
+    header, combined = by_base_currency(db, buckets, ("base_refunded",))
     totals = {"refunds": len(rows), "completed": len(done), "open": sum(1 for r in rows if r["status"] in ("requested", "approved", "processing")),
-              "escalated": sum(1 for r in rows if r["escalated"]), "base_refunded": _base_total(db, sum((r["base_amount"] for r in done), Decimal(0)))}
+              "escalated": sum(1 for r in rows if r["escalated"]), **combined}
     start = (page - 1) * page_size
-    return {"base_currency": currency_service.base_currency(), "rows": rows[start:start + page_size], "total_rows": len(rows), "page": page, "page_size": page_size, "totals": totals}
+    return {**header, "rows": rows[start:start + page_size], "total_rows": len(rows), "page": page, "page_size": page_size, "totals": totals}
 
 
 def settlement_report(db: Session, actor, *, tenant_id=None, date_from=None, date_to=None, status=None, page=1, page_size=100) -> dict:
@@ -126,17 +147,18 @@ def settlement_report(db: Session, actor, *, tenant_id=None, date_from=None, dat
 
 
 def currency_report(db: Session, actor, *, tenant_id=None, date_from=None, date_to=None) -> dict:
-    """Paid payments grouped by the currency the customers paid in."""
+    """Paid payments grouped by the currency the customers paid in and the base currency stored with the payment."""
     _require_finance(actor)
     query = _tenant_filter(db.query(Payment).filter(Payment.status.in_(PAID_STATES)), Payment, actor, tenant_id)
     if date_from:
         query = query.filter(Payment.created_at >= date_from)
     if date_to:
         query = query.filter(Payment.created_at <= date_to)
-    groups: dict[str, dict] = {}
+    groups: dict[tuple[str, str], dict] = {}
     for p in query.all():
-        g = groups.setdefault(p.charge_currency, {"currency": p.charge_currency, "payments": 0, "charge_total": Decimal(0), "tax": Decimal(0), "refunded": Decimal(0),
-                                                  "base_total": Decimal(0), "rate_min": None, "rate_max": None})
+        g = groups.setdefault((p.charge_currency, p.base_currency), {"currency": p.charge_currency, "base_currency": p.base_currency, "payments": 0,
+                                                                     "charge_total": Decimal(0), "tax": Decimal(0), "refunded": Decimal(0),
+                                                                     "base_total": Decimal(0), "rate_min": None, "rate_max": None})
         g["payments"] += 1
         g["charge_total"] += to_decimal(p.charge_total)
         g["tax"] += to_decimal(p.charge_tax)
@@ -145,14 +167,17 @@ def currency_report(db: Session, actor, *, tenant_id=None, date_from=None, date_
         rate = to_decimal(p.base_rate)
         g["rate_min"] = rate if g["rate_min"] is None else min(g["rate_min"], rate)
         g["rate_max"] = rate if g["rate_max"] is None else max(g["rate_max"], rate)
-    rows = sorted(groups.values(), key=lambda g: g["currency"])
-    decimals = currency_service.decimals_for(db, currency_service.base_currency())
+    rows = [groups[key] for key in sorted(groups)]
+    buckets: dict[str, dict] = {}
     for g in rows:
-        g["base_total"] = quantize(g["base_total"], decimals)
+        b = buckets.setdefault(g["base_currency"], {"payments": 0, "base_total": Decimal(0)})
+        b["payments"] += g["payments"]
+        b["base_total"] += g["base_total"]
+        g["base_total"] = _q(db, g["base_total"], g["base_currency"])
         for name in ("charge_total", "tax", "refunded"):
             g[name] = _q(db, g[name], g["currency"])
-    return {"base_currency": currency_service.base_currency(), "rows": rows,
-            "totals": {"payments": sum(g["payments"] for g in rows), "base_total": quantize(sum((g["base_total"] for g in rows), Decimal(0)), decimals)}}
+    header, combined = by_base_currency(db, buckets, ("base_total",))
+    return {**header, "rows": rows, "totals": {"payments": sum(g["payments"] for g in rows), **combined}}
 
 
 def exchange_rate_report(db: Session, actor, *, quote=None, date_from=None, date_to=None) -> dict:

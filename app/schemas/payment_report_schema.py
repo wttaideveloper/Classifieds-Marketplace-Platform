@@ -15,6 +15,11 @@ class _Doc(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+BASE_CURRENCY = "The one base currency stored on the records counted. null when they were stored in more than one"
+MIXED = "true: the records are in more than one base currency, every combined base_* amount is null, use totals_by_base_currency"
+BY_BASE = "The base amounts grouped by the base currency stored on each payment. Never added across currencies"
+
+
 # ---------------------------------------------------------------- payment report
 
 class PaymentReportRow(_Doc):
@@ -48,6 +53,14 @@ class PaymentReportTotals(_Doc):
     payments: int
     paid: int
     failed: int
+    base_collected: str | None = Field(..., description="null when mixed_base_currencies")
+    base_refunded: str | None
+    base_tax: str | None
+
+
+class PaymentBaseTotals(_Doc):
+    base_currency: str
+    paid: int
     base_collected: str
     base_refunded: str
     base_tax: str
@@ -61,8 +74,12 @@ class PaymentReportOut(_Doc):
                   "item_currency": "INR", "item_total": "1180.00", "charge_currency": "USD", "charge_subtotal": "12.00", "charge_tax": "2.16", "charge_total": "14.16",
                   "exchange_rate": "0.0120000000", "base_currency": "INR", "base_total": "1180.00", "gateway_fee": "0.71", "refunded_amount": "0.00",
                   "method": "visa 4242", "failure_code": None, "invoice_number": "INV-2026-000001"}],
-        "totals": {"payments": 1, "paid": 1, "failed": 0, "base_collected": "1180.00", "base_refunded": "0.00", "base_tax": "180.00"}}})
-    base_currency: str
+        "totals": {"payments": 1, "paid": 1, "failed": 0, "base_collected": "1180.00", "base_refunded": "0.00", "base_tax": "180.00"},
+        "mixed_base_currencies": False,
+        "totals_by_base_currency": [{"base_currency": "INR", "paid": 1, "base_collected": "1180.00", "base_refunded": "0.00", "base_tax": "180.00"}]}})
+    base_currency: str | None = Field(..., description=BASE_CURRENCY)
+    mixed_base_currencies: bool = Field(..., description=MIXED)
+    totals_by_base_currency: list[PaymentBaseTotals] = Field(..., description=BY_BASE)
     rows: list[PaymentReportRow]
     total_rows: int
     page: int
@@ -84,6 +101,7 @@ class RefundReportRow(_Doc):
     currency: str
     amount: str
     tax_refunded: str
+    base_currency: str = Field(..., description="The currency of base_amount, stored on the payment")
     base_amount: str
     reason: str | None = None
     requested_by_role: str | None = None
@@ -97,6 +115,12 @@ class RefundReportTotals(_Doc):
     completed: int
     open: int
     escalated: int
+    base_refunded: str | None = Field(..., description="null when mixed_base_currencies")
+
+
+class RefundBaseTotals(_Doc):
+    base_currency: str
+    completed: int
     base_refunded: str
 
 
@@ -104,10 +128,13 @@ class RefundReportOut(_Doc):
     model_config = ConfigDict(extra="allow", json_schema_extra={"example": {
         "base_currency": "INR", "total_rows": 1, "page": 1, "page_size": 100,
         "rows": [{"refund_id": "9d2e…", "payment_id": "6c1f…", "created_at": "2026-10-29T09:00:00", "approved_at": "2026-10-29T09:20:00", "completed_at": "2026-10-29T09:21:00",
-                  "status": "completed", "refund_type": "partial", "destination": "original", "currency": "USD", "amount": "5.00", "tax_refunded": "0.76", "base_amount": "416.67",
+                  "status": "completed", "refund_type": "partial", "destination": "original", "currency": "USD", "amount": "5.00", "tax_refunded": "0.76", "base_currency": "INR", "base_amount": "416.67",
                   "reason": "Damaged item", "requested_by_role": "customer", "sla_due_at": "2026-11-01T09:20:00", "escalated": False, "turnaround_hours": 0.4}],
-        "totals": {"refunds": 1, "completed": 1, "open": 0, "escalated": 0, "base_refunded": "416.67"}}})
-    base_currency: str
+        "totals": {"refunds": 1, "completed": 1, "open": 0, "escalated": 0, "base_refunded": "416.67"},
+        "mixed_base_currencies": False, "totals_by_base_currency": [{"base_currency": "INR", "completed": 1, "base_refunded": "416.67"}]}})
+    base_currency: str | None = Field(..., description=BASE_CURRENCY)
+    mixed_base_currencies: bool = Field(..., description=MIXED)
+    totals_by_base_currency: list[RefundBaseTotals] = Field(..., description=BY_BASE)
     rows: list[RefundReportRow]
     total_rows: int
     page: int
@@ -166,18 +193,28 @@ class CurrencyReportRow(_Doc):
     charge_total: str
     tax: str
     refunded: str
+    base_currency: str = Field(..., description="The currency of base_total. One currency can have a row per base currency")
     base_total: str
     rate_min: str
     rate_max: str
 
 
+class CurrencyBaseTotals(_Doc):
+    base_currency: str
+    payments: int
+    base_total: str
+
+
 class CurrencyReportOut(_Doc):
     model_config = ConfigDict(extra="allow", json_schema_extra={"example": {
         "base_currency": "INR",
-        "rows": [{"currency": "INR", "payments": 12, "charge_total": "14160.00", "tax": "2160.00", "refunded": "0.00", "base_total": "14160.00", "rate_min": "1", "rate_max": "1"},
-                 {"currency": "USD", "payments": 3, "charge_total": "42.48", "tax": "6.48", "refunded": "5.00", "base_total": "3540.00", "rate_min": "83.1", "rate_max": "83.6"}],
-        "totals": {"payments": 15, "base_total": "17700.00"}}})
-    base_currency: str
+        "rows": [{"currency": "INR", "payments": 12, "charge_total": "14160.00", "tax": "2160.00", "refunded": "0.00", "base_currency": "INR", "base_total": "14160.00", "rate_min": "1", "rate_max": "1"},
+                 {"currency": "USD", "payments": 3, "charge_total": "42.48", "tax": "6.48", "refunded": "5.00", "base_currency": "INR", "base_total": "3540.00", "rate_min": "83.1", "rate_max": "83.6"}],
+        "totals": {"payments": 15, "base_total": "17700.00"}, "mixed_base_currencies": False,
+        "totals_by_base_currency": [{"base_currency": "INR", "payments": 15, "base_total": "17700.00"}]}})
+    base_currency: str | None = Field(..., description=BASE_CURRENCY)
+    mixed_base_currencies: bool = Field(..., description=MIXED)
+    totals_by_base_currency: list[CurrencyBaseTotals] = Field(..., description=BY_BASE)
     rows: list[CurrencyReportRow]
     totals: dict
 
@@ -219,15 +256,23 @@ class ReconciliationReportOut(_Doc):
 
 # ---------------------------------------------------------------- tax report
 
+class TaxBaseTotals(_Doc):
+    base_currency: str
+    total_tax_base: str
+
+
 class TaxReportOut(_Doc):
     model_config = ConfigDict(extra="allow", json_schema_extra={"example": {
-        "group_by": "tax_type", "base_currency": "INR", "total_tax_base": "1800.00",
-        "rows": [{"tax_type": "gst", "transactions": 20, "taxable_amount": {"INR": "10000.00"}, "tax_amount": {"INR": "1800.00"}, "tax_amount_base": "1800.00",
-                  "reverse_charge_taxable": {}, "exempt_taxable": {}}]}})
+        "group_by": "tax_type", "base_currency": "INR", "total_tax_base": "1800.00", "mixed_base_currencies": False,
+        "totals_by_base_currency": [{"base_currency": "INR", "total_tax_base": "1800.00"}],
+        "rows": [{"tax_type": "gst", "transactions": 20, "taxable_amount": {"INR": "10000.00"}, "tax_amount": {"INR": "1800.00"}, "base_currency": "INR",
+                  "tax_amount_base": "1800.00", "reverse_charge_taxable": {}, "exempt_taxable": {}}]}})
     group_by: Literal["tax_type", "country", "state", "name", "month", "day"]
-    base_currency: str
-    rows: list[dict] = Field(..., description="Each row has the group_by field (named after it), transactions, taxable_amount and tax_amount per item currency, tax_amount_base, reverse_charge_taxable and exempt_taxable")
-    total_tax_base: str
+    base_currency: str | None = Field(..., description=BASE_CURRENCY)
+    mixed_base_currencies: bool = Field(..., description=MIXED)
+    totals_by_base_currency: list[TaxBaseTotals] = Field(..., description=BY_BASE)
+    rows: list[dict] = Field(..., description="Each row has the group_by field (named after it), transactions, taxable_amount and tax_amount per item currency, base_currency, tax_amount_base, reverse_charge_taxable and exempt_taxable")
+    total_tax_base: str | None = Field(..., description="null when mixed_base_currencies")
 
 
 # ---------------------------------------------------------------- Commerce overview
@@ -245,9 +290,9 @@ class OverviewPayments(BaseModel):
     under_review: int
     closed_unpaid: int = Field(..., description="cancelled and expired")
     by_status: dict[str, int]
-    base_collected: Money = Field(..., description="Paid payments, in the base currency")
-    base_refunded: Money
-    base_net: Money
+    base_collected: Money | None = Field(..., description="Paid payments, in the base currency. Every base_* amount is null when mixed_base_currencies")
+    base_refunded: Money | None
+    base_net: Money | None
     success_rate_percent: float | None = Field(None, description="paid / total. null when there are no payments")
 
 
@@ -260,14 +305,14 @@ class OverviewRefunds(BaseModel):
     overdue: int = Field(..., description="open and past the target time")
     escalated: int
     by_status: dict[str, int]
-    base_refunded: Money = Field(..., description="Completed refunds, in the base currency")
-    base_open_amount: Money
+    base_refunded: Money | None = Field(..., description="Completed refunds, in the base currency")
+    base_open_amount: Money | None
 
 
 class OverviewTax(BaseModel):
-    base_collected: Money
-    base_refunded: Money
-    base_net: Money
+    base_collected: Money | None
+    base_refunded: Money | None
+    base_net: Money | None
 
 
 class OverviewSettlementCurrency(BaseModel):
@@ -278,7 +323,7 @@ class OverviewSettlementCurrency(BaseModel):
 
 class OverviewAwaiting(BaseModel):
     payments: int
-    base_amount: Money
+    base_amount: Money | None
 
 
 class OverviewSettlements(BaseModel):
@@ -302,6 +347,19 @@ class OverviewAttention(BaseModel):
     open_reconciliation_mismatches: int | None = Field(None, description="Super Admin only; null for a business")
 
 
+class OverviewBaseTotals(BaseModel):
+    base_currency: str
+    collected: Money
+    refunded: Money
+    net: Money
+    completed_refunds: Money
+    open_refunds: Money
+    tax_collected: Money
+    tax_refunded: Money
+    tax_net: Money
+    awaiting_settlement: Money
+
+
 class CommerceOverview(BaseModel):
     model_config = ConfigDict(json_schema_extra={"example": {
         "base_currency": "INR", "period": {"date_from": "2026-10-01T00:00:00", "date_to": None},
@@ -316,8 +374,13 @@ class CommerceOverview(BaseModel):
                         "by_currency": [{"currency": "INR", "pending_net": "9484.00", "paid_net": "18000.00"}],
                         "awaiting_settlement": {"payments": 6, "base_amount": "7080.00"}},
         "needs_attention": {"payments_under_review": 1, "payments_needing_reconciliation": 0, "refunds_overdue": 1, "refunds_failed": 0, "settlements_failed": 0,
-                            "settlements_on_hold": 0, "open_reconciliation_mismatches": 2}}})
-    base_currency: str
+                            "settlements_on_hold": 0, "open_reconciliation_mismatches": 2},
+        "mixed_base_currencies": False,
+        "totals_by_base_currency": [{"base_currency": "INR", "collected": "36580.00", "refunded": "1180.00", "net": "35400.00", "completed_refunds": "1180.00",
+                                     "open_refunds": "800.00", "tax_collected": "5580.00", "tax_refunded": "180.00", "tax_net": "5400.00", "awaiting_settlement": "7080.00"}]}})
+    base_currency: str | None = Field(..., description=BASE_CURRENCY)
+    mixed_base_currencies: bool = Field(..., description=MIXED)
+    totals_by_base_currency: list[OverviewBaseTotals] = Field(..., description=BY_BASE)
     period: OverviewPeriod
     payments: OverviewPayments
     refunds: OverviewRefunds

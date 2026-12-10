@@ -1,7 +1,8 @@
 """The Commerce dashboard in one call, and the read-only gateway status for Payment Settings.
 
 Both are read-only. The overview adds up what the finance reports list, in the base currency so different currencies can be summed; a business
-sees its own figures and the platform sees everything (and can narrow to one business with tenant_id).
+sees its own figures and the platform sees everything (and can narrow to one business with tenant_id). Payments stored in different base
+currencies are never added together: see payment_report_service.by_base_currency.
 """
 from datetime import datetime
 from decimal import Decimal
@@ -13,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models.payment_model import ExchangeRate, MerchantSettlement, Payment, ReconciliationItem, Refund, TaxRule
 from app.services import currency_service, payment_policy, payment_routing
-from app.services.payment_report_service import PAID_STATES, _require_finance, _tenant_filter
+from app.services.payment_report_service import PAID_STATES, _require_finance, _tenant_filter, by_base_currency
 from app.utils.money import quantize, to_decimal
 
 WAITING_STATES = ("created", "requires_action", "processing", "authorized")
@@ -22,62 +23,67 @@ PAYMENT_STATUSES = ("created", "requires_action", "processing", "authorized", "s
 REFUND_STATUSES = ("requested", "approved", "processing", "completed", "failed", "rejected")
 OPEN_REFUND_STATES = ("requested", "approved", "processing")
 SETTLEMENT_STATUSES = ("pending", "paid", "failed", "on_hold", "cancelled")
+BASE_AMOUNTS = ("collected", "refunded", "net", "completed_refunds", "open_refunds", "tax_collected", "tax_refunded", "tax_net", "awaiting_settlement")
 
 
-def _money(db: Session, value, code: str | None = None) -> Decimal:
-    code = code or currency_service.base_currency()
+def _money(db: Session, value, code: str) -> Decimal:
     return quantize(to_decimal(value if value is not None else 0), currency_service.decimals_for(db, code))
 
 
 def overview(db: Session, actor, *, tenant_id: UUID | None = None, date_from: datetime | None = None, date_to: datetime | None = None) -> dict:
     _require_finance(actor)
     now = datetime.utcnow()
-    base = currency_service.base_currency()
+    buckets: dict[str, dict] = {}                  # stored base currency -> BASE_AMOUNTS
+
+    def bucket_of(code: str) -> dict:
+        return buckets.setdefault(code, {name: Decimal(0) for name in BASE_AMOUNTS})
 
     # ---- payments
-    pay = _tenant_filter(db.query(Payment.status, func.count(Payment.id), func.sum(Payment.base_total), func.sum(Payment.refunded_amount * Payment.base_rate),
+    pay = _tenant_filter(db.query(Payment.status, Payment.base_currency, func.count(Payment.id), func.sum(Payment.base_total), func.sum(Payment.refunded_amount * Payment.base_rate),
                                   func.sum(Payment.charge_tax * Payment.base_rate)), Payment, actor, tenant_id)
     if date_from:
         pay = pay.filter(Payment.created_at >= date_from)
     if date_to:
         pay = pay.filter(Payment.created_at <= date_to)
     by_status = {s: 0 for s in PAYMENT_STATUSES}
-    collected = refunded_on_payments = tax_collected = Decimal(0)
-    for status, count, base_total, refunded, tax in pay.group_by(Payment.status).all():
+    for status, code, count, base_total, refunded, tax in pay.group_by(Payment.status, Payment.base_currency).all():
         by_status[status] = by_status.get(status, 0) + int(count)
         if status in PAID_STATES:
-            collected += to_decimal(base_total or 0)
-            refunded_on_payments += to_decimal(refunded or 0)
-            tax_collected += to_decimal(tax or 0)
+            bucket = bucket_of(code)
+            bucket["collected"] += to_decimal(base_total or 0)
+            bucket["refunded"] += to_decimal(refunded or 0)
+            bucket["tax_collected"] += to_decimal(tax or 0)
     total = sum(by_status.values())
     paid = sum(by_status[s] for s in PAID_STATES)
     attention = _tenant_filter(db.query(func.count(Payment.id)), Payment, actor, tenant_id)
     needs_reconciliation = attention.filter(Payment.needs_reconciliation.is_(True)).scalar() or 0
-    waiting_settlement = _tenant_filter(db.query(func.count(Payment.id), func.sum(Payment.base_total)), Payment, actor, tenant_id).filter(
+    waiting_settlement = _tenant_filter(db.query(Payment.base_currency, func.count(Payment.id), func.sum(Payment.base_total)), Payment, actor, tenant_id).filter(
         Payment.status.in_(PAID_STATES), Payment.settlement_id.is_(None))
     if date_from:
         waiting_settlement = waiting_settlement.filter(Payment.created_at >= date_from)
     if date_to:
         waiting_settlement = waiting_settlement.filter(Payment.created_at <= date_to)
-    awaiting_count, awaiting_base = waiting_settlement.one()
+    awaiting_count = 0
+    for code, count, amount in waiting_settlement.group_by(Payment.base_currency).all():
+        awaiting_count += int(count)
+        bucket_of(code)["awaiting_settlement"] += to_decimal(amount or 0)
 
     # ---- refunds
-    ref = _tenant_filter(db.query(Refund.status, func.count(Refund.id), func.sum(Refund.amount * Payment.base_rate), func.sum(Refund.tax_refunded * Payment.base_rate))
+    ref = _tenant_filter(db.query(Refund.status, Payment.base_currency, func.count(Refund.id), func.sum(Refund.amount * Payment.base_rate), func.sum(Refund.tax_refunded * Payment.base_rate))
                          .join(Payment, Payment.id == Refund.payment_id), Refund, actor, tenant_id)
     if date_from:
         ref = ref.filter(Refund.created_at >= date_from)
     if date_to:
         ref = ref.filter(Refund.created_at <= date_to)
     refund_counts = {s: 0 for s in REFUND_STATUSES}
-    refunded_base = tax_refunded = Decimal(0)
-    requested_base = Decimal(0)
-    for status, count, amount, tax in ref.group_by(Refund.status).all():
+    for status, code, count, amount, tax in ref.group_by(Refund.status, Payment.base_currency).all():
         refund_counts[status] = refund_counts.get(status, 0) + int(count)
         if status == "completed":
-            refunded_base += to_decimal(amount or 0)
-            tax_refunded += to_decimal(tax or 0)
+            bucket = bucket_of(code)
+            bucket["completed_refunds"] += to_decimal(amount or 0)
+            bucket["tax_refunded"] += to_decimal(tax or 0)
         elif status in OPEN_REFUND_STATES:
-            requested_base += to_decimal(amount or 0)
+            bucket_of(code)["open_refunds"] += to_decimal(amount or 0)
     open_refunds = sum(refund_counts[s] for s in OPEN_REFUND_STATES)
     open_query = _tenant_filter(db.query(func.count(Refund.id)), Refund, actor, tenant_id).filter(Refund.status.in_(OPEN_REFUND_STATES))
     overdue = open_query.filter(Refund.sla_due_at.isnot(None), Refund.sla_due_at < now).scalar() or 0
@@ -107,25 +113,28 @@ def overview(db: Session, actor, *, tenant_id: UUID | None = None, date_from: da
     if actor.role == "super_admin":
         open_mismatches = int(db.query(func.count(ReconciliationItem.id)).filter(ReconciliationItem.resolved.is_(False)).scalar() or 0)
 
-    net_collected = collected - refunded_on_payments
+    for bucket in buckets.values():
+        bucket["net"] = bucket["collected"] - bucket["refunded"]
+        bucket["tax_net"] = bucket["tax_collected"] - bucket["tax_refunded"]
+    header, base = by_base_currency(db, buckets, BASE_AMOUNTS)
     return {
-        "base_currency": base,
+        **header,
         "period": {"date_from": date_from, "date_to": date_to},
         "payments": {
             "total": total, "paid": paid, "waiting": sum(by_status[s] for s in WAITING_STATES), "failed": by_status["failed"], "under_review": by_status["review"],
             "closed_unpaid": sum(by_status[s] for s in CLOSED_STATES), "by_status": by_status,
-            "base_collected": _money(db, collected), "base_refunded": _money(db, refunded_on_payments), "base_net": _money(db, net_collected),
+            "base_collected": base["collected"], "base_refunded": base["refunded"], "base_net": base["net"],
             "success_rate_percent": round(paid * 100 / total, 1) if total else None,
         },
         "refunds": {
             "total": sum(refund_counts.values()), "open": open_refunds, "completed": refund_counts["completed"], "failed": refund_counts["failed"], "rejected": refund_counts["rejected"],
-            "overdue": int(overdue), "escalated": int(escalated), "by_status": refund_counts, "base_refunded": _money(db, refunded_base), "base_open_amount": _money(db, requested_base),
+            "overdue": int(overdue), "escalated": int(escalated), "by_status": refund_counts, "base_refunded": base["completed_refunds"], "base_open_amount": base["open_refunds"],
         },
-        "tax": {"base_collected": _money(db, tax_collected), "base_refunded": _money(db, tax_refunded), "base_net": _money(db, tax_collected - tax_refunded)},
+        "tax": {"base_collected": base["tax_collected"], "base_refunded": base["tax_refunded"], "base_net": base["tax_net"]},
         "settlements": {
             "total": sum(settlement_counts.values()), "pending": settlement_counts["pending"], "paid": settlement_counts["paid"], "failed": settlement_counts["failed"],
             "on_hold": settlement_counts["on_hold"], "by_status": settlement_counts, "by_currency": currencies,
-            "awaiting_settlement": {"payments": int(awaiting_count or 0), "base_amount": _money(db, awaiting_base)},
+            "awaiting_settlement": {"payments": awaiting_count, "base_amount": base["awaiting_settlement"]},
         },
         "needs_attention": {
             "payments_under_review": by_status["review"], "payments_needing_reconciliation": int(needs_reconciliation), "refunds_overdue": int(overdue),

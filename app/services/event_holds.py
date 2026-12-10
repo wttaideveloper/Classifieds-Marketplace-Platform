@@ -40,9 +40,13 @@ def hold_minutes() -> int:
     return max(int(settings.EVENT_PAYMENT_HOLD_MINUTES or 0), 1)
 
 
+def enabled() -> bool:
+    return bool(settings.EVENT_CHECKOUT_REQUIRES_PAYMENT)
+
+
 def required(payment_provider: str | None, total: Decimal) -> bool:
     """Whether this checkout must be paid online before anyone is registered. `merchant` = the business collects the money itself."""
-    return bool(settings.EVENT_CHECKOUT_REQUIRES_PAYMENT) and total > 0 and (payment_provider or "marketplace").strip().lower() != "merchant"
+    return enabled() and total > 0 and (payment_provider or "marketplace").strip().lower() != "merchant"
 
 
 def _email(value: str | None) -> str:
