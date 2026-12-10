@@ -48,7 +48,7 @@ def refund_report(tenant_id: UUID | None = Query(None, description="Super Admin 
                   db: Session = Depends(get_db), actor: PayActor = Depends(require_merchant_or_admin)):
     report = svc.refund_report(db, actor, tenant_id=tenant_id, date_from=date_from, date_to=date_to, status=status, page=page, page_size=page_size)
     return _out(report, format, ["refund_id", "payment_id", "created_at", "approved_at", "completed_at", "status", "refund_type", "destination", "currency", "amount", "tax_refunded",
-                                 "base_amount", "reason", "requested_by_role", "sla_due_at", "escalated", "turnaround_hours"], "refund-report")
+                                 "base_currency", "base_amount", "reason", "requested_by_role", "sla_due_at", "escalated", "turnaround_hours"], "refund-report")
 
 
 @router.get("/settlements", summary="Settlement report", responses={200: {"model": SettlementReportOut, "description": "One row per settlement, newest first, with totals by payout currency."}},
@@ -62,11 +62,11 @@ def settlement_report(tenant_id: UUID | None = Query(None, description="Super Ad
 
 
 @router.get("/currency", summary="Currency report", responses={200: {"model": CurrencyReportOut, "description": "One row per currency customers paid in."}},
-            description="Paid payments grouped by the currency customers paid in, with their value in the base currency." + """ `format=csv` returns a CSV file. Filters: `tenant_id` (Super Admin) and the dates.""")
+            description="Paid payments grouped by the currency customers paid in and the base currency stored with each payment (`base_currency` on every row)." + """ `format=csv` returns a CSV file. Filters: `tenant_id` (Super Admin) and the dates.""")
 def currency_report(tenant_id: UUID | None = Query(None, description="Super Admin only"), date_from: datetime | None = Query(None), date_to: datetime | None = Query(None),
                     format: Fmt = Query("json"), db: Session = Depends(get_db), actor: PayActor = Depends(require_merchant_or_admin)):
     report = svc.currency_report(db, actor, tenant_id=tenant_id, date_from=date_from, date_to=date_to)
-    return _out(report, format, ["currency", "payments", "charge_total", "tax", "refunded", "base_total", "rate_min", "rate_max"], "currency-report")
+    return _out(report, format, ["currency", "payments", "charge_total", "tax", "refunded", "base_currency", "base_total", "rate_min", "rate_max"], "currency-report")
 
 
 @router.get("/exchange-rates", summary="Exchange rate report (Super Admin)", responses={200: {"model": ExchangeRateReportOut, "description": "A summary per currency and the rate history behind it."}},
