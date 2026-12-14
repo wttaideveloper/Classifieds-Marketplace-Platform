@@ -34,6 +34,11 @@ def _err(status: int, code: str, message: str, **extra) -> HTTPException:
 
 def state_code(country: str | None, state: str | None) -> str | None:
     """Stripe prefers ISO 3166-2 subdivision codes ("KA" for Karnataka). A name is looked up; an unknown one is sent as given."""
+    from app.services import subdivisions
+
+    resolved = subdivisions.resolve(country, state)
+    if resolved:
+        return resolved
     if not state or len(state.strip()) <= 3:
         return state.strip().upper() if state else state
     try:
@@ -121,6 +126,23 @@ def client(config: dict, session=None) -> stripe_tax.StripeTax:
 _session = None          # tests put a fake HTTP session here
 
 
+def _checked_origin(country: str | None, state: str | None, postal_code: str | None):
+    """The supplier's address as Stripe Tax needs it. A US origin without a ZIP, or a state that does not exist, is a setup problem Finance can fix:
+    it is named here instead of coming back from Stripe as an unexplained failure."""
+    from app.services import subdivisions
+
+    country = (country or "").strip().upper() or None
+    postal_code = (postal_code or "").strip() or None
+    if country == "US" and not postal_code:
+        raise TaxProviderError("The business's tax address has no ZIP code. Stripe Tax needs it for a US origin: add postal_code to the business's tax profile "
+                               "(PUT /tax/merchant-profile) or, for the platform's own registration, registration_postal_code (PUT /tax/provider-config)",
+                               code="origin_postal_code_missing", retryable=False)
+    if country in subdivisions.CHECKED_COUNTRIES and state and subdivisions.resolve(country, state) is None:
+        raise TaxProviderError(f"The tax address state '{state}' is not a state of {subdivisions.CHECKED_COUNTRIES[country]}. Correct it in the tax profile "
+                               "(PUT /tax/merchant-profile) or the platform registration (PUT /tax/provider-config)", code="origin_state_invalid", retryable=False)
+    return country, state, postal_code
+
+
 def _stripe(db: Session, items, ctx, billing: dict, config: dict) -> dict:
     decimals = currency_service.decimals_for(db, ctx.currency)
     lines, sent = [], {}
@@ -154,10 +176,12 @@ def _stripe(db: Session, items, ctx, billing: dict, config: dict) -> dict:
             override = "reverse_charge"
     origin_country = ctx.supplier_country or config.get("registration_country")
     origin_state = ctx.supplier_state if ctx.supplier_country else config.get("registration_state")
+    origin_postal = ctx.supplier_postal_code if ctx.supplier_country else config.get("registration_postal_code")
+    origin_country, origin_state, origin_postal = _checked_origin(origin_country, origin_state, origin_postal)
     request = stripe_tax.StripeTaxRequest(
         currency=ctx.currency, lines=lines, country=ctx.customer_country.upper(), state=state_code(ctx.customer_country, ctx.customer_state),
         postal_code=billing.get("postal_code"), city=billing.get("city"), line1=billing.get("address_line1"), tax_ids=tax_ids, taxability_override=override,
-        origin={"country": origin_country, "state": state_code(origin_country, origin_state)} if origin_country else None,
+        origin={"country": origin_country, "state": state_code(origin_country, origin_state), "postal_code": origin_postal} if origin_country else None,
     )
     body = client(config, _session).calculate(request) if lines else {"id": None, "line_items": {"data": []}}
     return _from_stripe(db, body, sent, ctx, decimals, config)

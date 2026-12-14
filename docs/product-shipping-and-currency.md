@@ -58,6 +58,7 @@ The account details are what the seller typed. Nothing checks them with a bank.
 
 ## Not covered
 
-- Per-currency sub-accounts: a settlement still converts everything into the business's one payout currency (see
-  `multi-currency-vendor-notes.md`).
+- Paying out into per-currency sub-accounts. Settlement can now be netted in each currency without converting
+  (`net_by_currency`, `payments-api.md` section 8), but the payout itself is still recorded by finance. The payout account is still one
+  per business, and the choice of Wise or another provider is open (`multi-currency-vendor-notes.md`).
 - Google Play subscriptions.

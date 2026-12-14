@@ -184,6 +184,10 @@ def config_response(config, db: Session | None = None) -> SettlementConfigRespon
 
     out = SettlementConfigResponse.model_validate(config)
     out.commission_percent = _pct(config.commission_percent)
+    if db is not None:
+        from app.services import settlement_service
+
+        out.effective_net_by_currency = settlement_service.netting_by_currency(db, config)
     out.effective_commission_percent = _pct(config.commission_percent if config.commission_percent is not None else Decimal(str(settings.PLATFORM_COMMISSION_PERCENT)))
     if db is not None:
         out.fixed_fee, out.min_payout = _q(db, config.fixed_fee, config.currency), _q(db, config.min_payout, config.currency)

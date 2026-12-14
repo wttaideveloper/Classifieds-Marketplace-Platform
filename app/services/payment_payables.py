@@ -457,6 +457,17 @@ def on_refunded(db: Session, payment, fully: bool) -> None:
                     booking.payment_status = "refunded"
         except Exception:
             logger.exception("could not update the booking after the refund of payment %s", payment.id)
+    if fully and payment.purchase_type in ("event_order", "training_order"):
+        try:
+            if payment.purchase_type == "event_order":
+                from app.models.event_aux_models import EventOrder as _Order
+            else:
+                from app.models.training_model import TrainingOrder as _Order
+            booked = db.get(_Order, UUID(payment.purchase_id))
+            if booked is not None and booked.status != "refunded":
+                booked.status, booked.payment_status = "refunded", "refunded"     # a refund that finished later (retry, webhook) closes the order too
+        except Exception:
+            logger.exception("could not update the order after the refund of payment %s", payment.id)
     if not fully:
         return
     if (payment.extra or {}).get("coupon"):

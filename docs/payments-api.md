@@ -197,6 +197,8 @@ Commission is the platform's share of the **pre-tax** amount (the business's own
 | `POST /settlements/{id}/pay` `{payout_reference}` | Super Admin | record the payout (the business is notified) |
 | `POST /settlements/{id}/fail`, `/cancel` | Super Admin | a failed payout; cancelling returns the items to the next settlement |
 
+**Netting per currency.** By default everything is converted into the payout currency. With `net_by_currency` on, nothing is converted: a business is settled once for each currency its customers paid in (gross, commission, fees and net all in that currency), so `POST /settlements/run` can create several settlements for one business and returns them in `settlements` (`settlement` is the first). The per-payment `fixed_fee` and `min_payout` are set in the payout currency and converted into each one. The platform turns it on for everyone with `net_by_currency` in `PUT /billing/policy`, or for one business with `net_by_currency` in `PUT /settlements/config` (`null` = follow the policy; `effective_net_by_currency` shows what applies). Needs `alembic upgrade head`.
+
 **The money itself is not moved by this system.** It creates the settlement and finance records the transfer reference (`/pay`). Connecting an automatic payout (RazorpayX, Stripe Connect) is a separate piece of work.
 
 ## 9. Reports and finance (`/payment-reports`, `/finance`)
@@ -300,3 +302,12 @@ Webhook URL to give the gateway: `POST https://<api>/api/v1/payments/webhook/raz
 6. Central Payments covers product orders (`cart_order`), an existing event order (`event_order`) and `custom` payments. **Event and Training checkout, refunds and enrolments still use their own flows and do not create central payments**, so they do not appear in Commerce Transactions. Services have no booking or payment flow yet. Connecting Events and Trainings is a separate piece of work.
 7. There is no rate limit on these endpoints yet; put one in front of `POST /payments` and the webhook at the gateway or proxy.
 8. Data residency: everything is stored in this system's database. If a rule requires financial data to stay in a country, host the database there.
+
+## Update: plans, tax origin, rate history, Event and Training refund approvals
+
+- **`POST /billing/plans`**: `tenant_id` is optional for an Enterprise Admin. The business is taken from the signed-in session; a different `tenant_id` is a 403. A Super Admin must send it (422 otherwise).
+- **Stripe Tax origin.** A business's tax profile (`PUT /tax/merchant-profile`) and the platform registration (`PUT /tax/provider-config`, `registration_postal_code`) carry a `postal_code`, sent to Stripe as the origin ZIP. A US origin without one is refused with `provider_error: origin_postal_code_missing`, naming the fix, instead of an unexplained 503. State codes for India and the United States are checked where they are saved (422 `invalid_state`, e.g. `IN` + `SO`); a code or a name is accepted. An origin state that was saved before the check and is still wrong is reported as `origin_state_invalid`.
+- **Exchange rates.** The scheduled refresh no longer adds a history row when the provider's rate is unchanged: it sets `checked_at` on the current row and lists the currency under `unchanged`. The age check (`max_age_hours`) uses the last confirmation, so a rate that never changes does not go stale. Existing duplicate rows are not touched.
+- **`POST /events/{event_id}/orders/{order_id}/refund/approve`** and **`POST /trainings/{training_id}/orders/{order_id}/refund/approve`**: approving an order that was paid online now creates a shared Refund (gateway refund, tax reversal, credit note). The response has `refund` ({refund_id, status, amount, currency}) and `manual_refund_required`. An order not paid online has `refund: null` and `manual_refund_required: true` when money is owed: the business refunds the customer directly, as before. A gateway refusal is a 502 `REFUND_FAILED` and leaves the order `refund_requested`, so the approval can be repeated.
+
+Migration `m2d6b9f4c8e1` adds `pay_merchant_tax_profiles.postal_code` and `pay_exchange_rates.checked_at`.

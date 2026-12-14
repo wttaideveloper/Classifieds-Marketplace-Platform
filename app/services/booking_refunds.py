@@ -9,7 +9,10 @@ service_booking_service.start_online_refund).
     paid outside the payments module (merchant / venue / older orders)
         -> nothing is sent to a gateway; the caller marks the order refund_requested so the business refunds it
 
-Every function here runs after the cancellation is committed and never raises.
+Every function here except `settle_approved_refund` runs after the cancellation is committed and never raises.
+
+An Event or Training refund the business APPROVES (POST /events/{id}/orders/{order_id}/refund/approve, the Training equivalent) goes through
+`settle_approved_refund`, so the money really goes back: the shared Refund service sends it to the gateway, reverses the tax and issues the credit note.
 """
 from __future__ import annotations
 
@@ -51,6 +54,22 @@ def cancel_open_attempts(db: Session, purchase_type: str, purchase_id) -> int:
     except Exception:
         db.rollback()
         return 0
+
+
+def settle_approved_refund(db: Session, purchase_type: str, order, *, reason: str) -> dict | None:
+    """The business approved a refund of this order: sends it through the shared Refund service when it was paid online.
+
+    Returns {refund_id, status, amount, currency}, or None when nothing was paid online (the business refunds the customer directly).
+    Raises 502 REFUND_FAILED when the gateway refused it, so the caller leaves the order as it was and the approval can be repeated.
+    """
+    from fastapi import HTTPException
+
+    result = refund_purchase(db, purchase_type, order.id, reason=reason)
+    if result is not None and result["status"] == "failed":
+        raise HTTPException(status_code=502, detail={
+            "code": "REFUND_FAILED", "refund_id": result["refund_id"],
+            "message": "The payment gateway did not accept the refund, so the order was not changed. Try again, or retry the refund from the payments module"})
+    return result
 
 
 def refund_purchase(db: Session, purchase_type: str, purchase_id, *, reason: str, amount: Decimal | None = None) -> dict | None:

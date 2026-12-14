@@ -57,8 +57,17 @@ def public(row):
 
 
 def create_plan(db, actor, body):
-    if not actor.is_super_admin and (actor.role != "merchant" or actor.tenant_id != body.tenant_id):
-        raise HTTPException(403, "You can manage only your own enterprise's plans")
+    if actor.is_super_admin:
+        if body.tenant_id is None:
+            raise HTTPException(422, "tenant_id is required for a Super Admin: say which business the plan is for")
+    else:
+        if actor.role != "merchant":
+            raise HTTPException(403, "You can manage only your own enterprise's plans")
+        if actor.tenant_id is None:
+            raise HTTPException(403, "Your business could not be determined. Sign in again")
+        if body.tenant_id is not None and body.tenant_id != actor.tenant_id:
+            raise HTTPException(403, "You can manage only your own enterprise's plans")
+        body.tenant_id = actor.tenant_id             # derived on the server, never from the body
     currency_service.require_active_currency(db, body.currency)
     if body.kind == "product":
         from app.models.product_model import Product

@@ -159,6 +159,16 @@ class Settings(BaseSettings):
     PRODUCT_MAX_IMAGE_MB: int = 10
     PRODUCT_MAX_VIDEO_MB: int = 50
     PRODUCT_MEDIA_ORPHAN_DAYS: int = 7                      # an upload no Product refers to is deleted after this
+    PROVIDER_APPROVAL_REQUIRES_VERIFICATION: bool = False   # true = a Super Admin must tick the identity / credential checks (POST .../verify) before approving
+    NOTIFICATION_TOP_CATEGORIES: str = ""                   # comma list: categories shown as a banner at the top of the screen (empty = built-in defaults)
+    NOTIFICATION_BOTTOM_CATEGORIES: str = ""                # comma list: categories shown at the bottom of the screen
+    FEEDBACK_PROMPT_SNOOZE_HOURS: int = 24                  # a dismissed feedback pop-up is not shown again for this long
+    FEEDBACK_PROMPT_MIN_GAP_HOURS: int = 12                 # at most one feedback pop-up per person in this time, whatever the template
+    ANALYTICS_ENABLED: bool = True                          # app usage insights (POST /analytics/events); off = events are accepted and dropped
+    ANALYTICS_RETENTION_DAYS: int = 180                     # usage events older than this are deleted by the clean-up job
+    GAMIFICATION_ENABLED: bool = True                       # off = no points or badges are awarded (what was earned stays)
+    GAMIFICATION_LEVEL_POINTS: int = 100                    # points per level
+    FEEDBACK_MAX_PER_HOUR: int = 20                         # feedback, suggestions and defect reports one person can send an hour
     # Where products can be bought (docs/product-shipping-and-currency.md)
     GEO_COUNTRY_HEADER: str = ""                            # the CDN header with the visitor's country, e.g. "CF-IPCountry". Empty = only what the app sends
     PRODUCT_SELLING_REQUIRES_BANK_ACCOUNT: bool = False     # true: a product goes on sale only with a bank account in the business's base currency

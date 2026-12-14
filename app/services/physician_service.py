@@ -18,11 +18,14 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.models.enterprise_model import Enterprise
+from app.core.config import settings
 from app.models.physician_model import EDITABLE, PHYSICIAN_CATEGORY, PhysicianApplication, PhysicianApplicationEvent, PhysicianCountryRule
+from app.services import provider_professions
 
 UPLOAD_PREFIX = "/api/v1/uploads/"
 REQUIRED = (("full_name", "Full name"), ("email", "Email"), ("phone", "Phone"), ("specialty", "Specialty"), ("qualification", "Qualification"),
             ("registration_authority", "Issuing authority"), ("registration_number", "Registration number"))
+CREDENTIAL_FIELDS = ("registration_authority", "registration_number")
 
 
 def _err(status: int, code: str, message: str, **extra) -> HTTPException:
@@ -129,6 +132,8 @@ def save_draft(db: Session, user: dict, body) -> PhysicianApplication:
     elif app.status not in EDITABLE:
         raise _err(409, "APPLICATION_NOT_EDITABLE", f"This application is {app.status} and cannot be edited")
     data = body.model_dump(exclude_unset=True)
+    if data.get("profession"):
+        provider_professions.require_active(db, data["profession"])
     for field in ("license_document_url", "identity_document_url"):
         url = data.get(field)
         if url and not str(url).startswith(UPLOAD_PREFIX):
@@ -137,7 +142,9 @@ def save_draft(db: Session, user: dict, body) -> PhysicianApplication:
     if country and country != app.country and _active_rule(db, country) is None:
         raise _err(422, "COUNTRY_NOT_SUPPORTED", "Registration in this country is not open yet")
     for field, value in data.items():
-        if field in ("registration_issued_on", "registration_expires_on", "years_experience", "country", "extra"):
+        if field == "profession":
+            app.profession = data["profession"] or "physician"
+        elif field in ("registration_issued_on", "registration_expires_on", "years_experience", "country", "extra"):
             setattr(app, field, value)
         elif field in ("license_document_url", "identity_document_url"):
             setattr(app, field, value or None)
@@ -169,7 +176,10 @@ def missing_fields(db: Session, app: PhysicianApplication) -> list[dict]:
     rule = _active_rule(db, app.country)
     if rule is None:
         return [{"field": "country", "message": "Registration in this country is not open yet"}]
+    credentials = provider_professions.requires_credentials(db, app.profession)
     for field, label in REQUIRED:
+        if not credentials and field in CREDENTIAL_FIELDS:
+            continue                                            # a coach or trainer has no licence to give; they are identified by an identity document
         if not _clean(getattr(app, field)):
             out.append({"field": field, "message": f"{label} is required"})
     if app.email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", app.email):
@@ -182,7 +192,7 @@ def missing_fields(db: Session, app: PhysicianApplication) -> list[dict]:
         if not ok:
             out.append({"field": "registration_number", "message": f"{rule.number_label} is not in the expected format"})
     today = _now().date()
-    if rule.requires_expiry and not app.registration_expires_on:
+    if credentials and rule.requires_expiry and not app.registration_expires_on:
         out.append({"field": "registration_expires_on", "message": "The registration's expiry date is required"})
     if app.registration_expires_on and app.registration_expires_on <= today:
         out.append({"field": "registration_expires_on", "message": "This registration has expired"})
@@ -190,11 +200,11 @@ def missing_fields(db: Session, app: PhysicianApplication) -> list[dict]:
         out.append({"field": "registration_issued_on", "message": "The issue date is in the future"})
     if app.registration_issued_on and app.registration_expires_on and app.registration_expires_on < app.registration_issued_on:
         out.append({"field": "registration_expires_on", "message": "The expiry date is before the issue date"})
-    if rule.requires_license_document and not app.license_document_url:
+    if credentials and rule.requires_license_document and not app.license_document_url:
         out.append({"field": "license_document_url", "message": "Upload your registration certificate"})
-    if rule.requires_identity_document and not app.identity_document_url:
+    if (rule.requires_identity_document or not credentials) and not app.identity_document_url:
         out.append({"field": "identity_document_url", "message": "Upload an identity document"})
-    for extra in rule.extra_fields or []:
+    for extra in (rule.extra_fields or []) if credentials else []:           # the country's extra fields are registration details: a coach has none
         if extra.get("required") and not (app.extra or {}).get(extra["key"]):
             out.append({"field": f"extra.{extra['key']}", "message": f"{extra['label']} is required"})
     return out
@@ -283,15 +293,40 @@ def approve(db: Session, actor: dict, application_id: UUID, note: str | None) ->
     missing = missing_fields(db, app)                           # the licence may have expired, or the country closed, since it was submitted
     if missing:
         raise _err(409, "APPLICATION_NO_LONGER_VALID", "The application no longer meets the country's requirements", errors=missing)
+    if settings.PROVIDER_APPROVAL_REQUIRES_VERIFICATION:
+        pending = []
+        if not app.identity_verified_at and (app.identity_document_url or not provider_professions.requires_credentials(db, app.profession)):
+            pending.append({"field": "identity_verified", "message": "Check the identity document and record it with POST .../verify"})
+        if not app.credentials_verified_at and provider_professions.requires_credentials(db, app.profession):
+            pending.append({"field": "credentials_verified", "message": "Check the registration and certificate and record it with POST .../verify"})
+        if pending:
+            raise _err(409, "VERIFICATION_REQUIRED", "The identity and credential checks have not been recorded", errors=pending)
     if db.query(Enterprise.id).filter(func.lower(Enterprise.business_email) == app.email.lower()).first() is not None:
         raise _err(409, "BUSINESS_EMAIL_IN_USE", "A business already uses this email address")
     enterprise = Enterprise(id=uuid4(), tenant_id=uuid4(), business_short_name=app.full_name[:100], business_legal_name=app.full_name, business_email=app.email,
                             business_phone=app.phone, business_description=app.bio, business_category=PHYSICIAN_CATEGORY, registration_number=app.registration_number,
-                            primary_contact_name=app.full_name, primary_contact_title=(app.specialty or "Physician")[:100], status="approved")
+                            primary_contact_name=app.full_name, primary_contact_title=(app.specialty or provider_professions.label(db, app.profession))[:100], status="approved")
     db.add(enterprise)
     db.flush()
     app.tenant_id, app.enterprise_id = enterprise.tenant_id, enterprise.id
     _move(db, app, actor, "approved", "approved", (note or "").strip() or None)
+    db.commit()
+    return app
+
+
+def verify(db: Session, actor: dict, application_id: UUID, *, identity_verified: bool | None, credentials_verified: bool | None, note: str | None) -> PhysicianApplication:
+    """Record the reviewer's identity (KYC) and credential checks. Setting one false clears it. Only while the application is under review."""
+    _require_super(actor)
+    app = get_application(db, application_id, lock=True)
+    if app.status != "submitted":
+        raise _err(409, "NOT_UNDER_REVIEW", f"This application is {app.status}")
+    if identity_verified is not None:
+        app.identity_verified_at = _now() if identity_verified else None
+    if credentials_verified is not None:
+        app.credentials_verified_at = _now() if credentials_verified else None
+    app.verified_by = _uuid(actor.get("id"))
+    app.updated_at = _now()
+    _event(db, app, "verified", actor, note=(note or "").strip() or f"identity={'yes' if app.identity_verified_at else 'no'}, credentials={'yes' if app.credentials_verified_at else 'no'}")
     db.commit()
     return app
 
@@ -344,4 +379,5 @@ def view(db: Session, app: PhysicianApplication, *, history: bool = True) -> dic
     editable = app.status in EDITABLE
     missing = missing_fields(db, app) if editable else []
     events = (db.query(PhysicianApplicationEvent).filter_by(application_id=app.id).order_by(PhysicianApplicationEvent.created_at).all() if history else [])
-    return {**{c.name: getattr(app, c.name) for c in app.__table__.columns}, "can_edit": editable, "can_submit": editable and not missing, "missing": missing, "history": events}
+    return {**{c.name: getattr(app, c.name) for c in app.__table__.columns}, "profession_label": provider_professions.label(db, app.profession),
+            "identity_verified": app.identity_verified_at is not None, "credentials_verified": app.credentials_verified_at is not None, "can_edit": editable, "can_submit": editable and not missing, "missing": missing, "history": events}

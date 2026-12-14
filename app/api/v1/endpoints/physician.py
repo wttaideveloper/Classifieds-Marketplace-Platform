@@ -16,12 +16,18 @@ from app.schemas.physician_schema import (
     ApplicationResponse,
     ConsultationAllowance,
     ConsultationPolicy,
+    DirectoryPage,
+    DirectoryProvider,
+    ProfessionIn,
+    ProfessionResponse,
+    VerifyBody,
     CountryRuleIn,
     CountryRuleResponse,
     ReviewNote,
     ReviewReason,
 )
 from app.services import physician_consultations as consultations
+from app.services import provider_directory, provider_professions
 from app.services import physician_service as svc
 
 router = APIRouter()
@@ -43,6 +49,37 @@ def countries(include_inactive: bool = Query(False, description="Super Admin onl
 @router.put("/countries/{country}", response_model=CountryRuleResponse, summary="Create or change a country's registration rule (Super Admin)")
 def save_country(country: str, body: CountryRuleIn = Body(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     return CountryRuleResponse.model_validate(svc.save_rule(db, user, country, body))
+
+
+# ---------------------------------------------------------------- the public directory (the customer app's coaching section)
+
+@router.get("/directory", response_model=DirectoryPage, summary="Approved individual providers (public)",
+            description="The coaching section of the customer app. Only approved providers who are not suspended and have at least one active service. Filters: `profession`, `country` (ISO2), "
+                        "`q` (name, specialty, bio), `min_rating`. Shows no licence number, document, email or phone. Ordered by name.")
+def directory(profession: str | None = Query(None, max_length=30), country: str | None = Query(None, min_length=2, max_length=2), q: str | None = Query(None, max_length=100),
+              min_rating: float | None = Query(None, ge=1, le=5), page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), db: Session = Depends(get_db)):
+    return provider_directory.listing(db, profession=profession, country=country, q=q, min_rating=min_rating, page=page, page_size=page_size)
+
+
+@router.get("/directory/{enterprise_id}", response_model=DirectoryProvider, summary="One approved provider with their active services (public)")
+def directory_detail(enterprise_id: UUID, db: Session = Depends(get_db)):
+    return provider_directory.detail(db, enterprise_id)
+
+
+# ---------------------------------------------------------------- professions (physician, dietitian, coach ...)
+
+@router.get("/professions", response_model=list[ProfessionResponse], summary="The kinds of individual provider that can register",
+            description="Build the first step of the registration form from this. A profession with `requires_credentials: false` (coach, trainer) is asked for an identity document instead of a licence. "
+                        "`?include_inactive=true` is Super Admin only.")
+def professions(include_inactive: bool = Query(False), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    if include_inactive and user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Not authorized")
+    return provider_professions.listing(db, include_inactive=include_inactive)
+
+
+@router.put("/professions/{code}", response_model=ProfessionResponse, summary="Create or change a profession (Super Admin)")
+def save_profession(code: str, body: ProfessionIn = Body(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return provider_professions.save(db, user, code, body)
 
 
 # ---------------------------------------------------------------- the physician's own application
@@ -84,6 +121,13 @@ def application(application_id: UUID, db: Session = Depends(get_db), user: dict 
 @router.post("/applications/{application_id}/approve", response_model=ApplicationResponse, summary="Approve: creates the physician's own business (Super Admin)")
 def approve(application_id: UUID, body: ReviewNote = Body(default_factory=ReviewNote), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     return _respond(db, svc.approve(db, user, application_id, body.note))
+
+
+@router.post("/applications/{application_id}/verify", response_model=ApplicationResponse, summary="Record the identity (KYC) and credential checks (Super Admin)",
+             description="Ticks `identity_verified` / `credentials_verified` on a submitted application and writes it to the history. Approval only needs them when PROVIDER_APPROVAL_REQUIRES_VERIFICATION is on "
+                         "(409 `VERIFICATION_REQUIRED` otherwise). Nothing is checked against an outside registry: a person looks at the documents.")
+def verify(application_id: UUID, body: VerifyBody = Body(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return _respond(db, svc.verify(db, user, application_id, identity_verified=body.identity_verified, credentials_verified=body.credentials_verified, note=body.note))
 
 
 @router.post("/applications/{application_id}/request-changes", response_model=ApplicationResponse, summary="Send it back to the physician with a reason (Super Admin)")

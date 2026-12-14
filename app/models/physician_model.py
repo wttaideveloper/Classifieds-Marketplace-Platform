@@ -36,6 +36,20 @@ class PhysicianCountryRule(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
+class ProviderProfession(Base):
+    """A kind of individual provider (physician, coach, dietitian ...). A row overrides the built-in default with the same code
+    (app/services/provider_professions.py). A profession that does not require credentials has no licence to show: it is identified by an identity document instead."""
+
+    __tablename__ = "provider_professions"
+
+    code = Column(String(30), primary_key=True)
+    label = Column(String(80), nullable=False)
+    requires_credentials = Column(Boolean, nullable=False, default=True)
+    active = Column(Boolean, nullable=False, default=True)
+    updated_by = Column(UUID(as_uuid=True))
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 class PhysicianApplication(Base):
     __tablename__ = "physician_applications"
 
@@ -43,6 +57,7 @@ class PhysicianApplication(Base):
     user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
     status = Column(String(20), nullable=False, default="draft", index=True)
 
+    profession = Column(String(30), nullable=False, default="physician", server_default="physician", index=True)
     country = Column(String(2), index=True)
     full_name = Column(String(255))
     email = Column(String(255))
@@ -61,6 +76,9 @@ class PhysicianApplication(Base):
     identity_document_url = Column(Text)
     extra = Column(JSONB)                                              # the country's extra fields
 
+    identity_verified_at = Column(DateTime)                            # a Super Admin has checked the identity document (KYC)
+    credentials_verified_at = Column(DateTime)                         # ... and the registration / certificate
+    verified_by = Column(UUID(as_uuid=True))
     tenant_id = Column(UUID(as_uuid=True), index=True)                 # set on approval
     enterprise_id = Column(UUID(as_uuid=True), index=True)
     submitted_at = Column(DateTime)

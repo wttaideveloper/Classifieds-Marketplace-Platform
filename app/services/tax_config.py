@@ -71,7 +71,7 @@ ZERO_TAX_CLASSES = tuple(k for k, v in TAX_CLASSES.items() if v["zero_tax"])
 
 DEFAULTS = {
     "provider": "manual", "mode": "test", "fallback_policy": "manual_fallback", "timeout_seconds": 8, "registration_country": None,
-    "registration_state": None, "registrations": [], "supported_countries": [], "require_tax_class": False, "tax_codes": {}, "quote_ttl_minutes": 30,
+    "registration_state": None, "registration_postal_code": None, "registrations": [], "supported_countries": [], "require_tax_class": False, "tax_codes": {}, "quote_ttl_minutes": 30,
 }
 
 
@@ -227,6 +227,12 @@ def save(db: Session, actor, payload) -> dict:
     stored = dict(platform_settings.get(KEY, db) or {})
     before = current(db)
     merged = {**before, **data}
+    from app.services import subdivisions
+
+    try:
+        subdivisions.validate(merged.get("registration_country"), merged.get("registration_state"))
+    except ValueError as exc:
+        raise _err(422, "invalid_state", str(exc), field="registration_state")
     if "tax_codes" in data:
         unknown = set(data["tax_codes"] or {}) - set(TAX_CLASSES)
         if unknown:

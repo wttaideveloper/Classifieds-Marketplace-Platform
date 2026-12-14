@@ -279,7 +279,8 @@ class ExemptionListResponse(BaseModel):
 
 class MerchantTaxProfileBody(BaseModel):
     country: str
-    state: str | None = Field(None, max_length=60)
+    state: str | None = Field(None, max_length=60, description="A state code or name. Checked for India and the United States (422 invalid_state).")
+    postal_code: str | None = Field(None, max_length=20, description="The supplying address's postal / ZIP code. Needed for a US origin: Stripe Tax refuses one without it.")
     tax_id: str | None = Field(None, max_length=40)
     tax_id_type: Literal["gstin", "vat", "other"] | None = None
     legal_name: str | None = Field(None, max_length=255)
@@ -358,6 +359,7 @@ class TaxProviderConfigBody(BaseModel):
     timeout_seconds: int | None = Field(None, ge=2, le=30)
     registration_country: str | None = None
     registration_state: str | None = Field(None, max_length=60)
+    registration_postal_code: str | None = Field(None, max_length=20, description="The platform registration's ZIP / postal code (needed for a US origin)")
     registrations: list[TaxRegistration] | None = None
     supported_countries: list[str] | None = Field(None, description="Customer countries checkout accepts; [] = every country")
     require_tax_class: bool | None = Field(None, description="true: a paid checkout of an item without a tax_class is refused (422 tax_class_missing)")
@@ -390,6 +392,7 @@ class TaxProviderConfigResponse(BaseModel):
     timeout_seconds: int
     registration_country: str | None = None
     registration_state: str | None = None
+    registration_postal_code: str | None = None
     registrations: list[dict] = Field(default_factory=list)
     supported_countries: list[str] = Field(default_factory=list)
     require_tax_class: bool

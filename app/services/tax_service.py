@@ -57,6 +57,7 @@ class TaxContext:
     customer_exemption: TaxExemption | None = None          # an approved exemption certificate
     supplier_country: str | None = None
     supplier_state: str | None = None
+    supplier_postal_code: str | None = None
     supplier_registered: bool = True
     prices_include_tax: bool = False
     at: datetime = field(default_factory=datetime.utcnow)
@@ -175,6 +176,7 @@ def build_context(db: Session, *, currency: str, customer_country: str, customer
     profile = db.get(MerchantTaxProfile, tenant_id) if tenant_id else None
     if profile is not None:
         ctx.supplier_country, ctx.supplier_state, ctx.supplier_registered = profile.country, profile.state, profile.is_tax_registered
+        ctx.supplier_postal_code = profile.postal_code
     else:
         ctx.warnings.append("supplier_tax_profile_missing")
     if user_id is not None:
@@ -235,6 +237,16 @@ def record_transactions(db: Session, payment: Payment, calc: dict, *, charge_per
 
 
 # ---------------------------------------------------------------- rules
+
+def _validate_state(country: str, state: str | None) -> None:
+    """422 for a state that does not exist in India or the US (for example IN 'SO'): it would only fail later, inside Stripe Tax."""
+    from app.services import subdivisions
+
+    try:
+        subdivisions.validate(country, state)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail={"code": "invalid_state", "message": str(exc), "field": "state"})
+
 
 def _validate_rule_place(country: str, state: str | None) -> None:
     try:
@@ -440,6 +452,7 @@ def get_profile(db: Session, tenant_id: UUID) -> MerchantTaxProfile:
 
 def save_profile(db: Session, actor, tenant_id: UUID, payload) -> MerchantTaxProfile:
     _validate_rule_place(payload.country, payload.state)
+    _validate_state(payload.country, payload.state)
     if payload.tax_id:
         id_type = payload.tax_id_type or ("gstin" if payload.country == "IN" else "vat")
         if id_type in ("gstin", "vat"):
@@ -453,7 +466,7 @@ def save_profile(db: Session, actor, tenant_id: UUID, payload) -> MerchantTaxPro
     if row is None:
         row = MerchantTaxProfile(tenant_id=tenant_id)
         db.add(row)
-    for key in ("country", "state", "tax_id", "tax_id_type", "legal_name", "address", "is_tax_registered"):
+    for key in ("country", "state", "postal_code", "tax_id", "tax_id_type", "legal_name", "address", "is_tax_registered"):
         setattr(row, key, getattr(payload, key))
     row.updated_by = actor.id
     finance_audit.record(db, actor, "merchant_tax_profile_saved", "merchant_tax_profile", tenant_id, before=before,

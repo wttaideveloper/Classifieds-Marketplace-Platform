@@ -2967,6 +2967,8 @@ def request_training_refund_service(db: Session, tid: UUID, order_id: UUID, payl
 
 
 def approve_training_refund_service(db: Session, tid: UUID, order_id: UUID, payload):
+    from decimal import Decimal
+
     from app.models.training_model import TrainingOrder
     order = db.query(TrainingOrder).filter(TrainingOrder.id == order_id, TrainingOrder.training_id == tid).first()
     if not order:
@@ -2974,10 +2976,20 @@ def approve_training_refund_service(db: Session, tid: UUID, order_id: UUID, payl
     if order.status != "refund_requested":
         raise HTTPException(status_code=400, detail=f"Order is not in refund_requested state (current: {order.status})")
     action = payload.action
+    refund = None
     if action == "approve":
+        # Paid online: the money goes back through the shared Refund service (gateway refund, tax reversal, credit note). A gateway refusal stops here,
+        # with the order unchanged.
+        from app.services import booking_refunds
+        refund = booking_refunds.settle_approved_refund(db, "training_order", order, reason=getattr(payload, "reason", None) or getattr(order, "refund_reason", None) or "Refund approved")
+        db.refresh(order)
         order.status = "refunded"
         order.payment_status = "refunded"
-        message = "Refund approved"
+        owed = Decimal(str(getattr(order, "amount", None) or "0")) > 0
+        if refund is not None:
+            message = "Refund approved and sent to the payment gateway" if refund["status"] != "completed" else "Refund approved and paid back to the customer"
+        else:
+            message = "Refund approved. This order was not paid online, so refund the learner directly" if owed else "Refund approved"
     elif action == "reject":
         order.status = "confirmed"
         order.payment_status = "confirmed"
@@ -2986,7 +2998,8 @@ def approve_training_refund_service(db: Session, tid: UUID, order_id: UUID, payl
         raise HTTPException(status_code=400, detail="action must be approve|reject")
     db.commit()
     db.refresh(order)
-    return {"id": str(order.id), "status": order.status, "payment_status": order.payment_status, "message": message}
+    return {"id": str(order.id), "status": order.status, "payment_status": order.payment_status, "message": message, "refund": refund,
+            "manual_refund_required": action == "approve" and refund is None and Decimal(str(getattr(order, "amount", None) or "0")) > 0}
 
 
 def publish_training_service(db: Session, tid: UUID, current_user: dict | None = None, access_token: str | None = None):

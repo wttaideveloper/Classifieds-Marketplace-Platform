@@ -21,7 +21,9 @@ Ask the vendor before building:
    does not avoid the conversion.
 4. Is API access to move money between balances available on the plan?
 
-**Backend work once chosen:** a balance account per currency; settlements netted per currency instead of converted into one; a payout
+**Already done:** settlements can be netted per currency without converting (`net_by_currency`).
+
+**Backend work once chosen:** a payout account per currency; a payout
 adapter next to the Stripe one in `payment_payouts.py`; consolidation to the USD account as an audited manual action.
 
 ## 2. Google Play subscriptions

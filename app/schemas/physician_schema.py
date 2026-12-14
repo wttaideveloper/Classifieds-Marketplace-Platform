@@ -34,6 +34,7 @@ class CountryRuleResponse(CountryRuleIn):
 class ApplicationDraft(BaseModel):
     """Every field is optional so a physician can save a draft part-way. Documents are the `url` returned by POST /api/v1/uploads/."""
     model_config = ConfigDict(extra="forbid")
+    profession: str | None = Field(None, max_length=30, description="From GET /physicians/professions: physician, dietitian, coach ... Default physician")
     country: str | None = Field(None, min_length=2, max_length=2, description="ISO 3166-1 alpha-2, e.g. IN")
     full_name: str | None = Field(None, max_length=255)
     email: str | None = Field(None, max_length=255)
@@ -71,6 +72,10 @@ class ApplicationResponse(BaseModel):
     id: UUID
     user_id: UUID
     status: str = Field(..., description="draft | submitted | changes_requested | approved | rejected | suspended")
+    profession: str = "physician"
+    profession_label: str | None = None
+    identity_verified: bool = Field(False, description="A Super Admin has checked the identity document (KYC)")
+    credentials_verified: bool = Field(False, description="A Super Admin has checked the registration or certificate")
     country: str | None = None
     full_name: str | None = None
     email: str | None = None
@@ -103,6 +108,7 @@ class ApplicationListItem(BaseModel):
     id: UUID
     user_id: UUID
     status: str
+    profession: str = "physician"
     country: str | None = None
     full_name: str | None = None
     email: str | None = None
@@ -125,6 +131,26 @@ class ReviewNote(BaseModel):
     note: str | None = Field(None, max_length=2000)
 
 
+class VerifyBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    identity_verified: bool | None = Field(None, description="The identity document (KYC) has been checked. false clears it. Omit to leave unchanged")
+    credentials_verified: bool | None = Field(None, description="The registration or certificate has been checked. Omit to leave unchanged")
+    note: str | None = Field(None, max_length=2000)
+
+
+class ProfessionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str = Field(..., min_length=2, max_length=80)
+    requires_credentials: bool = Field(True, description="true = a registration number, issuing authority and certificate are asked for (as the country's rule says). "
+                                                         "false (a coach, a trainer) = no licence is asked for and an identity document is always required")
+    active: bool = True
+
+
+class ProfessionResponse(ProfessionIn):
+    code: str
+    custom: bool = False
+
+
 class ReviewReason(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field(..., min_length=3, max_length=2000, description="Shown to the physician")
@@ -145,3 +171,43 @@ class ConsultationAllowance(BaseModel):
     price: float = Field(..., description="The service's price")
     price_to_pay: float = Field(..., description="0 when the next booking is free")
     currency: str | None = None
+
+
+class StartingPrice(BaseModel):
+    currency: str
+    amount: float = Field(description="The lowest active service price in this currency. Currencies are never mixed")
+
+
+class DirectoryService(BaseModel):
+    id: UUID
+    name: str
+    category: str | None = None
+    price: float
+    currency: str | None = None
+    duration_minutes: int | None = None
+    delivery_modes: list[str] = Field(default_factory=list)
+
+
+class DirectoryProvider(BaseModel):
+    enterprise_id: UUID = Field(description="Use it to list the provider's services and book (POST /service-bookings)")
+    display_name: str | None = None
+    profession: str
+    profession_label: str | None = None
+    specialty: str | None = None
+    qualification: str | None = None
+    years_experience: int | None = None
+    bio: str | None = None
+    country: str | None = None
+    verified: bool = Field(description="A Super Admin has recorded the identity or credential check")
+    average_rating: float | None = None
+    review_count: int
+    service_count: int
+    starting_prices: list[StartingPrice]
+    services: list[DirectoryService] | None = Field(None, description="Only on the detail call")
+
+
+class DirectoryPage(BaseModel):
+    items: list[DirectoryProvider]
+    total: int
+    page: int
+    page_size: int

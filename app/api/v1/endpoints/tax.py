@@ -222,6 +222,7 @@ def test_provider_config(payload: TaxTestRequest = Body(...), db: Session = Depe
         ctx.warnings = [w for w in ctx.warnings if w != "supplier_tax_profile_missing"]
         config = tax_config.current(db)
         ctx.supplier_country, ctx.supplier_state = config.get("registration_country"), config.get("registration_state")
+        ctx.supplier_postal_code = config.get("registration_postal_code")
     if payload.is_business and payload.tax_id:
         ctx.customer_registration = TaxExemption(id_type="gstin" if payload.country == "IN" else "vat", number=payload.tax_id.strip().upper(),
                                                  country=payload.country, status="validated")

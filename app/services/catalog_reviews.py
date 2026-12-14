@@ -123,6 +123,10 @@ def upsert_review(db: Session, kind: str, item, data, current_user: dict, *, is_
         return _edit(db, kind, existing, data, comment, reviewer_name, is_verified, access_token)
     db.refresh(review)
     review_notifications.notify_review_submitted(kind, review.id, access_token=access_token)
+    if review.moderation_status == "approved":
+        from app.services import gamification_service
+
+        gamification_service.record(db, user_id=user_id, event_key="review_approved", source_id=review.id, display_name=reviewer_name)
     return review
 
 
@@ -212,6 +216,10 @@ def moderate_review(db: Session, kind: str, item, review_id: UUID, action: str, 
     set_moderation(review, action, reason)
     db.commit()
     db.refresh(review)
+    if action == "approved":
+        from app.services import gamification_service
+
+        gamification_service.record(db, user_id=review.user_id, event_key="review_approved", source_id=review.id, display_name=getattr(review, "reviewer_name", None))
     review_notifications.notify_review_decision(kind, review.id, action, access_token=access_token, reason=reason)
     review_notifications.notify_review_moderated(
         kind, review_id=review.id, item_id=item.id, item_name=_item_name(kind, item),

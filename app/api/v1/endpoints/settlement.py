@@ -48,7 +48,8 @@ def save_config(payload: SettlementConfigBody = Body(...), tenant_id: UUID | Non
 
 @router.post("/run", summary="Run settlements now (Super Admin)",
              description="Settles every business that is due, or one business with `tenant_id` (`force` ignores the schedule and the minimum; `dry_run` shows what would be settled "
-                         "without saving). The same job runs on a schedule.")
+                         "without saving). The same job runs on a schedule. A business settled per currency (`net_by_currency`) gets one settlement for each currency: "
+                         "`settlements` lists them, `settlement` is the first.")
 def run_settlements(payload: SettlementRunRequest = Body(default_factory=SettlementRunRequest), db: Session = Depends(get_db), actor: PayActor = Depends(require_super_admin)):
     now = datetime.utcnow()
     if payload.tenant_id is None:
@@ -56,20 +57,24 @@ def run_settlements(payload: SettlementRunRequest = Body(default_factory=Settlem
             raise HTTPException(status_code=422, detail="force and dry_run need a tenant_id")
         return svc.run_due(db, now)
     if payload.dry_run:
-        plan = svc.build(db, payload.tenant_id, now)
+        found = svc.plans(db, payload.tenant_id, now)
         db.rollback()
-        if plan is None:
-            return {"settlement": None, "message": "Nothing to settle"}
-        shown = {"currency": plan["currency"], "base_currency": plan["base_currency"], "exchange_rate": format(plan["exchange_rate"], "f"),
-                 "period_start": plan["period_start"], "period_end": plan["period_end"], "items_count": len(plan["items"]),
-                 "payments": len(plan["payments"]), "refunds": len(plan["refunds"]), "min_payout": plan["min_payout"],
-                 "rates": {code: format(rate, "f") for code, rate in plan["rates"].items()}}
-        for name in ("gross_amount", "refund_amount", "commission_amount", "fee_amount", "fixed_fee_amount", "tax_collected", "net_amount", "min_payout"):
-            shown[name] = str(payment_view._q(db, plan[name], plan["currency"]))
-        return {"settlement": shown, "message": "Dry run: nothing was saved"}
-    settlement = svc.run_for_tenant(db, payload.tenant_id, now, actor=actor, force=payload.force)
-    return {"settlement": payment_view.settlement_response(settlement, actor, db) if settlement else None,
-            "message": "Settlement created" if settlement else "Nothing was settled: no items, a hold, or below the minimum payout"}
+        shown = [_dry_run(db, plan) for plan in found]
+        return {"settlement": shown[0] if shown else None, "settlements": shown, "message": "Dry run: nothing was saved" if shown else "Nothing to settle"}
+    settlements = svc.run_for_tenant(db, payload.tenant_id, now, actor=actor, force=payload.force)
+    shown = [payment_view.settlement_response(s, actor, db) for s in settlements]
+    return {"settlement": shown[0] if shown else None, "settlements": shown,
+            "message": ("Settlement created" if len(shown) == 1 else f"{len(shown)} settlements created") if shown else "Nothing was settled: no items, a hold, or below the minimum payout"}
+
+
+def _dry_run(db: Session, plan: dict) -> dict:
+    shown = {"currency": plan["currency"], "base_currency": plan["base_currency"], "exchange_rate": format(plan["exchange_rate"], "f"),
+             "period_start": plan["period_start"], "period_end": plan["period_end"], "items_count": len(plan["items"]),
+             "payments": len(plan["payments"]), "refunds": len(plan["refunds"]), "min_payout": plan["min_payout"],
+             "rates": {code: format(rate, "f") for code, rate in plan["rates"].items()}}
+    for name in ("gross_amount", "refund_amount", "commission_amount", "fee_amount", "fixed_fee_amount", "tax_collected", "net_amount", "min_payout"):
+        shown[name] = str(payment_view._q(db, plan[name], plan["currency"]))
+    return shown
 
 
 @router.get("", response_model=SettlementListResponse, summary="Settlement history",

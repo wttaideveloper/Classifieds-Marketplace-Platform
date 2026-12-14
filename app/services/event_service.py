@@ -4101,6 +4101,8 @@ def update_event_order_status_service(db: Session, event_id: UUID, order_id: UUI
 
 
 def approve_event_refund_service(db: Session, event_id: UUID, order_id: UUID, payload, current_user: dict | None = None):
+    from decimal import Decimal
+
     from app.models.event_aux_models import EventOrder
     order = db.query(EventOrder).filter(EventOrder.id == order_id, EventOrder.event_id == event_id).first()
     if not order:
@@ -4113,12 +4115,17 @@ def approve_event_refund_service(db: Session, event_id: UUID, order_id: UUID, pa
         reg = _active_registration_for_order(db, order)
         if reg is not None and reg.status == "attended":
             raise HTTPException(status_code=400, detail="Cannot approve refund: participant already attended")
+        # Paid online: the money goes back through the shared Refund service (gateway refund, tax reversal, credit note). A gateway refusal stops here,
+        # with the order unchanged.
+        from app.services import booking_refunds
+        refund = booking_refunds.settle_approved_refund(db, "event_order", order, reason=getattr(payload, "reason", None) or order.refund_reason or "Refund approved")
+        db.refresh(order)
         order.status = "refunded"
         order.payment_status = "refunded"
         _log_audit(
             db, event_id, "refund",
             {"order_id": str(order.id), "status": "refund_requested"},
-            {"order_id": str(order.id), "status": "refunded", "decision": "approved"},
+            {"order_id": str(order.id), "status": "refunded", "decision": "approved", "refund_id": (refund or {}).get("refund_id")},
             changed_by=actor, notes=getattr(payload, "reason", None), commit=False,
         )
         # Never mark an order refunded while its registration stays valid.
@@ -4127,8 +4134,9 @@ def approve_event_refund_service(db: Session, event_id: UUID, order_id: UUID, pa
                 db, _get_event_or_404(db, event_id), reg,
                 actor=actor, audit_action="registration_cancel", notes="refund approved",
             )
-        message = "Refund approved"
+        message = _refund_message(refund, order)
     elif action == "reject":
+        refund = None
         order.status = "confirmed"
         order.payment_status = "confirmed"
         order.refund_reason = None
@@ -4143,7 +4151,18 @@ def approve_event_refund_service(db: Session, event_id: UUID, order_id: UUID, pa
         raise HTTPException(status_code=400, detail="action must be approve|reject")
     db.commit()
     db.refresh(order)
-    return {"id": str(order.id), "status": order.status, "payment_status": order.payment_status, "message": message}
+    return {"id": str(order.id), "status": order.status, "payment_status": order.payment_status, "message": message, "refund": refund,
+            "manual_refund_required": action == "approve" and refund is None and Decimal(str(order.amount or "0")) > 0}
+
+
+def _refund_message(refund: dict | None, order) -> str:
+    from decimal import Decimal
+
+    if refund is not None:
+        return "Refund approved and sent to the payment gateway" if refund["status"] != "completed" else "Refund approved and paid back to the customer"
+    if Decimal(str(order.amount or "0")) > 0:
+        return "Refund approved. This order was not paid online, so refund the customer directly"
+    return "Refund approved"
 
 
 def _base_currency() -> str:

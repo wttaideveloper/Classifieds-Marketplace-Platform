@@ -170,6 +170,11 @@ def latest_rate_row(db: Session, quote: str, base: str | None = None) -> Exchang
     )
 
 
+def confirmed_at(row: ExchangeRate) -> datetime:
+    """When this rate was last known to be right: the day it was set, or the last time the provider confirmed it unchanged."""
+    return max(row.created_at, row.checked_at) if row.checked_at else row.created_at
+
+
 def current_rates(db: Session) -> list[ExchangeRate]:
     """The newest rate of every quote currency, for the active currencies."""
     base = base_currency()
@@ -190,7 +195,7 @@ def _units_per_base(db: Session, code: str, *, enforce_age: bool, now: datetime)
     row = latest_rate_row(db, code)
     if row is None:
         raise RatesUnavailable(f"There is no exchange rate for {code} yet")
-    if enforce_age and not row.pinned and row.created_at < now - timedelta(hours=platform_settings.rate_provider()["max_age_hours"]):
+    if enforce_age and not row.pinned and confirmed_at(row) < now - timedelta(hours=platform_settings.rate_provider()["max_age_hours"]):
         raise RatesUnavailable(f"The exchange rate for {code} is out of date. Try again shortly")
     return to_decimal(row.rate), row
 
@@ -216,7 +221,7 @@ def convert(db: Session, amount: Decimal, from_code: str, to_code: str, *, enfor
 
 
 def rate_updated_at(db: Session, from_code: str, to_code: str) -> datetime | None:
-    stamps = [latest_rate_row(db, c).created_at for c in (from_code, to_code) if c.upper() != base_currency() and latest_rate_row(db, c)]
+    stamps = [confirmed_at(latest_rate_row(db, c)) for c in (from_code, to_code) if c.upper() != base_currency() and latest_rate_row(db, c)]
     return min(stamps) if stamps else None
 
 
@@ -260,7 +265,8 @@ def refresh_rates(db: Session, actor=None, *, scheduled: bool = False) -> dict:
             return {"base_currency": base, "updated": [], "skipped_pinned": [], "missing": [], "provider": "manual"}
         raise HTTPException(status_code=409, detail={"message": "The exchange-rate provider is set to manual: set rates with POST /currencies/rates", "code": "MANUAL_RATES"})
     if scheduled:
-        last = db.query(func.max(ExchangeRate.created_at)).filter(ExchangeRate.base_currency == base, ExchangeRate.source == "auto").scalar()
+        last = db.query(func.max(func.coalesce(ExchangeRate.checked_at, ExchangeRate.created_at))).filter(
+            ExchangeRate.base_currency == base, ExchangeRate.source == "auto").scalar()
         if last is not None and last > datetime.utcnow() - timedelta(minutes=provider["refresh_minutes"]):
             return {"base_currency": base, "updated": [], "skipped_pinned": [], "missing": [], "provider": provider["provider"], "skipped": "not due"}
     quotes = [c.code for c in list_currencies(db) if c.code != base]
@@ -271,7 +277,8 @@ def refresh_rates(db: Session, actor=None, *, scheduled: bool = False) -> dict:
     except Exception as exc:
         logger.exception("exchange rate refresh failed")
         raise HTTPException(status_code=502, detail=f"The exchange rate service did not answer: {type(exc).__name__}")
-    updated, pinned, missing = [], [], []
+    updated, pinned, missing, unchanged = [], [], [], []
+    now = datetime.utcnow()
     for code in quotes:
         last = latest_rate_row(db, code)
         if last is not None and last.pinned and last.source == "manual":
@@ -280,12 +287,18 @@ def refresh_rates(db: Session, actor=None, *, scheduled: bool = False) -> dict:
         if code not in fetched:
             missing.append(code)
             continue
-        db.add(ExchangeRate(base_currency=base, quote_currency=code, rate=fetched[code].quantize(RATE_PRECISION), source="auto",
+        new_rate = fetched[code].quantize(RATE_PRECISION)
+        if last is not None and last.source == "auto" and to_decimal(last.rate) == new_rate:
+            last.checked_at = now                  # same rate as before: confirm it, do not add another history row
+            unchanged.append(code)
+            continue
+        db.add(ExchangeRate(base_currency=base, quote_currency=code, rate=new_rate, source="auto",
                             provider="frankfurter", created_by=getattr(actor, "id", None)))
         updated.append(code)
-    finance_audit.record(db, actor, "exchange_rates_refreshed", "exchange_rate", base, after={"updated": updated, "skipped_pinned": pinned, "missing": missing})
+    finance_audit.record(db, actor, "exchange_rates_refreshed", "exchange_rate", base,
+                         after={"updated": updated, "unchanged": unchanged, "skipped_pinned": pinned, "missing": missing})
     db.commit()
-    return {"base_currency": base, "updated": updated, "skipped_pinned": pinned, "missing": missing, "provider": "frankfurter"}
+    return {"base_currency": base, "updated": updated, "unchanged": unchanged, "skipped_pinned": pinned, "missing": missing, "provider": "frankfurter"}
 
 
 def rate_history(db: Session, *, quote: str | None = None, date_from: datetime | None = None, date_to: datetime | None = None,

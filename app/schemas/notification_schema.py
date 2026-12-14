@@ -148,7 +148,7 @@ class NotificationCreate(BaseModel):
     delivery_type: DeliveryType = "immediate"
     scheduled_at: datetime | None = None
     tenant_id: UUID | None = None
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict, description="May carry `placement` (top | bottom | screen) and `action`")
 
 
 class NotificationUpdate(BaseModel):
@@ -241,6 +241,9 @@ class UserNotificationResponse(BaseModel):
         description="Routing/context fields. Always includes `category`. Workflow notifications add "
         "training_id, entity_type, entity_id, status, enrollment_id (enrollment events) and reason (when relevant).",
     )
+    placement: str = Field("screen", description="Where the app shows it: `top` (banner over the top of the screen), `bottom` (toast or bottom sheet) or `screen` (only in the notifications "
+                                                  "screen). Every notification is also in the notifications screen.")
+    action: dict[str, Any] | None = Field(None, description="What a tap does, when the sender set one: `{type, ...}` such as `{type: feedback_prompt, template: after_appointment, related_id: ...}`")
     created_at: datetime
 
 

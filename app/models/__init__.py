@@ -19,6 +19,8 @@ from . import (  # noqa: F401
     group_chat_model,
     event_form_config_model,
     event_media_model,
+    feedback_model,
+    gamification_model,
     event_type_model,
     location_model,
     meeting_model,
@@ -34,6 +36,7 @@ from . import (  # noqa: F401
     service_model,
     training_form_config_model,
     training_model,
+    usage_model,
 )
 
 __all__ = [

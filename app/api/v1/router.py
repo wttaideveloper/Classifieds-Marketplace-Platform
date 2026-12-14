@@ -106,6 +106,13 @@ _safe_include("app.api.v1.endpoints.settlement", prefix="/settlements", tags=["S
 _safe_include("app.api.v1.endpoints.payment_report", prefix="/payment-reports", tags=["Payment Reports"])
 _safe_include("app.api.v1.endpoints.finance", prefix="/finance", tags=["Finance"])
 
+# Feedback, suggestions and defect reports; the provider's own dashboard
+_safe_include("app.api.v1.endpoints.feedback_prompts", prefix="/feedback", tags=["Customer feedback loop"])      # before /feedback/{id}
+_safe_include("app.api.v1.endpoints.feedback", prefix="/feedback", tags=["Feedback and defect reports"])
+_safe_include("app.api.v1.endpoints.usage_analytics", prefix="/analytics", tags=["Usage analytics"])
+_safe_include("app.api.v1.endpoints.gamification", prefix="/gamification", tags=["Gamification"])
+_safe_include("app.api.v1.endpoints.provider_dashboard", prefix="/providers", tags=["Provider dashboard"])
+
 # Search APIs
 _safe_include("app.api.v1.endpoints.search", prefix="/search", tags=["Search"])
 _safe_include("app.api.v1.endpoints.review_admin", prefix="/reviews", tags=["Reviews"])

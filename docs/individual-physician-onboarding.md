@@ -88,3 +88,20 @@ services or see their bookings the physician needs the Enterprise Admin role fro
 5. **Notifications** to the physician on approve / reject / changes requested are not sent yet. They can read `GET /applications/me`.
 6. **Document privacy**: uploads are stored like other uploads. If licence documents must be access-controlled or encrypted at rest, that is a separate piece of work.
 7. **Existing enterprise-admin approval** is a separate flow and is unchanged.
+
+## 6. Other professions, identity (KYC) checks and the public directory
+
+The same application, review and approval now serve every individual provider: physicians, psychologists, physiotherapists, dietitians, nutritionists, coaches, fitness trainers and other healthcare professionals. (The URLs keep the name `physicians`.) Run `alembic upgrade head` (`j9a3e6c1f5b8`).
+
+**Profession.** `GET /api/v1/physicians/professions` lists them (`code`, `label`, `requires_credentials`); the application takes `profession` (default `physician`; 422 `PROFESSION_NOT_SUPPORTED`). A Super Admin changes or adds one with `PUT /professions/{code}`.
+- `requires_credentials: true` (physician, psychologist, physiotherapist, dietitian, other healthcare): exactly as in sections 1 and 2.
+- `requires_credentials: false` (nutritionist, coach, fitness trainer): no registration number, issuing authority, certificate, expiry or country extra fields are asked for, and an **identity document is always required** instead. Specialty and qualification (a certification) are still asked. A Super Admin can flip a profession either way (for example make nutritionists require a licence in a country that regulates them).
+- The built-in `requires_credentials` values are starting points, **not a statement of any country's rules**: confirm them with the business and legal before launch.
+
+**Identity (KYC) and credential checks.** `POST /applications/{id}/verify` `{identity_verified?, credentials_verified?, note?}` (Super Admin, application under review) records that a person checked the identity document and the registration or certificate; it appears in the history and as `identity_verified` / `credentials_verified` on the application. With `PROVIDER_APPROVAL_REQUIRES_VERIFICATION=true`, approval is refused (409 `VERIFICATION_REQUIRED`) until the checks that apply are ticked. It is off by default so existing flows are unchanged; **recommended on for launch**. Nothing is checked against an outside registry or a KYC vendor: that is a separate decision.
+
+**Public directory (the customer app's coaching section).** No sign-in needed.
+- `GET /api/v1/physicians/directory?profession=&country=&q=&min_rating=&page=&page_size=`: approved, not suspended, with at least one active service. A card has name, profession, specialty, qualification, years of experience, bio, country, `verified`, average rating and review count (approved service reviews), service count and the lowest price per currency.
+- `GET /api/v1/physicians/directory/{enterprise_id}`: the card plus the active services (id, name, price, currency, duration, delivery modes). Book with `POST /api/v1/service-bookings`; the consultation price, tax and payment follow the normal booking flow.
+- It never shows the licence number, documents, email or phone. A suspended provider disappears at once.
+- Free consultations (section 5) apply to every individual provider's services, whatever the profession: tell me if coaches should be excluded.

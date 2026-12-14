@@ -10,7 +10,7 @@ KEY = "payment_policy"
 def read(db):
     row = db.get(PlatformSetting, KEY)
     return {"enterprise_gateway_selection": False, "platform_gateway": settings.PAYMENT_GATEWAY,
-            "settlement_mode": "manual", "hold_days": 7, "saved_methods_enabled": True,
+            "settlement_mode": "manual", "hold_days": 7, "saved_methods_enabled": True, "net_by_currency": False,
             **(row.value if row else {})}
 
 

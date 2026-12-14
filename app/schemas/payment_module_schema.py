@@ -16,6 +16,7 @@ class PaymentPolicyBody(StrictBody):
     settlement_mode: Literal["manual", "automatic"] = "manual"
     hold_days: int = Field(7, ge=0, le=365)
     saved_methods_enabled: bool = True
+    net_by_currency: bool = Field(False, description="true: a business is settled in each currency its customers paid in, with nothing converted. A business can differ (PUT /settlements/config)")
 
 
 class EvidenceBody(StrictBody):
@@ -54,7 +55,7 @@ class AgreementSign(StrictBody):
 
 
 class PlanBody(StrictBody):
-    tenant_id: UUID
+    tenant_id: UUID | None = Field(None, description="Optional for an Enterprise Admin: the business is taken from the signed-in session, and a different one is refused (403). Required for a Super Admin, who acts for no business of their own.")
     name: str = Field(min_length=1, max_length=200)
     kind: Literal["product", "service"]
     item_reference: str = Field(min_length=1, max_length=100)

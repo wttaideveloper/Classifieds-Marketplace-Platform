@@ -513,6 +513,8 @@ def change_status(db: Session, actor: Actor, booking_id: UUID, new_status: str, 
     _move(db, booking, new_status, actor, new_status, reason, {"refund_percent": booking.refund_percent} if new_status == "cancelled" else None)
     db.commit()
     db.refresh(booking)
+    if new_status == "completed":
+        _reward(db, booking)
     {"confirmed": lambda: notify.booking_confirmed(db, booking, service), "cancelled": lambda: notify.booking_cancelled(db, booking, service, by_customer=False),
      "completed": lambda: notify.completed(db, booking, service), "no_show": lambda: notify.no_show(db, booking, service)}.get(new_status, lambda: None)()
     if new_status == "cancelled":
@@ -695,6 +697,18 @@ def list_for_enterprise(
     query = query.order_by(ServiceBooking.cancellation_requested_at.asc()) if only_requests else _apply_when(query, when, now)
     rows, total = _paged(query, page, page_size)
     return {"items": [booking_view(db, b, actor, detail=False) for b in rows], "total": total, "page": page, "page_size": page_size}
+
+
+def _reward(db: Session, booking: ServiceBooking) -> None:
+    """Points for the customer of a completed appointment (never fails the status change)."""
+    from app.services import gamification_service
+
+    gamification_service.record(db, user_id=booking.customer_user_id, event_key="appointment_completed", source_id=booking.id,
+                                display_name=booking.customer_name, tenant_id=booking.tenant_id)
+    if booking.customer_user_id:
+        from app.services import feedback_prompts
+
+        feedback_prompts.invite(db, user_id=booking.customer_user_id, trigger="after_appointment", related_type="service_booking", related_id=booking.id)
 
 
 def _stage_clause(stage: str):

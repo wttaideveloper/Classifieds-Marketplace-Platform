@@ -10,6 +10,10 @@ gathered into one settlement, in the business's payout currency:
     fixed fee   an optional per-payment charge agreed with the business
     net         gross - commission - fee - fixed fee: what is paid out
 
+With net_by_currency on (the platform policy, or per business) nothing is converted: the same is done once for each currency the
+customers paid in, giving one settlement per currency (gross, commission, fees and net all in that currency). The per-payment fixed fee
+and the minimum payout, set in the payout currency, are converted into each currency.
+
 Every item is kept (payment or refund, the amounts, the commission and fee on it), so the settlement can always be checked against
 the transactions behind it (`verify`). A payment or refund belongs to at most one settlement. If the net is below the business's
 minimum payout, or is not positive (refunds exceeded sales), nothing is settled and the items roll into the next run.
@@ -31,8 +35,8 @@ logger = logging.getLogger(__name__)
 
 PAID_STATES = ("succeeded", "partially_refunded", "refunded")
 MANAGER_FIELDS = {"schedule", "weekday", "month_day", "currency", "min_payout", "payout_account"}
-PLATFORM_FIELDS = {"commission_percent", "fixed_fee", "hold", "payment_gateway"}
-CONFIG_FIELDS = ("schedule", "weekday", "month_day", "currency", "commission_percent", "fixed_fee", "min_payout", "hold", "payout_account", "payment_gateway")
+PLATFORM_FIELDS = {"commission_percent", "fixed_fee", "hold", "payment_gateway", "net_by_currency"}
+CONFIG_FIELDS = ("schedule", "weekday", "month_day", "currency", "commission_percent", "fixed_fee", "min_payout", "hold", "payout_account", "payment_gateway", "net_by_currency")
 
 
 def _now() -> datetime:
@@ -84,13 +88,21 @@ def save_config(db: Session, actor, tenant_id: UUID, payload) -> SettlementConfi
     for key, value in data.items():
         if key == "currency" and value:
             value = value.upper()
-        if value is not None or key in ("commission_percent", "payout_account", "payment_gateway"):
+        if value is not None or key in ("commission_percent", "payout_account", "payment_gateway", "net_by_currency"):
             setattr(row, key, value)
     row.updated_by = actor.id
     finance_audit.record(db, actor, "settlement_config_saved", "settlement_config", tenant_id, before=before, after=finance_audit.snapshot(row, *CONFIG_FIELDS), tenant_id=tenant_id)
     db.commit()
     db.refresh(row)
     return row
+
+
+def netting_by_currency(db: Session, config: SettlementConfig) -> bool:
+    """Whether this business is settled in each currency separately (its own setting, else the platform policy)."""
+    if config.net_by_currency is not None:
+        return bool(config.net_by_currency)
+    from app.services.payment_policy import read
+    return bool(read(db).get("net_by_currency"))
 
 
 def is_due(config: SettlementConfig, now: datetime) -> bool:
@@ -134,17 +146,32 @@ def _collect(db: Session, tenant_id: UUID, cutoff: datetime) -> tuple[list[Payme
     return payments, refunds
 
 
-def build(db: Session, tenant_id: UUID, now: datetime) -> dict | None:
-    """The settlement as it would be paid now, without saving anything. None when there is nothing to settle."""
+def _in_currency(db: Session, amount, from_code: str, to_code: str) -> Decimal:
+    """An amount set in the payout currency, expressed in another currency (no rate is needed for zero or the same currency)."""
+    amount = to_decimal(amount)
+    if amount == 0 or from_code == to_code:
+        return amount
+    return currency_service.convert(db, amount, from_code, to_code)[0]
+
+
+def plans(db: Session, tenant_id: UUID, now: datetime) -> list[dict]:
+    """The settlements as they would be paid now, without saving anything: one, or one per currency. Empty when there is nothing to settle."""
     config = get_config(db, tenant_id)
     payments, refunds = _collect(db, tenant_id, now)
     if not payments and not refunds:
-        return None
-    payout = config.currency
+        return []
+    if not netting_by_currency(db, config):
+        return [_plan(db, config, tenant_id, now, payments, refunds, config.currency)]
+    codes = sorted({p.charge_currency for p in payments} | {r.currency for r in refunds})
+    return [_plan(db, config, tenant_id, now, [p for p in payments if p.charge_currency == code], [r for r in refunds if r.currency == code], code) for code in codes]
+
+
+def _plan(db: Session, config: SettlementConfig, tenant_id: UUID, now: datetime, payments: list[Payment], refunds: list[Refund], payout: str) -> dict:
     decimals = currency_service.decimals_for(db, payout)
     rates = _Rates(db, payout)
     pct = to_decimal(config.commission_percent) if config.commission_percent is not None else Decimal(str(settings.PLATFORM_COMMISSION_PERCENT))
-    fixed = to_decimal(config.fixed_fee)
+    fixed = quantize(_in_currency(db, config.fixed_fee, config.currency, payout), decimals)
+    min_payout = quantize(_in_currency(db, config.min_payout, config.currency, payout), decimals)
     fee_pct = Decimal(str(settings.GATEWAY_FEE_PERCENT))
     items, totals = [], {"gross": Decimal(0), "refunds": Decimal(0), "commission": Decimal(0), "fee": Decimal(0), "fixed": Decimal(0), "tax": Decimal(0)}
 
@@ -180,23 +207,30 @@ def build(db: Session, tenant_id: UUID, now: datetime) -> dict | None:
     base_to_payout = currency_service.rate_between(db, base, payout, enforce_age=False)[0]
     return {"tenant_id": tenant_id, "currency": payout, "base_currency": base, "exchange_rate": base_to_payout, "items": items, "rates": dict(rates.cache), "payments": payments, "refunds": refunds,
             "gross_amount": totals["gross"], "refund_amount": totals["refunds"], "commission_amount": totals["commission"], "fee_amount": totals["fee"],
-            "fixed_fee_amount": totals["fixed"], "tax_collected": totals["tax"], "net_amount": net, "min_payout": to_decimal(config.min_payout),
+            "fixed_fee_amount": totals["fixed"], "tax_collected": totals["tax"], "net_amount": net, "min_payout": min_payout,
             "period_start": min([p.captured_at for p in payments] + [r.completed_at for r in refunds]), "period_end": now}
 
 
-def run_for_tenant(db: Session, tenant_id: UUID, now: datetime | None = None, *, actor=None, force: bool = False) -> MerchantSettlement | None:
+def run_for_tenant(db: Session, tenant_id: UUID, now: datetime | None = None, *, actor=None, force: bool = False) -> list[MerchantSettlement]:
+    """Settles one business: one settlement, or one per currency. Returns what was created (empty: a hold, nothing to settle, or below the minimum)."""
     now = now or _now()
     config = get_config(db, tenant_id, lock=True)
     if config.hold:
-        return None
-    plan = build(db, tenant_id, now)
+        return []
+    found = plans(db, tenant_id, now)
     config.last_run_at = now
-    if plan is None:
-        db.commit()
-        return None
-    if plan["net_amount"] <= 0 or (not force and plan["net_amount"] < plan["min_payout"]):
-        db.commit()                       # not enough yet: the items stay unsettled and roll into the next run
-        return None
+    created = []
+    for plan in found:
+        if plan["net_amount"] <= 0 or (not force and plan["net_amount"] < plan["min_payout"]):
+            continue                      # not enough yet: the items stay unsettled and roll into the next run
+        created.append(_create(db, plan, tenant_id, now, actor))
+    db.commit()
+    for settlement in created:
+        db.refresh(settlement)
+    return created
+
+
+def _create(db: Session, plan: dict, tenant_id: UUID, now: datetime, actor) -> MerchantSettlement:
     _, number = invoice_service.next_number(db, None, "SET", now.year)
     settlement = MerchantSettlement(
         reference=number, tenant_id=tenant_id, period_start=plan["period_start"], period_end=plan["period_end"], currency=plan["currency"],
@@ -214,8 +248,6 @@ def run_for_tenant(db: Session, tenant_id: UUID, now: datetime | None = None, *,
         refund.settlement_id = settlement.id
     finance_audit.record(db, actor, "settlement_created", "settlement", settlement.id, after={"reference": number, "net": settlement.net_amount, "items": settlement.items_count},
                          tenant_id=tenant_id)
-    db.commit()
-    db.refresh(settlement)
     return settlement
 
 
@@ -234,8 +266,9 @@ def run_due(db: Session, now: datetime | None = None, *, scheduled: bool = False
             if not is_due(config, now):
                 summary["skipped"] += 1
                 continue
-            if run_for_tenant(db, tenant_id, now) is not None:
-                summary["created"] += 1
+            created = run_for_tenant(db, tenant_id, now)
+            if created:
+                summary["created"] += len(created)
             else:
                 summary["skipped"] += 1
         except Exception:

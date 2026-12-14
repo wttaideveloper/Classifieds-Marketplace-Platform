@@ -110,6 +110,24 @@ def test_an_enterprise_lists_only_its_own_plans(world):
     assert bad.status_code == 422 and bad.json()["detail"][0]["loc"] == ["query", "tenant_id"]
 
 
+def test_a_plan_takes_its_business_from_the_session(world):
+    body = {"name": "Monthly coaching", "kind": "service", "item_reference": "coaching", "amount": "100", "currency": "INR", "interval": "month"}
+    own = world.as_user(world.people.asha).post("/billing/plans", json=body)
+    assert own.status_code == 201, own.text
+    assert own.json()["tenant_id"] == str(TENANT_A)                                      # derived server-side
+
+    explicit = world.as_user(world.people.asha).post("/billing/plans", json={**body, "tenant_id": str(TENANT_A)})
+    assert explicit.status_code == 201 and explicit.json()["tenant_id"] == str(TENANT_A)   # still accepted when it matches
+
+    other = world.as_user(world.people.asha).post("/billing/plans", json={**body, "tenant_id": str(TENANT_B)})
+    assert other.status_code == 403                                                      # never another business
+
+    admin = world.as_user(world.people.root).post("/billing/plans", json=body)
+    assert admin.status_code == 422 and "tenant_id" in admin.text                          # a Super Admin must name the business
+    admin = world.as_user(world.people.root).post("/billing/plans", json={**body, "tenant_id": str(TENANT_B)})
+    assert admin.status_code == 201 and admin.json()["tenant_id"] == str(TENANT_B)
+
+
 def test_the_tax_settings_are_for_the_super_admin_and_never_show_the_key(world, monkeypatch):
     key = "sk_test_" + "NotARealKey1234567890"
     monkeypatch.setattr(settings, "STRIPE_TAX_SECRET_KEY", "")

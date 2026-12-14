@@ -53,6 +53,7 @@ class ExchangeRate(Base):
     created_by = Column(String(100))
     note = Column(String(255))
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    checked_at = Column(DateTime)                                 # the provider last confirmed this same rate (an unchanged rate adds no new row)
 
     __table_args__ = (Index("ix_pay_rates_pair_time", "base_currency", "quote_currency", "created_at"),)
 
@@ -74,6 +75,7 @@ class MerchantTaxProfile(Base):
     tenant_id = Column(UUID(as_uuid=True), primary_key=True)
     country = Column(String(2), nullable=False)
     state = Column(String(60))
+    postal_code = Column(String(20))                               # Stripe Tax needs it for a US origin
     tax_id = Column(String(40))
     tax_id_type = Column(String(20))                               # gstin | vat | other
     legal_name = Column(String(255))
@@ -405,6 +407,7 @@ class SettlementConfig(Base):
     hold = Column(Boolean, nullable=False, default=False)
     payout_account = Column(JSONB)                                             # masked details only
     payment_gateway = Column(String(20), nullable=True)                        # stripe | razorpay | test; null = the platform default (PAYMENT_GATEWAY)
+    net_by_currency = Column(Boolean, nullable=True)                           # true: one settlement per charge currency, nothing converted. null = the platform policy
     last_run_at = Column(DateTime)
     updated_by = Column(String(100))
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

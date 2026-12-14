@@ -19,6 +19,8 @@ class SettlementConfigBody(BaseModel):
     min_payout: Decimal | None = Field(None, ge=0, description="Smaller totals wait for the next run")
     payout_account: dict[str, Any] | None = Field(None, description="Masked details only: bank name, last four digits, holder, and the account's currency (needed to sell products). Never a full account number")
     # platform only
+    net_by_currency: bool | None = Field(None, description="Platform only. true = one settlement per currency customers paid in, nothing converted; false = everything converted "
+                                                          "into `currency`; null = the platform policy (PUT /billing/policy)")
     commission_percent: Decimal | None = Field(None, ge=0, le=100, description="Platform only. Empty = the platform default")
     fixed_fee: Decimal | None = Field(None, ge=0, description="Platform only. Charged per payment, in the payout currency")
     hold: bool | None = Field(None, description="Platform only. True stops settlements for this business")
@@ -62,6 +64,8 @@ class SettlementConfigResponse(BaseModel):
     min_payout: Money
     hold: bool
     payout_account: dict | None = None
+    net_by_currency: bool | None = Field(None, description="This business's own setting; null = follows the platform policy")
+    effective_net_by_currency: bool | None = Field(None, description="true: settled per currency, nothing converted. false: converted into `currency`")
     payment_gateway: str | None = Field(None, description="The gateway assigned to this business; null = none assigned (the platform default is used)")
     effective_payment_gateway: str | None = Field(None, description="The gateway new payments of this business go to now")
     payment_gateway_source: Literal["enterprise", "platform_default"] | None = Field(None, description="enterprise = assigned to this business; platform_default = PAYMENT_GATEWAY")

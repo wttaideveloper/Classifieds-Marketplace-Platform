@@ -91,6 +91,7 @@ class ManualRate(BaseModel):
 class RefreshResult(BaseModel):
     base_currency: str
     updated: list[str]
+    unchanged: list[str] = Field(default_factory=list, description="Same rate as the last one: confirmed, no new history row")
     skipped_pinned: list[str]
     missing: list[str]
     provider: str
@@ -107,6 +108,7 @@ class RateHistoryEntry(BaseModel):
     created_by: str | None = None
     note: str | None = None
     created_at: datetime
+    checked_at: datetime | None = None
 
 
 class RateHistoryResponse(BaseModel):

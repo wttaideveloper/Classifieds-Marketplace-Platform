@@ -7,7 +7,7 @@ import pytest
 from app.api.v1.endpoints import physician as physician_endpoints
 from app.models.commerce_config_model import PlatformSetting
 from app.models.enterprise_model import Enterprise
-from app.models.physician_model import PhysicianApplication, PhysicianApplicationEvent, PhysicianCountryRule
+from app.models.physician_model import PhysicianApplication, PhysicianApplicationEvent, PhysicianCountryRule, ProviderProfession
 from tests.test_service_bookings import API as BOOKINGS, book, person, w  # noqa: F401
 
 P = "/api/v1/physicians"
@@ -16,7 +16,7 @@ FUTURE = (date.today() + timedelta(days=400)).isoformat()
 
 @pytest.fixture
 def ph(w):  # noqa: F811
-    for model in (PhysicianCountryRule, PhysicianApplication, PhysicianApplicationEvent, PlatformSetting):
+    for model in (PhysicianCountryRule, PhysicianApplication, PhysicianApplicationEvent, PlatformSetting, ProviderProfession):
         model.__table__.create(bind=w.db.get_bind(), checkfirst=True)
     w.client.app.include_router(physician_endpoints.router, prefix=P)
     w.rule = {"country_name": "India", "authority_label": "State Medical Council", "number_label": "Registration number", "number_pattern": r"[A-Z]{2}-\d{4,6}",

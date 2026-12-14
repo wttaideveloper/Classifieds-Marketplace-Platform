@@ -49,6 +49,9 @@ def _require_tenant_admin(current_user: dict) -> None:
         raise HTTPException(status_code=403, detail="Tenant admin access required.")
 
 
+from app.services.notification_display import placement_for, with_placement  # noqa: E402
+
+
 def _map_user_notification(row, notification) -> dict:
     return {
         "id": row.id,
@@ -62,6 +65,8 @@ def _map_user_notification(row, notification) -> dict:
         "notification_type": notification.notification_type,
         "category": notification.category,
         "metadata": notification.metadata_json or {},
+        "placement": placement_for(notification.category, notification.metadata_json),
+        "action": (notification.metadata_json or {}).get("action"),
         "created_at": notification.created_at,
     }
 
@@ -542,8 +547,9 @@ def create_automatic_notification(
         delivery_type="immediate",
         scheduled_at=None,
         status="processing",
-        metadata=metadata or {},
+        metadata=with_placement(category, metadata),
     )
+    metadata = with_placement(category, metadata)
     delivered = deliver_notification_to_users(
         db,
         notification_id=row.id,
