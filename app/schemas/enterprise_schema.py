@@ -302,3 +302,65 @@ class EnterpriseDetailResponse(EnterpriseResponse):
 
 class EnterprisePaginatedResponse(PaginatedResponse[EnterpriseListItemResponse]):
     pass
+
+
+# --- self-service setup (GET /enterprises/me, POST /enterprises/me/setup) ---------------------------------------------------------------
+
+class EnterpriseSetupRequest(BaseModel):
+    """What the tenant owner confirms on the one-time setup screen. The tenant is NEVER taken from here: it comes from the owner's session."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "example": {
+                "business_short_name": "Tester Shop",
+                "business_legal_name": "Tester Shop Pvt Ltd",
+                "business_email": "owner@testershop.com",
+                "base_currency": "INR",
+            }
+        },
+    )
+
+    business_short_name: str = Field(..., min_length=1, max_length=100, description="Short display name.")
+    business_legal_name: str = Field(..., min_length=1, max_length=255, description="Registered legal name.")
+    business_email: EmailStr = Field(..., description="Primary contact email. Must not belong to another Enterprise.")
+    base_currency: str | None = Field(None, min_length=3, max_length=3, description="Optional now; can be set later. Must be an enabled currency.")
+    business_phone: str | None = Field(None, max_length=30)
+    business_category: str | None = Field(None, max_length=100)
+    business_description: str | None = None
+    website: str | None = None
+
+
+class EnterpriseSetupPrefill(BaseModel):
+    business_short_name: str | None = None
+    business_legal_name: str | None = None
+    business_email: str | None = None
+    primary_contact_name: str | None = None
+
+
+class EnterpriseSetupTenant(BaseModel):
+    id: UUID
+    name: str | None = None
+    status: str | None = Field(None, description="The tenant's status as Auth reports it.")
+
+
+class EnterpriseSetupState(BaseModel):
+    """Where the signed-in owner's business stands.
+
+    state: ready (exactly one Enterprise: use `enterprise`) | setup_required (show the setup screen, POST /enterprises/me/setup) |
+    tenant_not_active (Auth has not approved/activated the tenant: nothing to set up yet) | multiple (several Enterprises: `enterprises` lists them,
+    the API never picks one) | deactivated (the business's only Enterprise was deactivated: contact support).
+    """
+
+    state: str
+    setup_allowed: bool = Field(False, description="True only when state is setup_required and the caller is the tenant owner.")
+    reason: str | None = Field(None, description="A short code explaining why setup is not allowed, when it is not.")
+    tenant: EnterpriseSetupTenant | None = None
+    enterprise: EnterpriseResponse | None = None
+    enterprises: list[EnterpriseResponse] = Field(default_factory=list)
+    prefill: EnterpriseSetupPrefill | None = None
+
+
+class EnterpriseSetupResult(BaseModel):
+    created: bool = Field(..., description="False when the business already had its Enterprise (returned unchanged; nothing in the request was applied).")
+    enterprise: EnterpriseResponse

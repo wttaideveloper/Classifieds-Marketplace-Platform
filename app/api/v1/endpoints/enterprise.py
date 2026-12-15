@@ -1,9 +1,9 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Path, Query, status
+from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_user, require_roles
+from app.core.dependencies import extract_access_token, get_current_user, require_roles
 from app.db.database import get_db
 from app.schemas.common_schema import DEFAULT_PAGE, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from app.schemas.enterprise_schema import (
@@ -11,8 +11,12 @@ from app.schemas.enterprise_schema import (
     EnterpriseDetailResponse,
     EnterprisePaginatedResponse,
     EnterpriseResponse,
+    EnterpriseSetupRequest,
+    EnterpriseSetupResult,
+    EnterpriseSetupState,
     EnterpriseUpdate,
 )
+from app.services import enterprise_onboarding
 from app.services.enterprise_service import (
     create_enterprise_service,
     delete_enterprise_service,
@@ -31,11 +35,52 @@ router = APIRouter(tags=["Enterprise"])
     summary="Create Enterprise",
 )
 def create_enterprise(
+    request: Request,
     enterprise: EnterpriseCreate = Body(...),
     db: Session = Depends(get_db),
     current_user: dict = Depends(require_roles(["admin", "provider", "super_admin"])),
 ):
-    return create_enterprise_service(db, enterprise)
+    return create_enterprise_service(db, enterprise, current_user, extract_access_token(request))
+
+
+# Declared before "/{enterprise_id}" so "me" is never read as an id.
+@router.get(
+    "/me",
+    response_model=EnterpriseSetupState,
+    status_code=status.HTTP_200_OK,
+    summary="My business's Enterprise: its state, and what the one-time setup screen can prefill",
+)
+def get_my_enterprise(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    return enterprise_onboarding.get_state(db, current_user, extract_access_token(request))
+
+
+@router.post(
+    "/me/setup",
+    response_model=EnterpriseSetupResult,
+    status_code=status.HTTP_201_CREATED,
+    summary="Set up my business's Enterprise (tenant owner, once; safe to retry)",
+    description=(
+        "Creates the Enterprise for the signed-in owner's own business. The business comes from the session, never from the body. "
+        "201 when it was created; 200 with `created: false` when the business already had one (returned unchanged). "
+        "Errors carry `detail.code`: OWNER_REQUIRED, TENANT_NOT_ACTIVE, MULTIPLE_ENTERPRISES, ENTERPRISE_DEACTIVATED, BUSINESS_EMAIL_IN_USE (409), "
+        "TENANT_LOOKUP_FAILED (503, retry)."
+    ),
+)
+def setup_my_enterprise(
+    request: Request,
+    response: Response,
+    body: EnterpriseSetupRequest = Body(...),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    result, created = enterprise_onboarding.setup(db, current_user, extract_access_token(request), body)
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return result
 
 
 @router.get(
@@ -100,12 +145,13 @@ def get_enterprise(
     summary="Update Enterprise",
 )
 def update_enterprise(
+    request: Request,
     enterprise: EnterpriseUpdate,
     enterprise_id: UUID = Path(..., description="Unique identifier of the enterprise"),
     db: Session = Depends(get_db),
     current_user: dict = Depends(require_roles(["admin", "provider", "super_admin"])),
 ):
-    return update_enterprise_service(db, enterprise_id, enterprise)
+    return update_enterprise_service(db, enterprise_id, enterprise, current_user, extract_access_token(request))
 
 
 @router.delete(
@@ -114,9 +160,10 @@ def update_enterprise(
     summary="Deactivate Enterprise",
 )
 def delete_enterprise(
+    request: Request,
     enterprise_id: UUID = Path(..., description="Unique identifier of the enterprise"),
     db: Session = Depends(get_db),
     current_user: dict = Depends(require_roles(["admin", "provider", "super_admin"])),
 ):
-    delete_enterprise_service(db, enterprise_id)
+    delete_enterprise_service(db, enterprise_id, current_user, extract_access_token(request))
     return {"message": "Enterprise marked inactive successfully"}

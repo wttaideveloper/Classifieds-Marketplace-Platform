@@ -11,6 +11,7 @@ from app.repository.enterprise_repo import (
     get_enterprises,
     update_enterprise,
 )
+from app.core.tenant_scope import NOT_YOURS, caller_tenant
 from app.repository.query_utils import build_pagination_meta
 from app.services import currency_service
 from app.schemas.enterprise_schema import (
@@ -33,7 +34,21 @@ def _check_base_currency(db: Session, data) -> None:
         data.base_currency = currency_service.require_active_currency(db, data.base_currency).code
 
 
-def create_enterprise_service(db: Session, enterprise_data):
+def _caller_business(db: Session, current_user: dict | None, access_token: str | None) -> str | None:
+    """The signed-in caller's own business id, derived on the server; None when the caller is not single-tenant (a Super Admin, or an internal call that
+    passes no user). A tenant staff member whose business cannot be determined gets 403, never a pass."""
+    if current_user is None or str(current_user.get("role") or "").lower() == "super_admin":
+        return None
+    tenant = caller_tenant(db, current_user, access_token)
+    if not tenant:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your business could not be determined. Sign in again")
+    return tenant
+
+
+def create_enterprise_service(db: Session, enterprise_data, current_user: dict | None = None, access_token: str | None = None):
+    tenant = _caller_business(db, current_user, access_token)
+    if tenant is not None:
+        enterprise_data.tenant_id = UUID(tenant)        # a tenant in the body never wins: a business creates only under itself
     existing = get_enterprise_by_email(db, enterprise_data.business_email)
     if existing:
         raise HTTPException(
@@ -110,13 +125,19 @@ def get_enterprise_service(
     )
 
 
-def update_enterprise_service(db: Session, enterprise_id: UUID, update_data):
+def update_enterprise_service(db: Session, enterprise_id: UUID, update_data, current_user: dict | None = None, access_token: str | None = None):
     enterprise = get_enterprise_by_id(db, enterprise_id, include_deleted=True)
     if not enterprise or enterprise.is_deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Enterprise not found",
         )
+    tenant = _caller_business(db, current_user, access_token)
+    if tenant is not None:
+        if str(enterprise.tenant_id) != tenant:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NOT_YOURS)
+        if update_data.tenant_id is not None and str(update_data.tenant_id) != tenant:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NOT_YOURS)     # an Enterprise cannot be handed to another business
     _check_base_currency(db, update_data)
 
     return EnterpriseResponse.model_validate(
@@ -124,12 +145,15 @@ def update_enterprise_service(db: Session, enterprise_id: UUID, update_data):
     )
 
 
-def delete_enterprise_service(db: Session, enterprise_id: UUID):
+def delete_enterprise_service(db: Session, enterprise_id: UUID, current_user: dict | None = None, access_token: str | None = None):
     enterprise = get_enterprise_by_id(db, enterprise_id)
     if not enterprise:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Enterprise not found",
         )
+    tenant = _caller_business(db, current_user, access_token)
+    if tenant is not None and str(enterprise.tenant_id) != tenant:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NOT_YOURS)
 
     return delete_enterprise(db, enterprise)

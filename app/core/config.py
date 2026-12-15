@@ -140,6 +140,12 @@ class Settings(BaseSettings):
     # read-only like an anonymous visitor; writes still need a real role.
     CATALOG_UNRECOGNIZED_ROLE_READ_ONLY: bool = False
 
+    # --- Enterprise self-service setup (POST /enterprises/me/setup). The status a new Enterprise is created with once its tenant owner confirms the
+    # business details. 'active' because Auth has already approved the tenant and Events/Trainings refuse draft/pending Enterprises; set 'draft' to
+    # keep the Enterprise hidden until someone activates it. The tenant's Auth status must be one of ENTERPRISE_SETUP_TENANT_STATUSES (comma list).
+    ENTERPRISE_SELF_SETUP_STATUS: str = "active"
+    ENTERPRISE_SETUP_TENANT_STATUSES: str = "active"
+
     # --- Group chat (docs/group-chat-api.md). Starting values from the product decisions; all are settings so
     # they can change without a release. Items marked "confirm" are waiting on legal / compliance.
     GROUP_MAX_MEMBERS_CARE: int = 15  # confirm
