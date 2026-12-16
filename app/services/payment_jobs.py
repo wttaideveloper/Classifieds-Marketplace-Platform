@@ -9,6 +9,7 @@
     holds         free the seats of paid training checkouts whose payment hold ran out (training_holds)
     tax           send again the Stripe Tax transactions / reversals that failed; warn Finance of tax registrations about to expire
     calendar      write again the calendar entries that failed (Google / Outlook) and resend customer invitations that failed
+    provider_expiry  30 and 7 day reminders for individual providers' registration, certification and ID expiry dates
 
 They run on an in-process thread (like the training reminders: no Celery worker or beat is deployed) every
 PAYMENT_JOBS_INTERVAL_SECONDS, and a Super Admin can run them by hand with POST /finance/jobs/run. With several workers, a
@@ -25,7 +26,7 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-JOBS = ("rates", "payments", "subscriptions", "refunds", "clearing", "settlements", "reminders", "gateway", "holds", "tax", "calendar")
+JOBS = ("rates", "payments", "subscriptions", "refunds", "clearing", "settlements", "reminders", "gateway", "holds", "tax", "calendar", "provider_expiry")
 LOCK_KEY = 7_204_001
 
 
@@ -70,6 +71,10 @@ def run_jobs(db: Session, which: tuple[str, ...] = JOBS, *, access_token: str | 
                 from app.services import calendar_invites, calendar_sync
 
                 out[job] = {"sync": calendar_sync.retry_failed(db), "invites": calendar_invites.retry_failed(db)}
+            elif job == "provider_expiry":
+                from app.services import provider_notifications
+
+                out[job] = provider_notifications.send_expiry_reminders(db)
             else:
                 out[job] = {"error": "unknown job"}
         except Exception as exc:

@@ -69,3 +69,13 @@ Timing: in_progress from 15 min before the start (409 `NOT_STARTED`, `opens_at`)
 (409 `NOT_ENDED`, `opens_at`). Completed, cancelled, no_show, expired are final. Super Admin: read only (403 `SUPER_ADMIN_READ_ONLY` on status changes,
 payment recording, cancellation decisions and reschedules). `allowed_statuses` (staff) is what the caller may do **right now** (role, status, clock, payment);
 the backend checks again on every call. Every change is in the booking history.
+
+## Accept / decline by e-mail
+When the business proposes a new time for a booking it made itself (or one with no app account) and the booking has a `customer_email`, that customer is
+e-mailed an accept link and a decline link. No frontend work or sign-in: the API serves the confirmation page at
+`/api/v1/service-bookings/reschedules/respond`. Opening a link changes nothing; the customer confirms with a button. Each link is signed, answers only its
+proposal, and stops working when the proposal's hold ends or once it is answered or withdrawn.
+
+* Hold for these proposals: `SERVICE_BOOKING_RESCHEDULE_EMAIL_PROPOSAL_HOLD_MINUTES` (1440), never past the original start. Others stay at 30 minutes.
+* Set `PUBLIC_API_BASE_URL` (required in production for the links) and the e-mail settings (`SMTP_HOST`, `email_user`, `email_pass`).
+* Accepting moves the same booking, updates the business calendar entry and sends the customer a revised invitation (same UID, next SEQUENCE).

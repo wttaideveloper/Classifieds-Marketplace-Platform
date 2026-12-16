@@ -150,14 +150,15 @@ def list_providers(db: Session, tenant_id) -> dict:
     return {"items": items, "default_provider": prefs.default_provider, "auto_generate": bool(prefs.auto_generate)}
 
 
-def start_connect(db: Session, user: dict, tenant_id, key: str, request_base: str | None) -> dict:
+def start_connect(db: Session, user: dict, tenant_id, key: str, request_base: str | None, return_origin: str | None = None) -> dict:
     _check_provider_key(key)
     provider = get_provider(key)
     if not platform_enabled(db, key):
         raise _err(409, f"{LABELS[key]} is switched off for the platform")
     if not provider.configured():
         raise _err(409, f"{LABELS[key]} is not set up on this platform yet. Ask the platform team to add its app credentials")
-    state = meeting_crypto.sign_state({"t": str(tenant_id), "u": str(user.get("id")), "p": key, "n": uuid4().hex[:12]})
+    state = meeting_crypto.sign_state({"t": str(tenant_id), "u": str(user.get("id")), "p": key, "n": uuid4().hex[:12],
+                                       **({"r": return_origin} if return_origin else {})})
     return {"provider": key, "authorization_url": provider.authorize_url(state, _redirect_uri(key, request_base)), "expires_in_seconds": meeting_crypto.STATE_LIFETIME_SECONDS}
 
 

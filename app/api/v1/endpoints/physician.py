@@ -1,10 +1,10 @@
 """Individual physician onboarding, country registration rules and free consultations."""
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_user
+from app.core.dependencies import extract_access_token, get_current_user
 from app.db.database import get_db
 from app.models.commerce_config_model import PlatformSetting
 from app.models.enterprise_model import Enterprise
@@ -18,6 +18,10 @@ from app.schemas.physician_schema import (
     ConsultationPolicy,
     DirectoryPage,
     DirectoryProvider,
+    DocumentAccessEntry,
+    DocumentLink,
+    DocumentMeta,
+    PersonalIdTypes,
     ProfessionIn,
     ProfessionResponse,
     VerifyBody,
@@ -27,7 +31,7 @@ from app.schemas.physician_schema import (
     ReviewReason,
 )
 from app.services import physician_consultations as consultations
-from app.services import provider_directory, provider_professions
+from app.services import personal_id, provider_directory, provider_documents, provider_professions
 from app.services import physician_service as svc
 
 router = APIRouter()
@@ -49,6 +53,49 @@ def countries(include_inactive: bool = Query(False, description="Super Admin onl
 @router.put("/countries/{country}", response_model=CountryRuleResponse, summary="Create or change a country's registration rule (Super Admin)")
 def save_country(country: str, body: CountryRuleIn = Body(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     return CountryRuleResponse.model_validate(svc.save_rule(db, user, country, body))
+
+
+# ---------------------------------------------------------------- personal ID types by country
+
+@router.get("/id-types", response_model=PersonalIdTypes, summary="The personal IDs an applicant of a country can give, with labels and number formats")
+def id_types(country: str = Query(..., min_length=2, max_length=2, description="ISO 3166-1 alpha-2"), db: Session = Depends(get_db),
+             user: dict = Depends(get_current_user)):
+    code = country.upper()
+    rule = next((r for r in svc.list_rules(db) if r.country == code), None)
+    return PersonalIdTypes(country=code, required=bool(rule and rule.requires_personal_id), id_types=personal_id.types_for(rule, code))
+
+
+# ---------------------------------------------------------------- private documents
+
+@router.post("/documents", response_model=DocumentMeta, status_code=201, summary="Upload a document (PDF, JPEG or PNG) to private storage",
+             description="Send the returned `id` as license_document_id, identity_document_id, personal_id_document_id or certificate_document_id.")
+def upload_document(request: Request, file: UploadFile = File(...), kind: str = Form(..., description="license | identity | personal_id | certificate"),
+                    db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    row = provider_documents.upload(db, user, kind, file.filename, file.file, request.client.host if request.client else None)
+    return provider_documents.meta(row)
+
+
+@router.get("/documents/{document_id}/link", response_model=DocumentLink, summary="A short-lived link to view or download a document",
+            description="The applicant (their own documents) or a Super Admin. Logged.")
+def document_link(request: Request, document_id: UUID, download: bool = Query(False), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return provider_documents.link(db, user, document_id, download=download, ip=request.client.host if request.client else None)
+
+
+@router.get("/documents/{document_id}/content", include_in_schema=False)
+def document_content(request: Request, document_id: UUID, expires: int = Query(...), actor: str = Query(...), disposition: str = Query("inline"),
+                     signature: str = Query(...), db: Session = Depends(get_db)):
+    """Opened by the browser from the signed link: the signature is the authorisation."""
+    data, row = provider_documents.read(db, document_id, actor=actor, disposition=disposition, expires=expires, signature=signature,
+                                        ip=request.client.host if request.client else None)
+    ascii_name = "".join(c for c in row.original_name if c.isascii() and (c.isalnum() or c in "._- ")) or "document"
+    return Response(content=data, media_type=row.content_type, headers={
+        "Content-Disposition": f'{disposition}; filename="{ascii_name}"', "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer"})
+
+
+@router.get("/documents/{document_id}/access-log", response_model=list[DocumentAccessEntry], summary="Who uploaded, viewed or downloaded a document (Super Admin)")
+def document_access_log(document_id: UUID, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return provider_documents.access_log(db, user, document_id)
 
 
 # ---------------------------------------------------------------- the public directory (the customer app's coaching section)
@@ -98,16 +145,17 @@ def save_my_application(body: ApplicationDraft = Body(...), db: Session = Depend
 
 
 @router.post("/applications/me/submit", response_model=ApplicationResponse, summary="Send my application for review")
-def submit_my_application(db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
-    return _respond(db, svc.submit(db, user))
+def submit_my_application(request: Request, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return _respond(db, svc.submit(db, user, extract_access_token(request)))
 
 
 # ---------------------------------------------------------------- Super Admin review
 
 @router.get("/applications", response_model=ApplicationPage, summary="Review queue (Super Admin)")
 def applications(status: str | None = Query(None), country: str | None = Query(None), q: str | None = Query(None, description="Name, email or registration number"),
+                 profession: str | None = Query(None, max_length=30, description="A code from GET /physicians/professions"),
                  page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
-    rows, total = svc.list_applications(db, user, status=status, country=country, q=q, page=page, page_size=page_size)
+    rows, total = svc.list_applications(db, user, status=status, country=country, q=q, profession=profession, page=page, page_size=page_size)
     return ApplicationPage(items=[ApplicationListItem.model_validate(r) for r in rows], total=total, page=page, page_size=page_size)
 
 

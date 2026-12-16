@@ -26,6 +26,12 @@ class Settings(BaseSettings):
     CHAT_TOKEN_EXPIRE_SECONDS: int = 300
     FRONTEND_URL: str = "http://localhost:3000"
     CORS_ORIGINS: str = "http://localhost:3000"
+    # --- after a calendar / meeting OAuth sign-in the browser returns to FRONTEND_URL + one of these paths (the result is appended to the query).
+    CALENDAR_OAUTH_RETURN_PATH: str = "/admin/settings?tab=calendar"
+    MEETING_OAUTH_RETURN_PATH: str = "/settings/meetings"
+    # Other frontends that may be returned to when the connection was started from them (comma list of exact origins, e.g.
+    # "http://localhost:3000" on a shared staging API). Empty: always FRONTEND_URL.
+    OAUTH_RETURN_ORIGINS: str = ""
     # Allow browser requests from localhost (any port) for local frontend dev.
     CORS_ALLOW_LOCALHOST: bool = True
     # Google OAuth
@@ -165,7 +171,20 @@ class Settings(BaseSettings):
     PRODUCT_MAX_IMAGE_MB: int = 10
     PRODUCT_MAX_VIDEO_MB: int = 50
     PRODUCT_MEDIA_ORPHAN_DAYS: int = 7                      # an upload no Product refers to is deleted after this
-    PROVIDER_APPROVAL_REQUIRES_VERIFICATION: bool = False   # true = a Super Admin must tick the identity / credential checks (POST .../verify) before approving
+    PROVIDER_APPROVAL_REQUIRES_VERIFICATION: bool = True    # a Super Admin must record the identity / credential checks (POST .../verify) before approving
+    PROVIDER_CERTIFICATION_REQUIRED: bool = True            # professions without a licence (coach, trainer) must give a certification and its certificate
+    # Applicant documents are uploaded to private, encrypted storage (POST /physicians/documents) and read through short-lived signed links.
+    PROVIDER_DOCUMENT_MAX_MB: int = 10
+    PROVIDER_DOCUMENT_URL_SECONDS: int = 300
+    PROVIDER_ALLOW_PUBLIC_DOCUMENT_URLS: bool = False       # true only while a frontend still sends POST /uploads/ URLs (those files are publicly readable)
+    # Encryption of ID numbers and documents (app/services/kyc_crypto.py). Production refuses to store them without a key.
+    KYC_KEY_PROVIDER: Literal["local", "vault"] = "local"
+    KYC_ENCRYPTION_KEY: str = ""
+    KYC_HASH_KEY: str = ""                                  # duplicate detection; defaults to KYC_ENCRYPTION_KEY. Never change it once IDs are stored
+    PROVIDER_DEEP_LINK_APPLICANT: str = "/provider/application"
+    PROVIDER_DEEP_LINK_SUPER_ADMIN: str = "/admin/provider-applications/{application_id}"
+    # Stripe Connect account creation: who carries a connected account's negative balances. "stripe" (full Stripe Dashboard) or "application" (Express).
+    STRIPE_CONNECT_LOSSES_COLLECTOR: Literal["stripe", "application"] = "stripe"
     NOTIFICATION_TOP_CATEGORIES: str = ""                   # comma list: categories shown as a banner at the top of the screen (empty = built-in defaults)
     NOTIFICATION_BOTTOM_CATEGORIES: str = ""                # comma list: categories shown at the bottom of the screen
     FEEDBACK_PROMPT_SNOOZE_HOURS: int = 24                  # a dismissed feedback pop-up is not shown again for this long
@@ -188,6 +207,7 @@ class Settings(BaseSettings):
     SERVICE_BOOKING_JOIN_MINUTES_BEFORE: int = 10           # a virtual booking shows its meeting link this long before the start
     SERVICE_BOOKING_CHECK_IN_MINUTES_BEFORE: int = 15       # Start Session (in_progress) opens this long before the start
     SERVICE_BOOKING_RESCHEDULE_PROPOSAL_HOLD_MINUTES: int = 30    # an Enterprise Admin's proposed slot is held this long for the customer
+    SERVICE_BOOKING_RESCHEDULE_EMAIL_PROPOSAL_HOLD_MINUTES: int = 1440   # a proposal answered from an e-mail link (manual bookings) is held this long
     SERVICE_BOOKING_RESCHEDULE_REQUEST_HOLD_MINUTES: int = 1440   # a customer's requested slot is held this long for the Enterprise Admin
     SERVICE_BOOKING_RESCHEDULE_MIN_NOTICE_MINUTES: int = 120      # a request / proposal needs this much notice before the original start
     SERVICE_BOOKING_RESCHEDULE_MAX_ACCEPTED: int = 2              # accepted reschedules per booking

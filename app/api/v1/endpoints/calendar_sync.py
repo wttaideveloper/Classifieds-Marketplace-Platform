@@ -1,5 +1,4 @@
 """Merchant calendar sync (Google Calendar / Microsoft Outlook) and customer calendar invitations. See docs/calendar-sync-and-invitations.md."""
-from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
@@ -13,7 +12,7 @@ from app.schemas.calendar_sync_schema import (
     CalendarChoice, CalendarConnectResponse, CalendarInviteList, CalendarPlatformOverview, CalendarProviderKey, CalendarResyncResult, CalendarSyncItemList,
     CalendarSyncRetryResult, CalendarSyncSettingsUpdate, CalendarSyncStatus,
 )
-from app.services import calendar_invites, calendar_sync
+from app.services import calendar_invites, calendar_sync, oauth_return
 from app.services import service_booking_service as bookings
 
 router = APIRouter(tags=["Calendar Sync"])
@@ -42,10 +41,14 @@ def calendar_status(request: Request, tenant_id: UUID | None = Query(None, descr
 @router.post("/connect/{provider}", response_model=CalendarConnectResponse, summary="Start connecting Google Calendar or Microsoft Outlook (OAuth)",
              description="Enterprise Admin. Returns the provider's sign-in address. After the admin allows access the provider redirects to "
                          "/api/v1/calendar-sync/oauth/callback/{provider}, which stores the connection (tokens encrypted, never returned) and sends the admin to "
-                         "{FRONTEND_URL}/settings/calendar?calendar_provider=…&calendar_connected=true|false[&reason=…]. One calendar account per business: "
+                         "{FRONTEND_URL}{CALENDAR_OAUTH_RETURN_PATH} (default /admin/settings?tab=calendar) with &calendar_provider=…&calendar_connected=true|false[&reason=…]; "
+                         "when started from another allowlisted frontend (Origin header, or `return_origin`), back to that one. One calendar account per business: "
                          "409 ALREADY_CONNECTED when the other provider is connected; 409 PROVIDER_NOT_SET_UP until the platform adds the app credentials.")
-def connect_calendar(request: Request, provider: CalendarProviderKey = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
-    return calendar_sync.start_connect(db, user, _tenant(request, db, user, write=True), provider, str(request.base_url))
+def connect_calendar(request: Request, provider: CalendarProviderKey = Path(...),
+                     return_origin: str | None = Query(None, description="Frontend to return to; must be allowlisted. Default: the request's Origin if allowlisted."),
+                     db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    origin = oauth_return.choose(request.headers.get("origin"), return_origin)
+    return calendar_sync.start_connect(db, user, _tenant(request, db, user, write=True), provider, str(request.base_url), origin)
 
 
 @router.get("/oauth/callback/{provider}", include_in_schema=False)
@@ -55,7 +58,7 @@ def calendar_oauth_callback(request: Request, provider: CalendarProviderKey = Pa
     query = {"calendar_provider": provider, "calendar_connected": "true" if result["ok"] else "false"}
     if not result["ok"]:
         query["reason"] = result["reason"] or "failed"
-    return RedirectResponse(f"{settings.FRONTEND_URL.rstrip('/')}/settings/calendar?{urlencode(query)}", status_code=302)
+    return RedirectResponse(oauth_return.redirect_url(state, settings.CALENDAR_OAUTH_RETURN_PATH, query), status_code=302)
 
 
 @router.get("/calendars", response_model=list[CalendarChoice], summary="The calendars of the connected account (choose one)",

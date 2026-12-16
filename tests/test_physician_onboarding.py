@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.api.v1.endpoints import physician as physician_endpoints
+from app.core.config import settings
 from app.models.commerce_config_model import PlatformSetting
 from app.models.enterprise_model import Enterprise
 from app.models.physician_model import PhysicianApplication, PhysicianApplicationEvent, PhysicianCountryRule, ProviderProfession
@@ -15,7 +16,9 @@ FUTURE = (date.today() + timedelta(days=400)).isoformat()
 
 
 @pytest.fixture
-def ph(w):  # noqa: F811
+def ph(w, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "PROVIDER_ALLOW_PUBLIC_DOCUMENT_URLS", True)
+    monkeypatch.setattr(settings, "PROVIDER_APPROVAL_REQUIRES_VERIFICATION", False)
     for model in (PhysicianCountryRule, PhysicianApplication, PhysicianApplicationEvent, PlatformSetting, ProviderProfession):
         model.__table__.create(bind=w.db.get_bind(), checkfirst=True)
     w.client.app.include_router(physician_endpoints.router, prefix=P)

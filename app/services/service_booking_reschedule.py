@@ -121,7 +121,8 @@ def _lock_service(db: Session, booking: ServiceBooking) -> Service:
 
 # ---------------------------------------------------------------- create, decide
 
-def create(db: Session, actor, booking_id: UUID, kind: str, new_starts_at: str, reason: str | None) -> ServiceBookingReschedule:
+def create(db: Session, actor, booking_id: UUID, kind: str, new_starts_at: str, reason: str | None,
+           request_base: str | None = None) -> ServiceBookingReschedule:
     svc = _svc()
     svc.expire_stale_holds(db)                                      # before the lock: it commits
     booking = svc.get_for(db, actor, booking_id)
@@ -145,7 +146,11 @@ def create(db: Session, actor, booking_id: UUID, kind: str, new_starts_at: str, 
     except ValueError as exc:
         raise _err(422, "INVALID_STARTS_AT", str(exc))
     _check_slot(db, booking, service, new_utc, now)
-    hold = _minutes("SERVICE_BOOKING_RESCHEDULE_REQUEST_HOLD_MINUTES" if kind == "customer_request" else "SERVICE_BOOKING_RESCHEDULE_PROPOSAL_HOLD_MINUTES")
+    from app.services import reschedule_email
+
+    hold = _minutes("SERVICE_BOOKING_RESCHEDULE_REQUEST_HOLD_MINUTES" if kind == "customer_request"
+                    else "SERVICE_BOOKING_RESCHEDULE_EMAIL_PROPOSAL_HOLD_MINUTES" if reschedule_email.wanted(booking)     # e-mail is read later than a push
+                    else "SERVICE_BOOKING_RESCHEDULE_PROPOSAL_HOLD_MINUTES")
     r = ServiceBookingReschedule(
         booking_id=booking.id, service_id=booking.service_id, provider_user_id=booking.provider_user_id, kind=kind, status="pending",
         old_starts_at=booking.starts_at, old_ends_at=booking.ends_at, new_starts_at=new_utc, new_ends_at=new_utc + (booking.ends_at - booking.starts_at),
@@ -168,6 +173,8 @@ def create(db: Session, actor, booking_id: UUID, kind: str, new_starts_at: str, 
     from app.services import service_booking_notifications as notify
 
     notify.reschedule_event(db, booking, service, r, "requested" if kind == "customer_request" else "proposed", access_token=actor.token)
+    if kind == "admin_proposal":
+        reschedule_email.send_proposal(booking, service, r, request_base)
     return r
 
 
@@ -185,6 +192,23 @@ def decide(db: Session, actor, reschedule_id: UUID, decision: str, reason: str |
     maker = "customer" if r.kind == "customer_request" else "admin"
     if who is None or (decision == "withdraw" and who != maker) or (decision in ("accept", "decline") and who == maker):
         raise _err(403, "NOT_ALLOWED", "Only the other side accepts or declines; only the side that made it withdraws it")
+    return _decide(db, actor, booking, r, decision, reason)
+
+
+def answer_by_link(db: Session, reschedule_id: UUID, decision: str) -> ServiceBookingReschedule:
+    """accept | decline from the signed link e-mailed to the booking's customer (app/services/reschedule_email.py checks the link)."""
+    svc = _svc()
+    svc.expire_stale_holds(db)
+    r = db.get(ServiceBookingReschedule, reschedule_id)
+    if r is None or r.kind != "admin_proposal" or decision not in ("accept", "decline"):
+        raise _err(404, "RESCHEDULE_NOT_FOUND", "Rescheduling request not found")
+    booking = r_booking(db, r)
+    customer = svc.Actor(id=booking.customer_user_id, role="customer", name=booking.customer_name, email=booking.customer_email)
+    return _decide(db, customer, booking, r, decision, "Answered from the e-mail link")
+
+
+def _decide(db: Session, actor, booking: ServiceBooking, r: ServiceBookingReschedule, decision: str, reason: str | None) -> ServiceBookingReschedule:
+    svc = _svc()
     if r.status == "expired":
         raise _err(409, "RESCHEDULE_EXPIRED", "This rescheduling request has expired")
     if r.status != "pending":

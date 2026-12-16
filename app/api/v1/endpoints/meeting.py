@@ -1,5 +1,4 @@
 """Virtual meeting providers (Zoom, Google Meet, Microsoft Teams). See docs/meetings-api.md."""
-from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
@@ -16,6 +15,7 @@ from app.schemas.meeting_schema import (
     MerchantSettings, MerchantSettingsUpdate, PlatformProvider, PlatformProviderList, PlatformProviderUpdate, ProviderKey, ServiceMeetingSettings,
     ServiceMeetingUpdate, SessionMeeting, SessionMeetingList,
 )
+from app.services import oauth_return
 from app.services import meeting_service as svc
 
 router = APIRouter(tags=["Virtual Meetings"])
@@ -96,8 +96,11 @@ def my_providers(request: Request, db: Session = Depends(get_db), user: dict = D
              description="Returns the provider's sign-in address. Redirect the browser to it. After the merchant agrees, the provider sends them to "
                          "`/api/v1/meetings/oauth/callback/{provider}`, which stores the connection (tokens encrypted) and sends them to "
                          "`{FRONTEND_URL}/settings/meetings?meeting_provider=…&meeting_connected=true|false`.")
-def connect_provider(request: Request, provider: ProviderKey = Path(...), db: Session = Depends(get_db), user: dict = Depends(_merchant_admin)):
-    return svc.start_connect(db, user, _tenant(db, user, request), provider, str(request.base_url))
+def connect_provider(request: Request, provider: ProviderKey = Path(...),
+                     return_origin: str | None = Query(None, description="Frontend to return to; must be allowlisted. Default: the request's Origin if allowlisted."),
+                     db: Session = Depends(get_db), user: dict = Depends(_merchant_admin)):
+    origin = oauth_return.choose(request.headers.get("origin"), return_origin)
+    return svc.start_connect(db, user, _tenant(db, user, request), provider, str(request.base_url), origin)
 
 
 @router.get("/oauth/callback/{provider}", include_in_schema=False)
@@ -108,7 +111,7 @@ def oauth_callback(request: Request, provider: ProviderKey = Path(...), code: st
     query = {"meeting_provider": provider, "meeting_connected": "true" if result["ok"] else "false"}
     if not result["ok"]:
         query["reason"] = result["reason"] or "failed"
-    return RedirectResponse(f"{settings.FRONTEND_URL.rstrip('/')}/settings/meetings?{urlencode(query)}", status_code=302)
+    return RedirectResponse(oauth_return.redirect_url(state, settings.MEETING_OAUTH_RETURN_PATH, query), status_code=302)
 
 
 @router.delete("/providers/{provider}", response_model=DisconnectResponse, summary="Disconnect a provider",

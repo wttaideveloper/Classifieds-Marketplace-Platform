@@ -1,5 +1,6 @@
 """Individual physician onboarding: the application, the per-country rules, the review actions and the free-consultation allowance."""
 from datetime import date, datetime
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -10,6 +11,46 @@ class ExtraField(BaseModel):
     key: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,39}$")
     label: str = Field(..., min_length=1, max_length=120)
     required: bool = True
+
+
+class IdTypeRule(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(..., pattern=r"^[a-z][a-z0-9_]{1,39}$", description="e.g. pan, passport")
+    label: str = Field(..., min_length=1, max_length=120)
+    pattern: str | None = Field(None, max_length=200, description="Regular expression for the number, upper case without spaces or hyphens")
+    example: str | None = Field(None, max_length=60)
+    requires_expiry: bool = False
+    document_required: bool = True
+
+
+class PersonalIdTypes(BaseModel):
+    country: str
+    required: bool = Field(..., description="Whether an application for this country must include a personal ID")
+    normalisation: str = "Upper case; spaces, dots and hyphens removed before matching the pattern"
+    id_types: list[IdTypeRule]
+
+
+class DocumentMeta(BaseModel):
+    id: UUID
+    kind: str
+    name: str
+    content_type: str
+    size: int
+    uploaded_at: datetime
+
+
+class DocumentLink(BaseModel):
+    url: str = Field(..., description="Relative to the API's address. Works without a token until expires_at")
+    expires_at: datetime
+
+
+class DocumentAccessEntry(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    actor_id: UUID | None = None
+    actor_role: str | None = None
+    action: str
+    ip_address: str | None = None
+    created_at: datetime
 
 
 class CountryRuleIn(BaseModel):
@@ -23,7 +64,14 @@ class CountryRuleIn(BaseModel):
     requires_license_document: bool = True
     requires_identity_document: bool = False
     extra_fields: list[ExtraField] = Field(default_factory=list, max_length=10)
+    requires_personal_id: bool = Field(False, description="Ask every applicant for a personal ID (type, number, document)")
+    id_types: list[IdTypeRule] = Field(default_factory=list, max_length=15, description="Accepted personal IDs; empty = built-in suggestions")
     active: bool = True
+
+    @field_validator("id_types", mode="before")
+    @classmethod
+    def _none_is_empty(cls, value):
+        return value or []
 
 
 class CountryRuleResponse(CountryRuleIn):
@@ -50,6 +98,31 @@ class ApplicationDraft(BaseModel):
     license_document_url: str | None = None
     identity_document_url: str | None = None
     extra: dict[str, str] | None = Field(None, description="The country's extra fields, by key")
+    linkedin_url: str | None = Field(None, max_length=300, description="Optional LinkedIn profile, e.g. https://www.linkedin.com/in/name")
+    personal_id_type: str | None = Field(None, max_length=40, description="A code from GET /physicians/id-types")
+    personal_id_number: str | None = Field(None, max_length=60, description="Write only: responses carry personal_id_number_masked")
+    personal_id_expires_on: date | None = None
+    certification_name: str | None = Field(None, max_length=255)
+    issuing_organization: str | None = Field(None, max_length=255)
+    certification_issued_on: date | None = None
+    certification_expires_on: date | None = None
+    license_document_id: UUID | None = Field(None, description="From POST /physicians/documents with kind=license")
+    identity_document_id: UUID | None = Field(None, description="kind=identity")
+    personal_id_document_id: UUID | None = Field(None, description="kind=personal_id")
+    certificate_document_id: UUID | None = Field(None, description="kind=certificate")
+
+    @field_validator("linkedin_url")
+    @classmethod
+    def _linkedin(cls, value):
+        value = (value or "").strip()
+        if not value:
+            return None
+        parts = urlsplit(value)
+        host = (parts.hostname or "").lower()
+        if (parts.scheme not in ("http", "https") or parts.username or not (host == "linkedin.com" or host.endswith(".linkedin.com"))
+                or not parts.path.strip("/") or any(c.isspace() for c in value)):
+            raise ValueError("Enter a LinkedIn profile address, e.g. https://www.linkedin.com/in/your-name")
+        return value
 
     @field_validator("country")
     @classmethod
@@ -91,6 +164,19 @@ class ApplicationResponse(BaseModel):
     license_document_url: str | None = None
     identity_document_url: str | None = None
     extra: dict | None = None
+    linkedin_url: str | None = None
+    personal_id_type: str | None = None
+    personal_id_number_masked: str | None = Field(None, description="Only the last characters; the full number is never returned")
+    personal_id_expires_on: date | None = None
+    certification_name: str | None = None
+    issuing_organization: str | None = None
+    certification_issued_on: date | None = None
+    certification_expires_on: date | None = None
+    license_document_id: UUID | None = None
+    identity_document_id: UUID | None = None
+    personal_id_document_id: UUID | None = None
+    certificate_document_id: UUID | None = None
+    documents: list[DocumentMeta] = Field(default_factory=list, description="The private documents attached to this application")
     enterprise_id: UUID | None = Field(None, description="Set when approved: the physician's own (one-person) business")
     submitted_at: datetime | None = None
     reviewed_at: datetime | None = None

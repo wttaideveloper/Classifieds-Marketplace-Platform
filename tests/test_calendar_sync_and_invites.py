@@ -51,7 +51,7 @@ class FakeCalendar:
         self.counter += 1
         return f"evt-{self.counter}"
 
-    def update(self, tokens, calendar_id, external_id, entry):
+    def update(self, tokens, calendar_id, external_id, entry, *, restore=False):
         self.calls.append(("update", external_id, entry.start_utc))
         self._maybe_fail()
 
@@ -283,7 +283,7 @@ def entry():
 def test_google_writes_with_its_own_event_id_and_reads_a_deleted_event(monkeypatch):
     monkeypatch.setattr("app.core.config.settings.GOOGLE_CALENDAR_CLIENT_ID", "cid")
     monkeypatch.setattr("app.core.config.settings.GOOGLE_CALENDAR_CLIENT_SECRET", "secret")
-    http = Http((200, {"id": "abc"}), (404, {"error": {"message": "Not Found"}}), (410, None), (401, {}))
+    http = Http((200, {"id": "abc"}), (404, {"error": {"message": "Not Found"}}), (410, None), (401, {}))     # create, update's read, delete, list
     google = GoogleCalendar(session=http)
     item = entry()
     tokens = Tokens("t")

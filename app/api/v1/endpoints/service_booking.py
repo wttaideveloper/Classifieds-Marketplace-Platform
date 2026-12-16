@@ -10,7 +10,8 @@ from datetime import date, datetime, timedelta
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Form, Header, Path, Query, Request, Response, status
+from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
 from app.core.catalog_access import get_catalog_access
@@ -232,6 +233,26 @@ def platform_service_counts(request: Request, service_ids: str = Query(..., max_
     return svc.service_counts(db, _actor(request, db, user), ids)
 
 
+# The links e-mailed to a customer with a proposed new time. No sign-in: the signed, expiring token is the permission.
+_LINK_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
+
+
+@router.get("/reschedules/respond", include_in_schema=False)
+def reschedule_link_page(token: str = Query(""), choice: str = Query("accept"), db: Session = Depends(get_db)):
+    from app.services import reschedule_email
+
+    code, html = reschedule_email.view_page(db, token, choice)
+    return HTMLResponse(html, status_code=code, headers=_LINK_HEADERS)
+
+
+@router.post("/reschedules/respond", include_in_schema=False)
+def reschedule_link_answer(token: str = Form(""), choice: str = Form(""), db: Session = Depends(get_db)):
+    from app.services import reschedule_email
+
+    code, html = reschedule_email.answer(db, token, choice)
+    return HTMLResponse(html, status_code=code, headers=_LINK_HEADERS)
+
+
 @router.get("/{booking_id}", response_model=BookingDetail, summary="One booking",
             description="The customer's own booking, or any booking of the Enterprise Admin's enterprise (a Provider: their own). Anyone else gets 404. Times are ISO-8601 with the service's UTC offset; `timezone` is the IANA name. "
                         "`meeting.url` appears for a customer from `meeting.joins_at` until shortly after the end; staff always see it.")
@@ -336,7 +357,7 @@ def propose_reschedule(request: Request, booking_id: UUID, payload: RescheduleCr
     from app.services import service_booking_reschedule as reschedules
 
     actor = _actor(request, db, user)
-    r = reschedules.create(db, actor, booking_id, "admin_proposal", payload.new_starts_at, payload.reason)
+    r = reschedules.create(db, actor, booking_id, "admin_proposal", payload.new_starts_at, payload.reason, request_base=str(request.base_url))
     return reschedules.view(r, slots.tz_of(r_service(db, r)))
 
 

@@ -17,6 +17,19 @@ def tenant(actor, tenant_id):
     return actor.tenant_id
 
 
+def account_params(country, tenant_id):
+    """Stripe no longer accepts the legacy `type` field: the account is described by its controller properties instead. Only the transfers capability is
+    asked for (customer charges stay on the platform). Stripe does not allow the Express dashboard when it carries the losses, hence "full" there."""
+    if settings.STRIPE_CONNECT_LOSSES_COLLECTOR == 'application':
+        controller = {'losses': {'payments': 'application'}, 'fees': {'payer': 'application'},
+                      'stripe_dashboard': {'type': 'express'}, 'requirement_collection': 'stripe'}
+    else:
+        controller = {'losses': {'payments': 'stripe'}, 'fees': {'payer': 'account'},
+                      'stripe_dashboard': {'type': 'full'}, 'requirement_collection': 'stripe'}
+    return {'controller': controller, 'country': country, 'capabilities': {'transfers': {'requested': True}},
+            'metadata': {'tenant_id': str(tenant_id)}}
+
+
 def connect(db, actor, tenant_id, country):
     tenant_id = tenant(actor, tenant_id)
     if not actor.is_super_admin and not payment_policy.read(db)['enterprise_gateway_selection']:
@@ -29,8 +42,9 @@ def connect(db, actor, tenant_id, country):
     gateway = get_gateway('stripe')
     try:
         if not row.account_id:
-            account = gateway._call('POST', '/accounts', {'type': 'express', 'country': country,
-                'capabilities': {'transfers': {'requested': True}}, 'metadata': {'tenant_id': str(tenant_id)}}, f'account-{tenant_id}')
+            # the key names what is sent: Stripe replays a stored error for a reused key, and refuses it with different parameters
+            account = gateway._call('POST', '/accounts', account_params(country, tenant_id),
+                                    f'account-{tenant_id}-{country}-{settings.STRIPE_CONNECT_LOSSES_COLLECTOR}')
             row.account_id = account['id']
             db.commit()
         link = gateway._call('POST', '/account_links', {'account': row.account_id, 'type': 'account_onboarding',

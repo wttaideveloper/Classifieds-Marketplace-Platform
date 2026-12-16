@@ -11,7 +11,9 @@ from tests.test_service_bookings import w  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
-def reviews_table(ph):
+def reviews_table(ph, monkeypatch):
+    # these cover professions and the directory; the certification a coach now needs is covered in tests/test_provider_identity.py
+    monkeypatch.setattr(settings, "PROVIDER_CERTIFICATION_REQUIRED", False)
     ServiceReview.__table__.create(bind=ph.db.get_bind(), checkfirst=True)
 
 

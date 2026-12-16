@@ -19,13 +19,23 @@ from sqlalchemy.orm import Session
 
 from app.models.enterprise_model import Enterprise
 from app.core.config import settings
-from app.models.physician_model import EDITABLE, PHYSICIAN_CATEGORY, PhysicianApplication, PhysicianApplicationEvent, PhysicianCountryRule
-from app.services import provider_professions
+from app.models.physician_model import (
+    EDITABLE, PHYSICIAN_CATEGORY, PhysicianApplication, PhysicianApplicationEvent, PhysicianCountryRule, ProviderDocument,
+)
+from app.services import kyc_crypto, personal_id, provider_documents, provider_notifications, provider_professions
 
 UPLOAD_PREFIX = "/api/v1/uploads/"
 REQUIRED = (("full_name", "Full name"), ("email", "Email"), ("phone", "Phone"), ("specialty", "Specialty"), ("qualification", "Qualification"),
             ("registration_authority", "Issuing authority"), ("registration_number", "Registration number"))
 CREDENTIAL_FIELDS = ("registration_authority", "registration_number")
+DOCUMENT_FIELDS = {"license_document_id": "license", "identity_document_id": "identity", "personal_id_document_id": "personal_id",
+                   "certificate_document_id": "certificate"}
+# what a recorded check was about: changing any of it clears the check, so it has to be made again
+IDENTITY_EVIDENCE = ("full_name", "country", "identity_document_url", "identity_document_id", "personal_id_document_id", "personal_id_type",
+                     "personal_id_hash", "personal_id_expires_on")
+CREDENTIAL_EVIDENCE = ("full_name", "country", "profession", "qualification", "registration_authority", "registration_number", "registration_issued_on",
+                       "registration_expires_on", "license_document_url", "license_document_id", "certification_name", "issuing_organization",
+                       "certification_issued_on", "certification_expires_on", "certificate_document_id")
 
 
 def _err(status: int, code: str, message: str, **extra) -> HTTPException:
@@ -72,6 +82,14 @@ def save_rule(db: Session, actor, country: str, body) -> PhysicianCountryRule:
             re.compile(body.number_pattern)
         except re.error:
             raise _err(422, "INVALID_PATTERN", "number_pattern is not a valid regular expression")
+    for item in body.id_types:
+        if item.pattern:
+            try:
+                re.compile(item.pattern)
+            except re.error:
+                raise _err(422, "INVALID_PATTERN", f"The pattern of '{item.code}' is not a valid regular expression")
+    if len({item.code for item in body.id_types}) != len(body.id_types):
+        raise _err(422, "DUPLICATE_ID_TYPE", "Each ID type needs its own code")
     keys = [f.key for f in body.extra_fields]
     if len(set(keys)) != len(keys):
         raise _err(422, "DUPLICATE_EXTRA_FIELD", "Each extra field needs its own key")
@@ -79,6 +97,10 @@ def save_rule(db: Session, actor, country: str, body) -> PhysicianCountryRule:
     for name in ("country_name", "authority_label", "number_label", "number_pattern", "requires_expiry", "requires_license_document", "requires_identity_document", "active"):
         setattr(row, name, getattr(body, name))
     row.extra_fields = [f.model_dump() for f in body.extra_fields]
+    if "requires_personal_id" in body.model_fields_set or row.requires_personal_id is None:      # a form that does not know these leaves them alone
+        row.requires_personal_id = body.requires_personal_id
+    if "id_types" in body.model_fields_set:
+        row.id_types = [item.model_dump() for item in body.id_types] or None
     row.updated_by = str(actor.get("id"))
     db.add(row)
     db.commit()
@@ -118,6 +140,64 @@ def _check_licence_free(db: Session, app: PhysicianApplication) -> None:
         raise _err(409, "LICENSE_ALREADY_REGISTERED", "This registration number is already on another application")
 
 
+def _check_id_free(db: Session, app: PhysicianApplication) -> None:
+    if not app.personal_id_hash:
+        return
+    with db.no_autoflush:
+        other = db.query(PhysicianApplication.id).filter(PhysicianApplication.personal_id_hash == app.personal_id_hash,
+                                                         PhysicianApplication.status != "rejected", PhysicianApplication.id != app.id).first()
+    if other is not None:
+        db.rollback()
+        raise _err(409, "ID_ALREADY_REGISTERED", "This ID number is already registered on another application")
+
+
+def _clear_personal_id(app: PhysicianApplication) -> None:
+    app.personal_id_type = app.personal_id_number_enc = app.personal_id_masked = app.personal_id_hash = None
+    app.personal_id_expires_on = None
+
+
+def _set_personal_id(db: Session, app: PhysicianApplication, data: dict, country_changed: bool) -> None:
+    if country_changed and app.personal_id_hash and "personal_id_number" not in data:
+        _clear_personal_id(app)                                     # an ID belongs to the country it was checked against
+    if "personal_id_expires_on" in data:
+        app.personal_id_expires_on = data["personal_id_expires_on"]
+    if "personal_id_number" not in data:
+        if "personal_id_type" in data and data["personal_id_type"] != app.personal_id_type:
+            if app.personal_id_hash:
+                raise _err(422, "ID_NUMBER_REQUIRED", "Enter the number again when you change the ID type")
+            app.personal_id_type = data["personal_id_type"]
+        return
+    number = personal_id.normalise(data["personal_id_number"])
+    if not number:
+        _clear_personal_id(app)
+        return
+    code = data.get("personal_id_type") or app.personal_id_type
+    if not app.country:
+        raise _err(422, "COUNTRY_REQUIRED", "Choose the country before entering an ID")
+    definition = personal_id.find(_active_rule(db, app.country), app.country, code)
+    if definition is None:
+        raise _err(422, "INVALID_ID_TYPE", "Choose an ID type offered for this country (GET /physicians/id-types)")
+    if not personal_id.matches(definition, number):
+        raise _err(422, "INVALID_ID_NUMBER", f"{definition['label']} is not in the expected format")
+    app.personal_id_type, app.personal_id_masked = code, personal_id.mask(number)
+    app.personal_id_number_enc = kyc_crypto.encrypt_text(number, f"personal-id:{app.id}")
+    app.personal_id_hash = kyc_crypto.blind_index(f"{app.country}|{code}|{number}")
+
+
+def _attach_documents(db: Session, app: PhysicianApplication, data: dict) -> None:
+    for field, kind in DOCUMENT_FIELDS.items():
+        if field not in data:
+            continue
+        document_id = data[field]
+        if document_id is not None:
+            row = db.get(ProviderDocument, document_id)
+            if row is None or row.user_id != app.user_id or row.kind != kind:
+                raise _err(422, "DOCUMENT_NOT_FOUND", f"{field}: upload the file with POST /physicians/documents (kind={kind}) and send its id")
+            if field in ("license_document_id", "identity_document_id"):
+                setattr(app, field.replace("_id", "_url"), None)    # the private file replaces the older public one
+        setattr(app, field, document_id)
+
+
 def save_draft(db: Session, user: dict, body) -> PhysicianApplication:
     if user.get("role") == "super_admin":
         raise HTTPException(status_code=403, detail="A Super Admin does not apply as a physician")
@@ -136,15 +216,24 @@ def save_draft(db: Session, user: dict, body) -> PhysicianApplication:
         provider_professions.require_active(db, data["profession"])
     for field in ("license_document_url", "identity_document_url"):
         url = data.get(field)
-        if url and not str(url).startswith(UPLOAD_PREFIX):
-            raise _err(422, "DOCUMENT_NOT_UPLOADED", f"{field} must be a file uploaded with POST {UPLOAD_PREFIX}")
+        if not url or url == getattr(app, field):
+            continue
+        if not str(url).startswith(UPLOAD_PREFIX) or ".." in str(url):
+            raise _err(422, "DOCUMENT_NOT_UPLOADED", f"{field} must be an uploaded file, not an outside address")
+        if not settings.PROVIDER_ALLOW_PUBLIC_DOCUMENT_URLS:
+            raise _err(422, "DOCUMENT_UPLOAD_REQUIRED", f"{field} is no longer accepted: upload the file with POST /physicians/documents and send its id")
+    before = {name: getattr(app, name) for name in set(IDENTITY_EVIDENCE) | set(CREDENTIAL_EVIDENCE)}
+    country_before = app.country
     country = data.get("country", app.country)
     if country and country != app.country and _active_rule(db, country) is None:
         raise _err(422, "COUNTRY_NOT_SUPPORTED", "Registration in this country is not open yet")
     for field, value in data.items():
+        if field in DOCUMENT_FIELDS or field.startswith("personal_id_"):
+            continue                                                # handled below, with their own checks
         if field == "profession":
             app.profession = data["profession"] or "physician"
-        elif field in ("registration_issued_on", "registration_expires_on", "years_experience", "country", "extra"):
+        elif field in ("registration_issued_on", "registration_expires_on", "certification_issued_on", "certification_expires_on", "years_experience",
+                       "country", "extra", "linkedin_url"):
             setattr(app, field, value)
         elif field in ("license_document_url", "identity_document_url"):
             setattr(app, field, value or None)
@@ -161,7 +250,14 @@ def save_draft(db: Session, user: dict, body) -> PhysicianApplication:
         app.extra = {k: _clean(v) for k, v in data["extra"].items() if _clean(v)}
     if "registration_number" in data or "country" in data:
         app.registration_number_key = number_key(app.registration_number)
+    _attach_documents(db, app, data)
+    _set_personal_id(db, app, data, bool(country_before) and app.country != country_before)
     _check_licence_free(db, app)
+    _check_id_free(db, app)
+    if any(getattr(app, name) != before[name] for name in IDENTITY_EVIDENCE):
+        app.identity_verified_at = None
+    if any(getattr(app, name) != before[name] for name in CREDENTIAL_EVIDENCE):
+        app.credentials_verified_at = None
     app.updated_at = _now()
     _event(db, app, "saved", user)
     db.commit()
@@ -200,17 +296,41 @@ def missing_fields(db: Session, app: PhysicianApplication) -> list[dict]:
         out.append({"field": "registration_issued_on", "message": "The issue date is in the future"})
     if app.registration_issued_on and app.registration_expires_on and app.registration_expires_on < app.registration_issued_on:
         out.append({"field": "registration_expires_on", "message": "The expiry date is before the issue date"})
-    if credentials and rule.requires_license_document and not app.license_document_url:
+    if credentials and rule.requires_license_document and not (app.license_document_url or app.license_document_id):
         out.append({"field": "license_document_url", "message": "Upload your registration certificate"})
-    if (rule.requires_identity_document or not credentials) and not app.identity_document_url:
-        out.append({"field": "identity_document_url", "message": "Upload an identity document"})
+    if (rule.requires_identity_document or not credentials) and not (app.identity_document_url or app.identity_document_id or app.personal_id_document_id):
+        out.append({"field": "identity_document_url", "message": "Upload an identity document"})       # the field name the forms already use
+    if rule.requires_personal_id:
+        for field, column, label in (("personal_id_type", "personal_id_type", "ID type"), ("personal_id_number", "personal_id_hash", "ID number")):
+            if not getattr(app, column):
+                out.append({"field": field, "message": f"{label} is required"})
+    if app.personal_id_type:
+        definition = personal_id.find(rule, app.country, app.personal_id_type)
+        if definition is None:
+            out.append({"field": "personal_id_type", "message": "This ID type is not accepted for this country"})
+        else:
+            if definition.get("document_required", True) and not app.personal_id_document_id:
+                out.append({"field": "personal_id_document_id", "message": f"Upload your {definition['label']} document"})
+            if definition.get("requires_expiry") and not app.personal_id_expires_on:
+                out.append({"field": "personal_id_expires_on", "message": "The ID's expiry date is required"})
+    if app.personal_id_expires_on and app.personal_id_expires_on <= today:
+        out.append({"field": "personal_id_expires_on", "message": "This ID has expired"})
+    if not credentials and settings.PROVIDER_CERTIFICATION_REQUIRED:       # identity alone is not enough to practise
+        for field, message in (("certification_name", "Certification name is required"), ("issuing_organization", "Issuing organisation is required"),
+                               ("certification_issued_on", "The certification's issue date is required"), ("certificate_document_id", "Upload your certificate")):
+            if not getattr(app, field):
+                out.append({"field": field, "message": message})
+    if app.certification_issued_on and app.certification_issued_on > today:
+        out.append({"field": "certification_issued_on", "message": "The issue date is in the future"})
+    if app.certification_expires_on and app.certification_expires_on <= today:
+        out.append({"field": "certification_expires_on", "message": "This certification has expired"})
     for extra in (rule.extra_fields or []) if credentials else []:           # the country's extra fields are registration details: a coach has none
         if extra.get("required") and not (app.extra or {}).get(extra["key"]):
             out.append({"field": f"extra.{extra['key']}", "message": f"{extra['label']} is required"})
     return out
 
 
-def submit(db: Session, user: dict) -> PhysicianApplication:
+def submit(db: Session, user: dict, access_token: str | None = None) -> PhysicianApplication:
     app = _live(db, _uuid(user.get("id")))
     if app is None:
         raise _err(404, "NO_APPLICATION", "Save your details first")
@@ -221,10 +341,12 @@ def submit(db: Session, user: dict) -> PhysicianApplication:
     if missing:
         raise _err(422, "APPLICATION_INCOMPLETE", "The application is not complete", errors=missing)
     _check_licence_free(db, app)
+    _check_id_free(db, app)
     before = app.status
     app.status, app.submitted_at, app.updated_at = "submitted", _now(), _now()
     _event(db, app, "submitted", user, from_status=before)
     db.commit()
+    provider_notifications.notify(app.id, "submitted", access_token=access_token)
     return app
 
 
@@ -243,13 +365,16 @@ def get_application(db: Session, application_id: UUID, *, lock: bool = False) ->
     return app
 
 
-def list_applications(db: Session, actor: dict, *, status: str | None, country: str | None, q: str | None, page: int, page_size: int) -> tuple[list, int]:
+def list_applications(db: Session, actor: dict, *, status: str | None, country: str | None, q: str | None, page: int, page_size: int,
+                      profession: str | None = None) -> tuple[list, int]:
     _require_super(actor)
     query = db.query(PhysicianApplication).filter(PhysicianApplication.status != "draft")          # a draft is the physician's own until submitted
     if status:
         query = query.filter(PhysicianApplication.status == status)
     if country:
         query = query.filter(PhysicianApplication.country == country.upper())
+    if profession:
+        query = query.filter(PhysicianApplication.profession == profession.strip().lower())
     if q and q.strip():
         like = f"%{q.strip().lower()}%"
         query = query.filter(or_(func.lower(PhysicianApplication.full_name).like(like), func.lower(PhysicianApplication.email).like(like),
@@ -272,6 +397,7 @@ def request_changes(db: Session, actor: dict, application_id: UUID, reason: str)
         raise _err(409, "NOT_UNDER_REVIEW", f"This application is {app.status}")
     _move(db, app, actor, "changes_requested", "changes_requested", reason.strip())
     db.commit()
+    provider_notifications.notify(app.id, "changes_requested")
     return app
 
 
@@ -282,6 +408,7 @@ def reject(db: Session, actor: dict, application_id: UUID, reason: str) -> Physi
         raise _err(409, "NOT_UNDER_REVIEW", f"This application is {app.status}")
     _move(db, app, actor, "rejected", "rejected", reason.strip())
     db.commit()
+    provider_notifications.notify(app.id, "rejected")
     return app
 
 
@@ -295,9 +422,10 @@ def approve(db: Session, actor: dict, application_id: UUID, note: str | None) ->
         raise _err(409, "APPLICATION_NO_LONGER_VALID", "The application no longer meets the country's requirements", errors=missing)
     if settings.PROVIDER_APPROVAL_REQUIRES_VERIFICATION:
         pending = []
-        if not app.identity_verified_at and (app.identity_document_url or not provider_professions.requires_credentials(db, app.profession)):
+        has_identity = app.identity_document_url or app.identity_document_id or app.personal_id_document_id or app.personal_id_hash
+        if not app.identity_verified_at and (has_identity or not provider_professions.requires_credentials(db, app.profession)):
             pending.append({"field": "identity_verified", "message": "Check the identity document and record it with POST .../verify"})
-        if not app.credentials_verified_at and provider_professions.requires_credentials(db, app.profession):
+        if not app.credentials_verified_at and (provider_professions.requires_credentials(db, app.profession) or app.certificate_document_id):
             pending.append({"field": "credentials_verified", "message": "Check the registration and certificate and record it with POST .../verify"})
         if pending:
             raise _err(409, "VERIFICATION_REQUIRED", "The identity and credential checks have not been recorded", errors=pending)
@@ -311,6 +439,7 @@ def approve(db: Session, actor: dict, application_id: UUID, note: str | None) ->
     app.tenant_id, app.enterprise_id = enterprise.tenant_id, enterprise.id
     _move(db, app, actor, "approved", "approved", (note or "").strip() or None)
     db.commit()
+    provider_notifications.notify(app.id, "approved")
     return app
 
 
@@ -339,6 +468,7 @@ def suspend(db: Session, actor: dict, application_id: UUID, reason: str) -> Phys
     _set_enterprise_status(db, app, "inactive")
     _move(db, app, actor, "suspended", "suspended", reason.strip())
     db.commit()
+    provider_notifications.notify(app.id, "suspended")
     return app
 
 
@@ -349,9 +479,12 @@ def reinstate(db: Session, actor: dict, application_id: UUID, note: str | None) 
         raise _err(409, "NOT_SUSPENDED", f"This application is {app.status}")
     if app.registration_expires_on and app.registration_expires_on <= _now().date():
         raise _err(409, "LICENSE_EXPIRED", "The registration has expired. The physician must send a new one before they can be reinstated")
+    if app.certification_expires_on and app.certification_expires_on <= _now().date():
+        raise _err(409, "CERTIFICATION_EXPIRED", "The certification has expired. A renewed one is needed before reinstating")
     _set_enterprise_status(db, app, "approved")
     _move(db, app, actor, "approved", "reinstated", (note or "").strip() or None)
     db.commit()
+    provider_notifications.notify(app.id, "reinstated")
     return app
 
 
@@ -379,5 +512,9 @@ def view(db: Session, app: PhysicianApplication, *, history: bool = True) -> dic
     editable = app.status in EDITABLE
     missing = missing_fields(db, app) if editable else []
     events = (db.query(PhysicianApplicationEvent).filter_by(application_id=app.id).order_by(PhysicianApplicationEvent.created_at).all() if history else [])
-    return {**{c.name: getattr(app, c.name) for c in app.__table__.columns}, "profession_label": provider_professions.label(db, app.profession),
+    hidden = ("personal_id_number_enc", "personal_id_hash", "personal_id_masked")
+    columns = {c.name: getattr(app, c.name) for c in app.__table__.columns if c.name not in hidden}
+    ids = [value for value in (getattr(app, field) for field in DOCUMENT_FIELDS) if value]
+    documents = [provider_documents.meta(row) for row in db.query(ProviderDocument).filter(ProviderDocument.id.in_(ids)).all()] if ids else []
+    return {**columns, "personal_id_number_masked": app.personal_id_masked, "documents": documents, "profession_label": provider_professions.label(db, app.profession),
             "identity_verified": app.identity_verified_at is not None, "credentials_verified": app.credentials_verified_at is not None, "can_edit": editable, "can_submit": editable and not missing, "missing": missing, "history": events}

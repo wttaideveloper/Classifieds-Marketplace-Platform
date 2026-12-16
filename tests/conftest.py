@@ -42,6 +42,23 @@ def _no_background_calendar_sync(monkeypatch):
     monkeypatch.setattr(scheduling_sync, "_dispatch", lambda fn, *args, **kwargs: None)
 
 
+@pytest.fixture(autouse=True)
+def _no_background_provider_notifications(monkeypatch):
+    """Provider application notifications run in a background thread with their own database session; tests/test_provider_identity.py runs them
+    directly."""
+    from app.services import provider_notifications
+
+    monkeypatch.setattr(provider_notifications, "_dispatch", lambda fn, *args: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_background_reschedule_email(monkeypatch):
+    """The e-mail with accept / decline links is sent from a background thread; tests/test_reschedule_email.py captures it."""
+    from app.services import reschedule_email
+
+    monkeypatch.setattr(reschedule_email, "_dispatch", lambda fn, *args: None)
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # No test may reach a real mail server or any other machine. Everything outside this computer is refused, so a test
 # that forgets to fake an e-mail, a payment gateway or an identity service fails at once with a clear message

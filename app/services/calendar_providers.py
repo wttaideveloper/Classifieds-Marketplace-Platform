@@ -60,6 +60,7 @@ class CalendarEntry:
     end_utc: datetime
     description: str | None = None
     location: str | None = None
+    generation: str | None = None    # set when an entry that was once written is created again (removed, then wanted back)
 
 
 class CalendarProvider:
@@ -140,12 +141,19 @@ class GoogleCalendar(CalendarProvider):
             return body.get("id") or event_id
         except ProviderError as exc:
             if "already exists" in exc.message.lower() or "duplicate" in exc.message.lower():     # created earlier (a retry): update it instead
-                self.update(tokens, calendar_id, event_id, entry)
+                self.update(tokens, calendar_id, event_id, entry, restore=True)        # Google keeps a deleted event, cancelled, under the same id
                 return event_id
             raise
 
-    def update(self, tokens: Tokens, calendar_id: str | None, external_id: str, entry: CalendarEntry) -> None:
-        call(self.session, "PATCH", f"{self._events(calendar_id)}/{quote(external_id, safe='')}", headers=self._headers(tokens), json=self._body(entry))
+    def update(self, tokens: Tokens, calendar_id: str | None, external_id: str, entry: CalendarEntry, *, restore: bool = False) -> None:
+        """A deleted Google event still answers, as `cancelled`, and a PATCH to it succeeds without showing it again. So: with `restore` it is set back
+        to confirmed; without, a cancelled event means somebody deleted it in Google and is reported as such, never brought back silently."""
+        url, body = f"{self._events(calendar_id)}/{quote(external_id, safe='')}", self._body(entry)
+        if restore:
+            body["status"] = "confirmed"
+        elif call(self.session, "GET", url, headers=self._headers(tokens)).get("status") == "cancelled":
+            raise NotFoundExternally()
+        call(self.session, "PATCH", url, headers=self._headers(tokens), json=body)
 
     def delete(self, tokens: Tokens, calendar_id: str | None, external_id: str) -> None:
         try:
@@ -192,10 +200,16 @@ class OutlookCalendar(CalendarProvider):
 
     def create(self, tokens: Tokens, calendar_id: str | None, entry: CalendarEntry) -> str:
         url = f"{self.api}/me/calendars/{quote(calendar_id, safe='')}/events" if calendar_id else f"{self.api}/me/events"
-        body = call(self.session, "POST", url, headers=self._headers(tokens), json={**self._body(entry), "transactionId": entry.key[:200]})   # no duplicate on retry
+        body = call(self.session, "POST", url, headers=self._headers(tokens), json={**self._body(entry), "transactionId": self.transaction_id(entry)})   # no duplicate on retry
         return body["id"]
 
-    def update(self, tokens: Tokens, calendar_id: str | None, external_id: str, entry: CalendarEntry) -> None:
+    @staticmethod
+    def transaction_id(entry: CalendarEntry) -> str:
+        """The same for every retry of one creation; different when a removed entry is created again, so Graph does not treat it as the old request."""
+        suffix = f"-{entry.generation}" if entry.generation else ""
+        return entry.key[: 200 - len(suffix)] + suffix
+
+    def update(self, tokens: Tokens, calendar_id: str | None, external_id: str, entry: CalendarEntry, *, restore: bool = False) -> None:
         call(self.session, "PATCH", f"{self.api}/me/events/{quote(external_id, safe='')}", headers=self._headers(tokens), json=self._body(entry))
 
     def delete(self, tokens: Tokens, calendar_id: str | None, external_id: str) -> None:

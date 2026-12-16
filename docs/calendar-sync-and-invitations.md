@@ -196,3 +196,20 @@ Gmail and Outlook show as an invitation, plus an `invite.ics` attachment.
    until each business opts in.
 3. **Content of the business's calendar entries.** Entries include the customer name and booking reference (the merchant's own calendar).
    Confirm this is acceptable, since external calendars may be shared inside the business.
+
+## Update 2026-12-16: republishing, reconnecting and the OAuth return address
+
+* **Republish.** Google keeps a deleted event as `cancelled` under the same id. Removing and republishing now restores it (`status: confirmed`). An event the
+  merchant deleted in Google is still reported as `missing_externally` (before this fix it was silently counted as `synced`).
+* **Entries already stuck** (item `synced`, event missing): `POST /calendar-sync/items/{id}/retry`, or unpublish and publish once.
+* **Reconnect.** After disconnect + connect (same or another account), `POST /calendar-sync/resync` writes the upcoming entries again without duplicates.
+* **Return address.** The callback goes to `FRONTEND_URL` + `CALENDAR_OAUTH_RETURN_PATH` (default `/admin/settings?tab=calendar`), with `calendar_provider`,
+  `calendar_connected` and, on failure, `reason`. To return to another frontend (for example localhost against the staging API), list its exact origin in
+  `OAUTH_RETURN_ORIGINS`; `POST /calendar-sync/connect/{provider}` then uses the request's `Origin` header, or an explicit `?return_origin=`. Anything not
+  listed goes to `FRONTEND_URL` (an explicit unlisted `return_origin` is refused with 422). Meeting providers work the same way with `MEETING_OAUTH_RETURN_PATH`.
+  Provider-console redirect URIs do not change: they point at the API.
+
+## Manual resync
+`POST /calendar-sync/resync` writes every upcoming entry again, even one that reads `synced`, and puts back any that is missing from the external
+calendar, **including one deleted there by hand**. Automatic sync still only flags a hand-deleted entry (`missing_externally`).
+A shared slot whose only booking moves to another time has its old entry removed.

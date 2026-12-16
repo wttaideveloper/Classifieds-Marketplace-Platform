@@ -81,7 +81,7 @@ def status(db: Session, tenant_id) -> dict:
     }
 
 
-def start_connect(db: Session, user: dict, tenant_id, key: str, request_base: str | None) -> dict:
+def start_connect(db: Session, user: dict, tenant_id, key: str, request_base: str | None, return_origin: str | None = None) -> dict:
     if key not in LABELS:
         raise _err(404, "UNKNOWN_PROVIDER", "Choose google or microsoft")
     provider = get_provider(key)
@@ -90,7 +90,8 @@ def start_connect(db: Session, user: dict, tenant_id, key: str, request_base: st
     existing = connection(db, tenant_id)
     if existing is not None and existing.provider != key:
         raise _err(409, "ALREADY_CONNECTED", f"{LABELS[existing.provider]} is connected. Disconnect it before connecting another calendar")
-    state = meeting_crypto.sign_state({"t": str(tenant_id), "u": str(user.get("id")), "p": f"calendar:{key}", "n": uuid4().hex[:12]})
+    state = meeting_crypto.sign_state({"t": str(tenant_id), "u": str(user.get("id")), "p": f"calendar:{key}", "n": uuid4().hex[:12],
+                                       **({"r": return_origin} if return_origin else {})})
     return {"provider": key, "authorization_url": provider.authorize_url(state, _redirect_uri(key, request_base)), "expires_in_seconds": meeting_crypto.STATE_LIFETIME_SECONDS}
 
 
@@ -230,24 +231,32 @@ def apply(db: Session, entries: list[Entry], *, force: bool = False, recreate: b
         if row.status == "missing_externally" and not recreate:
             continue                                                    # deleted in their calendar: flagged, recreated only on request
         fp = entry.fingerprint("merchant")
-        if not force and row.fingerprint == fp and row.status in ("synced", "removed"):
+        moved = row.connection_id is not None and row.connection_id != conn.id      # written through an earlier connection (perhaps another account)
+        if not force and not moved and row.fingerprint == fp and row.status in ("synced", "removed"):
             continue
         body = CalendarEntry(key=entry.key, title=entry.title[:250], start_utc=entry.start_utc, end_utc=entry.end_utc, description=entry.merchant_description,
-                             location=entry.location)
+                             location=entry.location, generation=f"{row.synced_at:%Y%m%d%H%M%S}" if row.synced_at else None)
         try:
             if not entry.active:
                 if row.external_id and row.status != "removed":
                     provider.delete(tokens, conn.calendar_id, row.external_id)
                     done["removed"] += 1
                 row.status = "removed"
-            elif row.external_id and row.status != "removed" and not (recreate and row.status == "missing_externally"):
-                provider.update(tokens, conn.calendar_id, row.external_id, body)
-                row.status = "synced"
-                done["updated"] += 1
             else:
-                row.external_id = provider.create(tokens, conn.calendar_id, body)
+                written = False
+                if row.external_id and row.status != "removed" and not (recreate and row.status == "missing_externally"):
+                    try:
+                        provider.update(tokens, conn.calendar_id, row.external_id, body, restore=recreate or moved)
+                        written = True
+                        done["updated"] += 1
+                    except NotFoundExternally:
+                        if not (moved or recreate):
+                            raise                                       # deleted in their calendar: flagged below
+                if not written:                                         # new, removed by us earlier, or not in the newly connected account
+                    row.external_id = None                              # kept empty if the create fails, so the next attempt creates too
+                    row.external_id = provider.create(tokens, conn.calendar_id, body)
+                    done["created"] += 1
                 row.status = "synced"
-                done["created"] += 1
             row.fingerprint, row.attempts, row.last_error, row.synced_at = fp, 0, None, _now()
             row.connection_id, row.provider, row.title, row.starts_at = conn.id, conn.provider, entry.title[:255], entry.start_utc
             db.commit()
@@ -334,6 +343,10 @@ def _stale_slots(db: Session, booking, current: Entry) -> list[Entry]:
         other = db.query(ServiceBooking).filter(ServiceBooking.service_id == current.resource_id, ServiceBooking.starts_at == when).first()
         if other is not None:
             out.append(se.booking_sync_entry(db, other))
+        else:                                                       # the only booking moved away: nothing is left at that time
+            out.append(Entry(resource_type="service_slot", resource_id=row.resource_id, scope=row.scope, tenant_id=current.tenant_id,
+                             title=row.title or current.title, start_utc=when, end_utc=when + (current.end_utc - current.start_utc), active=False,
+                             uid="", label=row.title or current.label))
     return out
 
 
@@ -378,16 +391,21 @@ def resync_upcoming(db: Session, tenant_id, days: int = 60) -> dict:
         for k in totals:
             totals[k] += result.get(k, 0)
 
+    # A resync is asked for by hand: every entry is written again even when it looks up to date, and one that has disappeared is put back
+    # (an entry can read "synced" here while the external calendar no longer shows it).
+    def rewrite(kind, resource_id):
+        add(sync(db, kind, resource_id, force=True, recreate=True))
+
     for (bid,) in db.query(ServiceBooking.id).filter(ServiceBooking.tenant_id == tenant_id, ServiceBooking.starts_at >= now, ServiceBooking.starts_at < until,
                                                      ServiceBooking.status.in_(("confirmed", "in_progress", "cancellation_requested"))).all():
-        add(sync(db, "service_booking", bid))
+        rewrite("service_booking", bid)
     for (eid,) in db.query(Event.id).filter(or_(Event.tenant_id == tenant_id, Event.enterprise_id.in_(ents or [UUID(int=0)])), Event.status == "published",
                                              Event.is_deleted.is_(False), Event.start_date < until).all():
-        add(sync(db, "event", eid))
+        rewrite("event", eid)
     for (tid,) in db.query(Training.id).join(TrainingLiveSession, TrainingLiveSession.training_id == Training.id).filter(
             or_(Training.tenant_id == tenant_id, Training.enterprise_id.in_(ents or [UUID(int=0)])), Training.status == "published",
             Training.is_deleted.is_(False), TrainingLiveSession.scheduled_at >= now - timedelta(days=1)).distinct().all():
-        add(sync(db, "training", tid))
+        rewrite("training", tid)
     return totals
 
 

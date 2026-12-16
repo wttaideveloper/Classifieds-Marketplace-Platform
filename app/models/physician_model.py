@@ -31,6 +31,8 @@ class PhysicianCountryRule(Base):
     requires_license_document = Column(Boolean, nullable=False, default=True)
     requires_identity_document = Column(Boolean, nullable=False, default=False)
     extra_fields = Column(JSONB)                                      # [{"key": "state_council", "label": "State council", "required": true}]
+    requires_personal_id = Column(Boolean, nullable=False, default=False, server_default="false")
+    id_types = Column(JSONB)                                          # the personal IDs accepted (app/services/personal_id.py); empty = built-in suggestions
     active = Column(Boolean, nullable=False, default=True)
     updated_by = Column(String(100))
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
@@ -76,6 +78,24 @@ class PhysicianApplication(Base):
     identity_document_url = Column(Text)
     extra = Column(JSONB)                                              # the country's extra fields
 
+    linkedin_url = Column(String(300))
+    # personal ID: the number is encrypted, shown masked, and compared through a keyed hash
+    personal_id_type = Column(String(40))
+    personal_id_number_enc = Column(Text)
+    personal_id_masked = Column(String(40))
+    personal_id_hash = Column(String(64))
+    personal_id_expires_on = Column(Date)
+    # certification (professions without a licence)
+    certification_name = Column(String(255))
+    issuing_organization = Column(String(255))
+    certification_issued_on = Column(Date)
+    certification_expires_on = Column(Date)
+    # private documents (provider_documents.id); the *_url columns above are the older public uploads
+    license_document_id = Column(UUID(as_uuid=True))
+    identity_document_id = Column(UUID(as_uuid=True))
+    personal_id_document_id = Column(UUID(as_uuid=True))
+    certificate_document_id = Column(UUID(as_uuid=True))
+
     identity_verified_at = Column(DateTime)                            # a Super Admin has checked the identity document (KYC)
     credentials_verified_at = Column(DateTime)                         # ... and the registration / certificate
     verified_by = Column(UUID(as_uuid=True))
@@ -94,6 +114,9 @@ class PhysicianApplication(Base):
         Index("uq_physician_one_live_licence", "country", "registration_number_key", unique=True,
               postgresql_where=text("status <> 'rejected' AND registration_number_key IS NOT NULL"),
               sqlite_where=text("status <> 'rejected' AND registration_number_key IS NOT NULL")),
+        Index("uq_physician_one_live_personal_id", "personal_id_hash", unique=True,
+              postgresql_where=text("status <> 'rejected' AND personal_id_hash IS NOT NULL"),
+              sqlite_where=text("status <> 'rejected' AND personal_id_hash IS NOT NULL")),
     )
 
 
@@ -110,4 +133,33 @@ class PhysicianApplicationEvent(Base):
     actor_id = Column(UUID(as_uuid=True))
     actor_role = Column(String(20))
     note = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ProviderDocument(Base):
+    """One privately stored, encrypted file an applicant uploaded. The bytes are on disk under UPLOAD_DIR/private."""
+
+    __tablename__ = "provider_documents"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    kind = Column(String(20), nullable=False)
+    original_name = Column(String(200), nullable=False)
+    content_type = Column(String(100), nullable=False)
+    size = Column(Integer, nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ProviderDocumentAccess(Base):
+    """Audit: who uploaded, asked for a link to, viewed or downloaded a document."""
+
+    __tablename__ = "provider_document_access"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    document_id = Column(UUID(as_uuid=True), ForeignKey("provider_documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    actor_id = Column(UUID(as_uuid=True))
+    actor_role = Column(String(20))
+    action = Column(String(20), nullable=False)
+    ip_address = Column(String(64))
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

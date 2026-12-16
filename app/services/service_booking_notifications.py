@@ -92,10 +92,11 @@ def to_customer(db: Session, booking, service, category: str, title: str, body: 
 
 
 def to_staff(db: Session, booking, service, category: str, title: str, body: str, *, reason: str | None = None, access_token: str | None = None,
-             admins: bool = True, provider: bool = True) -> bool:
+             admins: bool = True, provider: bool = True, also: tuple = ()) -> bool:
     """The service's provider and (unless admins=False) the enterprise's admins. Finding the admins is an identity-service lookup that needs the caller's bearer
     token (the customer who booked or cancelled): without it the lookup fails and only the provider is told, so every caller passes the token it has."""
     users = [booking.provider_user_id] if booking.provider_user_id and provider else []
+    users += [u for u in also if u]                  # someone we already know, whether or not the admin lookup works
     if not admins:
         if not users:
             return False
@@ -268,6 +269,7 @@ def reschedule_event(db: Session, booking, service, r, event: str, access_token:
     name, tz = service.service_name, slots.tz_of(service)
     new_when = r.new_starts_at.replace(tzinfo=timezone.utc).astimezone(tz).strftime("%a %d %b, %H:%M")
     customer_side = r.kind == "customer_request"
+    proposer = () if customer_side else (r.requested_by,)      # the admin who proposed hears the answer even when it came without a sign-in
     if event == "requested":
         to_staff(db, booking, service, "service_booking_reschedule_requested", "Reschedule requested",
                  f"A customer asked to move {name} on {_when(booking, service)} to {new_when}.", reason=r.reason, access_token=access_token, provider=False)
@@ -277,7 +279,7 @@ def reschedule_event(db: Session, booking, service, r, event: str, access_token:
     elif event == "accepted":
         to_customer(db, booking, service, "service_booking_rescheduled", "Appointment rescheduled", f"Your appointment for {name} is now on {new_when}.")
         to_staff(db, booking, service, "service_booking_rescheduled", "Appointment rescheduled", f"The appointment for {name} is now on {new_when}.",
-                 access_token=access_token, admins=not customer_side)     # the customer accepted an admin's proposal: the admins are told too
+                 access_token=access_token, admins=not customer_side, also=proposer)     # the customer accepted an admin's proposal: the admins are told too
     elif event in ("declined", "withdrawn", "expired"):
         title = {"declined": "Reschedule declined", "withdrawn": "Reschedule withdrawn", "expired": "Reschedule expired"}[event]
         text = f"The request to move {name} to {new_when} is closed. The original appointment on {_when(booking, service)} stays as it is."
@@ -285,7 +287,8 @@ def reschedule_event(db: Session, booking, service, r, event: str, access_token:
         if tell_customer:
             to_customer(db, booking, service, f"service_booking_reschedule_{event}", title, text, reason=r.decision_reason)
         else:
-            to_staff(db, booking, service, f"service_booking_reschedule_{event}", title, text, reason=r.decision_reason, access_token=access_token, provider=False)
+            to_staff(db, booking, service, f"service_booking_reschedule_{event}", title, text, reason=r.decision_reason, access_token=access_token, provider=False,
+                     also=proposer)
 
 
 
