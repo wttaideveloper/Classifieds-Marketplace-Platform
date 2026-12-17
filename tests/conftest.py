@@ -127,3 +127,11 @@ def _no_outside_network(request, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     monkeypatch.setattr(smtplib.SMTP, "connect", smtp_connect)       # also covers SMTP_SSL; tests that replace smtplib.SMTP with a fake are unaffected
+
+
+@pytest.fixture(autouse=True)
+def _no_background_provider_ai_checks(monkeypatch):
+    """The AI document review after a submit runs in a background thread with its own session; tests/test_provider_verification.py runs it directly."""
+    from app.services import provider_verification
+
+    monkeypatch.setattr(provider_verification, "_dispatch", lambda fn, *args: None)

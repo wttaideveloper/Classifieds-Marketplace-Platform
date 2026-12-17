@@ -34,7 +34,7 @@ def invoice_history(
 ):
     rows, total = svc.list_invoices(db, actor, doc_type=doc_type, payment_id=payment_id, search=search, tenant_id=tenant_id, date_from=date_from, date_to=date_to,
                                     page=page, page_size=page_size)
-    return InvoiceListResponse(items=[payment_view.invoice_response(r, db) for r in rows], total=total, page=page, page_size=page_size)
+    return InvoiceListResponse(items=payment_view.invoice_responses(rows, db), total=total, page=page, page_size=page_size)
 
 
 @router.post("/generate", response_model=InvoiceResponse, summary="Generate the invoice of a paid payment",

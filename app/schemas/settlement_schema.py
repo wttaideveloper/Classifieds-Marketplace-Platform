@@ -64,6 +64,11 @@ class SettlementConfigResponse(BaseModel):
     min_payout: Money
     hold: bool
     payout_account: dict | None = None
+    payout_account_configured: bool = Field(False, description="A payout bank account is on file (holder / bank / last 4 saved). Never blocks creating products")
+    bank_currency: str | None = Field(None, description="The currency of the linked bank account (payout_account.currency); null = none linked")
+    base_currency: str | None = Field(None, description="The business's base currency (Enterprise), when set")
+    payout_matches_base_currency: bool | None = Field(None, description="true when the bank account is in the base currency; null while either is missing. "
+                                                                        "Only matters for putting a product on sale when the platform requires a bank account")
     net_by_currency: bool | None = Field(None, description="This business's own setting; null = follows the platform policy")
     effective_net_by_currency: bool | None = Field(None, description="true: settled per currency, nothing converted. false: converted into `currency`")
     payment_gateway: str | None = Field(None, description="The gateway assigned to this business; null = none assigned (the platform default is used)")

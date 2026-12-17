@@ -6,7 +6,7 @@ A physician is NOT an Enterprise until a Super Admin approves the application. A
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.db.database import Base
@@ -163,3 +163,58 @@ class ProviderDocumentAccess(Base):
     action = Column(String(20), nullable=False)
     ip_address = Column(String(64))
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ProviderConsent(Base):
+    """What an applicant agreed to, kept as a record: one row per purpose and application, never deleted (a withdrawal sets revoked_at)."""
+
+    __tablename__ = "provider_consents"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    application_id = Column(UUID(as_uuid=True), ForeignKey("physician_applications.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    purpose = Column(String(30), nullable=False)               # ai_document_review | credential_verification | online_verification
+    notice_version = Column(String(40), nullable=False)        # the wording they saw (PROVIDER_CONSENT_VERSION)
+    granted_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    revoked_at = Column(DateTime)
+    ip_address = Column(String(64))
+
+    __table_args__ = (UniqueConstraint("application_id", "purpose", name="uq_provider_consent_purpose"),)
+
+
+class ProviderVerificationCheck(Base):
+    """One run of a check on an application: an AI document review, a third-party credential check or an online check. Advisory: a reviewer decides."""
+
+    __tablename__ = "provider_verification_checks"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    application_id = Column(UUID(as_uuid=True), ForeignKey("physician_applications.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(20), nullable=False)                  # document_ai | credential | online
+    status = Column(String(20), nullable=False, default="pending")   # pending | completed | unavailable | verified | not_verified | inconclusive
+    provider = Column(String(40))                              # the AI model, or the registry / service that answered
+    reference_id = Column(String(120))                         # the outside reference of a third-party check
+    confidence = Column(Numeric(4, 2))                         # 0 - 1
+    result = Column(JSONB)                                     # what the check found (see provider_verification)
+    error = Column(String(255))                                # why it is "unavailable"
+    requested_by = Column(UUID(as_uuid=True))                  # null = started by the system
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    completed_at = Column(DateTime)
+
+
+class ProviderVerificationCharge(Base):
+    """The one verification fee of an application. One row per application, however often it is sent back and resubmitted: a paid fee is never charged again."""
+
+    __tablename__ = "provider_verification_charges"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    application_id = Column(UUID(as_uuid=True), ForeignKey("physician_applications.id", ondelete="CASCADE"), nullable=False, unique=True)
+    user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    status = Column(String(12), nullable=False, default="unpaid")    # unpaid | paid | waived | refunded
+    amount = Column(Numeric(14, 4))                            # what was paid, in `currency`
+    currency = Column(String(3))
+    payment_id = Column(UUID(as_uuid=True))
+    paid_at = Column(DateTime)
+    waived_reason = Column(String(255))
+    waived_by = Column(UUID(as_uuid=True))                     # null = waived by a rule
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

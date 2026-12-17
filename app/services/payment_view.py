@@ -148,9 +148,31 @@ def refund_response(db: Session, refund: Refund, actor) -> RefundResponse:
     )
 
 
-def invoice_response(invoice: Invoice, db: Session | None = None) -> InvoiceResponse:
+def _invoice_customers(db: Session, invoices: list[Invoice]) -> dict:
+    """invoice id -> (name, email) of who paid, for a page of invoices: two queries however many rows there are."""
+    ids = {i.payment_id for i in invoices if i.payment_id}
+    payments = db.query(Payment).filter(Payment.id.in_(ids)).all() if ids else []
+    by_id = {p.id: p for p in payments}
+    names = customer_names(db, payments) if payments else {}
+    out = {}
+    for invoice in invoices:
+        payment = by_id.get(invoice.payment_id)
+        billing = invoice.billing or (payment.billing if payment else None) or {}
+        name = names.get(invoice.payment_id) or " ".join(str(billing.get("name") or "").split()) or None
+        email = (payment.customer_email if payment else None) or billing.get("email") or None
+        out[invoice.id] = (name, email)
+    return out
+
+
+def invoice_responses(invoices: list[Invoice], db: Session) -> list[InvoiceResponse]:
+    customers = _invoice_customers(db, invoices) if invoices else {}
+    return [invoice_response(i, db, customer=customers.get(i.id)) for i in invoices]
+
+
+def invoice_response(invoice: Invoice, db: Session | None = None, customer: tuple | None = None) -> InvoiceResponse:
     out = InvoiceResponse.model_validate(invoice)
     if db is not None:
+        out.customer_name, out.customer_email = customer or _invoice_customers(db, [invoice]).get(invoice.id, (None, None))
         out.subtotal, out.tax_total, out.total = (_q(db, v, invoice.currency) for v in (invoice.subtotal, invoice.tax_total, invoice.total))
         out.base_total = _q(db, invoice.base_total, invoice.base_currency)
     out.download_path = f"/api/v1/invoices/{invoice.id}/download"
@@ -198,6 +220,16 @@ def config_response(config, db: Session | None = None) -> SettlementConfigRespon
     if db is not None:
         out.effective_payment_gateway, out.payment_gateway_source = payment_routing.for_tenant(db, config.tenant_id)
     out.payment_gateway_configured = payment_routing.is_configured(out.effective_payment_gateway)[0]
+    account = config.payout_account if isinstance(config.payout_account, dict) else {}
+    out.payout_account_configured = bool(account.get("account_last4") or account.get("bank_name") or account.get("holder"))
+    out.bank_currency = str(account.get("currency") or "").strip().upper() or None
+    if db is not None:
+        from app.models.enterprise_model import Enterprise
+
+        enterprise = db.query(Enterprise).filter(Enterprise.tenant_id == config.tenant_id, Enterprise.is_deleted.is_(False)).order_by(Enterprise.created_at).first()
+        out.base_currency = enterprise.base_currency if enterprise is not None else None
+    if out.base_currency and out.bank_currency:
+        out.payout_matches_base_currency = out.base_currency == out.bank_currency
     return out
 
 

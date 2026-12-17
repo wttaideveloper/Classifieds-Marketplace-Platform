@@ -4,6 +4,7 @@ The reports return plain dictionaries (so a CSV can be built from the same rows)
 developers. Amounts are strings in JSON ("1180.00", the decimals of their currency), times are UTC without an offset.
 """
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -319,6 +320,8 @@ class OverviewSettlementCurrency(BaseModel):
     currency: str
     pending_net: Money
     paid_net: Money
+    on_hold_net: Money = Field(Decimal(0), description="Net of settlements on hold, in this payout currency")
+    failed_net: Money = Field(Decimal(0), description="Net of failed settlements, in this payout currency")
 
 
 class OverviewAwaiting(BaseModel):
@@ -371,7 +374,7 @@ class CommerceOverview(BaseModel):
                     "base_refunded": "1180.00", "base_open_amount": "800.00"},
         "tax": {"base_collected": "5580.00", "base_refunded": "180.00", "base_net": "5400.00"},
         "settlements": {"total": 3, "pending": 1, "paid": 2, "failed": 0, "on_hold": 0, "by_status": {"pending": 1, "paid": 2},
-                        "by_currency": [{"currency": "INR", "pending_net": "9484.00", "paid_net": "18000.00"}],
+                        "by_currency": [{"currency": "INR", "pending_net": "9484.00", "paid_net": "18000.00", "on_hold_net": "0.00", "failed_net": "0.00"}],
                         "awaiting_settlement": {"payments": 6, "base_amount": "7080.00"}},
         "needs_attention": {"payments_under_review": 1, "payments_needing_reconciliation": 0, "refunds_overdue": 1, "refunds_failed": 0, "settlements_failed": 0,
                             "settlements_on_hold": 0, "open_reconciliation_mismatches": 2},
@@ -382,6 +385,7 @@ class CommerceOverview(BaseModel):
     mixed_base_currencies: bool = Field(..., description=MIXED)
     totals_by_base_currency: list[OverviewBaseTotals] = Field(..., description=BY_BASE)
     period: OverviewPeriod
+    filters: dict = Field(default_factory=dict, description="The status / currency / purchase_type the figures were narrowed by (null = not narrowed)")
     payments: OverviewPayments
     refunds: OverviewRefunds
     tax: OverviewTax

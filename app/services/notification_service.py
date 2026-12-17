@@ -66,9 +66,19 @@ def _map_user_notification(row, notification) -> dict:
         "category": notification.category,
         "metadata": notification.metadata_json or {},
         "placement": placement_for(notification.category, notification.metadata_json),
-        "action": (notification.metadata_json or {}).get("action"),
+        "action": _action_of(notification.metadata_json),
         "created_at": notification.created_at,
     }
+
+
+def _action_of(metadata) -> dict | None:
+    """The notification's action as an object. Older rows stored it as a bare string (e.g. "open_booking"); that reads as {"type": <string>} so the list never fails."""
+    action = (metadata or {}).get("action") if isinstance(metadata, dict) else None
+    if isinstance(action, dict):
+        return action
+    if isinstance(action, str) and action.strip():
+        return {"type": action.strip()}
+    return None
 
 
 def create_notification_service(db: Session, current_user: dict, payload: NotificationCreate):

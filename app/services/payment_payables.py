@@ -23,7 +23,7 @@ from app.utils.money import to_decimal
 
 logger = logging.getLogger(__name__)
 
-PURCHASE_TYPES = ("cart_order", "event_order", "service_order", "training_order", "custom", "subscription_cycle")
+PURCHASE_TYPES = ("cart_order", "event_order", "service_order", "training_order", "custom", "subscription_cycle", "provider_verification")
 
 
 @dataclass
@@ -103,6 +103,9 @@ def resolve(db: Session, actor, body) -> Payable:
     if body.purchase_type == "subscription_cycle":
         from app.services.billing_subscriptions import payable
         return payable(db, actor, body.purchase_id)
+    if body.purchase_type == "provider_verification":
+        from app.services.provider_verification_fee import payable as verification_fee
+        return verification_fee(db, actor, body.purchase_id)
     if body.purchase_type == "cart_order":
         return _cart_order(db, actor, body)
     if body.purchase_type == "event_order":
@@ -299,6 +302,10 @@ def on_paid(db: Session, payment) -> None:
         from app.services.billing_subscriptions import on_paid as subscription_paid
         subscription_paid(db, payment)
         return
+    if payment.purchase_type == "provider_verification":
+        from app.services.provider_verification_fee import on_paid as verification_fee_paid
+        verification_fee_paid(db, payment)
+        return
     try:
         if payment.purchase_type == "cart_order":
             from app.models.cart_model import Order
@@ -430,6 +437,10 @@ def after_paid(payment) -> None:
 
 
 def on_refunded(db: Session, payment, fully: bool) -> None:
+    if payment.purchase_type == "provider_verification":
+        from app.services.provider_verification_fee import on_refunded as verification_fee_refunded
+        verification_fee_refunded(db, payment, fully)
+        return
     if payment.purchase_type == "subscription_cycle" and fully:
         from app.models.payment_model import SubscriptionCycle
         from app.models.cart_model import Order

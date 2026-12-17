@@ -26,8 +26,11 @@ def _out(report: dict, fmt: str, columns: list[str], name: str, key: str = "rows
                         "`date_from` / `date_to` limit what is counted by creation time; leave them out for all time. `needs_attention` is what a person should look at: payments under "
                         "review or needing reconciliation, overdue or failed refunds, failed or held settlements and (Super Admin) open reconciliation differences.")
 def overview(tenant_id: UUID | None = Query(None, description="Super Admin only"), date_from: datetime | None = Query(None), date_to: datetime | None = Query(None),
+             status: str | None = Query(None, description="Payment status: only payments in it are counted (refunds and settlements keep their own statuses)"),
+             currency: str | None = Query(None, min_length=3, max_length=3, description="The currency the customer paid in (payments and their refunds) / the payout currency (settlements)"),
+             purchase_type: str | None = Query(None, description="cart_order, event_order, service_order, training_order, custom, subscription_cycle or provider_verification: payments and their refunds only"),
              db: Session = Depends(get_db), actor: PayActor = Depends(require_merchant_or_admin)):
-    return payment_overview.overview(db, actor, tenant_id=tenant_id, date_from=date_from, date_to=date_to)
+    return payment_overview.overview(db, actor, tenant_id=tenant_id, date_from=date_from, date_to=date_to, status=status, currency=currency, purchase_type=purchase_type)
 
 
 @router.get("/payments", summary="Payment report", responses={200: {"model": PaymentReportOut, "description": "One row per payment, newest first, with totals for the whole filter."}},

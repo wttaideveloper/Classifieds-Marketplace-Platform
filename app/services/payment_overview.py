@@ -23,6 +23,7 @@ PAYMENT_STATUSES = ("created", "requires_action", "processing", "authorized", "s
 REFUND_STATUSES = ("requested", "approved", "processing", "completed", "failed", "rejected")
 OPEN_REFUND_STATES = ("requested", "approved", "processing")
 SETTLEMENT_STATUSES = ("pending", "paid", "failed", "on_hold", "cancelled")
+NET_KEYS = {"pending": "pending_net", "paid": "paid_net", "on_hold": "on_hold_net", "failed": "failed_net"}   # settlement status -> the per-currency total it feeds
 BASE_AMOUNTS = ("collected", "refunded", "net", "completed_refunds", "open_refunds", "tax_collected", "tax_refunded", "tax_net", "awaiting_settlement")
 
 
@@ -30,9 +31,23 @@ def _money(db: Session, value, code: str) -> Decimal:
     return quantize(to_decimal(value if value is not None else 0), currency_service.decimals_for(db, code))
 
 
-def overview(db: Session, actor, *, tenant_id: UUID | None = None, date_from: datetime | None = None, date_to: datetime | None = None) -> dict:
+def overview(db: Session, actor, *, tenant_id: UUID | None = None, date_from: datetime | None = None, date_to: datetime | None = None,
+             status: str | None = None, currency: str | None = None, purchase_type: str | None = None) -> dict:
+    """`status` narrows the payments counted (the refund and settlement sections keep their own statuses); `currency` is the currency the customer paid in, for
+    payments and their refunds, and the payout currency of a settlement; `purchase_type` narrows payments and their refunds (a settlement is not tied to one)."""
     _require_finance(actor)
     now = datetime.utcnow()
+    currency = currency.strip().upper() if currency and currency.strip() else None
+    only_status = status                                    # `status` is reused as a loop variable below
+
+    def narrow(query, with_status: bool = True):
+        if with_status and only_status:
+            query = query.filter(Payment.status == only_status)
+        if currency:
+            query = query.filter(Payment.charge_currency == currency)
+        if purchase_type:
+            query = query.filter(Payment.purchase_type == purchase_type)
+        return query
     buckets: dict[str, dict] = {}                  # stored base currency -> BASE_AMOUNTS
 
     def bucket_of(code: str) -> dict:
@@ -41,6 +56,7 @@ def overview(db: Session, actor, *, tenant_id: UUID | None = None, date_from: da
     # ---- payments
     pay = _tenant_filter(db.query(Payment.status, Payment.base_currency, func.count(Payment.id), func.sum(Payment.base_total), func.sum(Payment.refunded_amount * Payment.base_rate),
                                   func.sum(Payment.charge_tax * Payment.base_rate)), Payment, actor, tenant_id)
+    pay = narrow(pay)
     if date_from:
         pay = pay.filter(Payment.created_at >= date_from)
     if date_to:
@@ -56,9 +72,14 @@ def overview(db: Session, actor, *, tenant_id: UUID | None = None, date_from: da
     total = sum(by_status.values())
     paid = sum(by_status[s] for s in PAID_STATES)
     attention = _tenant_filter(db.query(func.count(Payment.id)), Payment, actor, tenant_id)
-    needs_reconciliation = attention.filter(Payment.needs_reconciliation.is_(True)).scalar() or 0
+    needs_reconciliation = narrow(attention).filter(Payment.needs_reconciliation.is_(True)).scalar() or 0
     waiting_settlement = _tenant_filter(db.query(Payment.base_currency, func.count(Payment.id), func.sum(Payment.base_total)), Payment, actor, tenant_id).filter(
         Payment.status.in_(PAID_STATES), Payment.settlement_id.is_(None))
+    waiting_settlement = narrow(waiting_settlement, with_status=False)
+    if only_status and only_status not in PAID_STATES:
+        waiting_settlement = waiting_settlement.filter(Payment.id.is_(None))
+    elif only_status:
+        waiting_settlement = waiting_settlement.filter(Payment.status == only_status)
     if date_from:
         waiting_settlement = waiting_settlement.filter(Payment.created_at >= date_from)
     if date_to:
@@ -71,6 +92,7 @@ def overview(db: Session, actor, *, tenant_id: UUID | None = None, date_from: da
     # ---- refunds
     ref = _tenant_filter(db.query(Refund.status, Payment.base_currency, func.count(Refund.id), func.sum(Refund.amount * Payment.base_rate), func.sum(Refund.tax_refunded * Payment.base_rate))
                          .join(Payment, Payment.id == Refund.payment_id), Refund, actor, tenant_id)
+    ref = narrow(ref, with_status=False)
     if date_from:
         ref = ref.filter(Refund.created_at >= date_from)
     if date_to:
@@ -85,29 +107,30 @@ def overview(db: Session, actor, *, tenant_id: UUID | None = None, date_from: da
         elif status in OPEN_REFUND_STATES:
             bucket_of(code)["open_refunds"] += to_decimal(amount or 0)
     open_refunds = sum(refund_counts[s] for s in OPEN_REFUND_STATES)
-    open_query = _tenant_filter(db.query(func.count(Refund.id)), Refund, actor, tenant_id).filter(Refund.status.in_(OPEN_REFUND_STATES))
+    open_query = narrow(_tenant_filter(db.query(func.count(Refund.id)).join(Payment, Payment.id == Refund.payment_id), Refund, actor, tenant_id), with_status=False).filter(
+        Refund.status.in_(OPEN_REFUND_STATES))
     overdue = open_query.filter(Refund.sla_due_at.isnot(None), Refund.sla_due_at < now).scalar() or 0
     escalated = open_query.filter(Refund.escalated_at.isnot(None)).scalar() or 0
 
     # ---- settlements
     st = _tenant_filter(db.query(MerchantSettlement.status, MerchantSettlement.currency, func.count(MerchantSettlement.id), func.sum(MerchantSettlement.net_amount)),
                         MerchantSettlement, actor, tenant_id)
+    if currency:
+        st = st.filter(MerchantSettlement.currency == currency)
     if date_from:
         st = st.filter(MerchantSettlement.created_at >= date_from)
     if date_to:
         st = st.filter(MerchantSettlement.created_at <= date_to)
     settlement_counts = {s: 0 for s in SETTLEMENT_STATUSES}
     by_currency: dict[str, dict] = {}
-    for status, currency, count, net in st.group_by(MerchantSettlement.status, MerchantSettlement.currency).all():
-        settlement_counts[status] = settlement_counts.get(status, 0) + int(count)
-        bucket = by_currency.setdefault(currency, {"currency": currency, "pending_net": Decimal(0), "paid_net": Decimal(0)})
-        if status == "pending":
-            bucket["pending_net"] += to_decimal(net or 0)
-        elif status == "paid":
-            bucket["paid_net"] += to_decimal(net or 0)
+    for status_name, currency_code, count, net in st.group_by(MerchantSettlement.status, MerchantSettlement.currency).all():
+        settlement_counts[status_name] = settlement_counts.get(status_name, 0) + int(count)
+        bucket = by_currency.setdefault(currency_code, {"currency": currency_code, **{key: Decimal(0) for key in NET_KEYS.values()}})
+        if status_name in NET_KEYS:
+            bucket[NET_KEYS[status_name]] += to_decimal(net or 0)
     currencies = []
     for code, bucket in sorted(by_currency.items()):
-        currencies.append({"currency": code, "pending_net": _money(db, bucket["pending_net"], code), "paid_net": _money(db, bucket["paid_net"], code)})
+        currencies.append({"currency": code, **{key: _money(db, bucket[key], code) for key in NET_KEYS.values()}})
 
     open_mismatches = None
     if actor.role == "super_admin":
@@ -120,6 +143,7 @@ def overview(db: Session, actor, *, tenant_id: UUID | None = None, date_from: da
     return {
         **header,
         "period": {"date_from": date_from, "date_to": date_to},
+        "filters": {"status": only_status, "currency": currency, "purchase_type": purchase_type},
         "payments": {
             "total": total, "paid": paid, "waiting": sum(by_status[s] for s in WAITING_STATES), "failed": by_status["failed"], "under_review": by_status["review"],
             "closed_unpaid": sum(by_status[s] for s in CLOSED_STATES), "by_status": by_status,

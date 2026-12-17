@@ -101,6 +101,18 @@ def read(db: Session, document_id: UUID, *, actor: str, disposition: str, expire
     return data, row
 
 
+def read_for_review(db: Session, document_id: UUID) -> tuple[bytes, ProviderDocument]:
+    """The decrypted file, for an automated review. Logged as "ai_review" so the access log shows every time a file left storage for a check."""
+    row = db.get(ProviderDocument, document_id)
+    path = _root() / document_id.hex
+    if row is None or not path.is_file():
+        raise _err(404, "DOCUMENT_NOT_FOUND", "Document not found")
+    data = kyc_crypto.decrypt_bytes(path.read_bytes(), f"provider-document:{row.id}")
+    _log(db, row.id, None, None, "ai_review", None)
+    db.commit()
+    return data, row
+
+
 def access_log(db: Session, user: dict, document_id: UUID) -> list[ProviderDocumentAccess]:
     if user.get("role") != "super_admin":
         raise _err(403, "NOT_AUTHORIZED", "Only a Super Admin can read the access log")

@@ -5,6 +5,7 @@ from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, 
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import extract_access_token, get_current_user
+from app.core.payment_access import PayActor, require_super_admin
 from app.db.database import get_db
 from app.models.commerce_config_model import PlatformSetting
 from app.models.enterprise_model import Enterprise
@@ -14,8 +15,12 @@ from app.schemas.physician_schema import (
     ApplicationListItem,
     ApplicationPage,
     ApplicationResponse,
+    ConsentBody,
+    ConsentNotice,
+    ConsentState,
     ConsultationAllowance,
     ConsultationPolicy,
+    CredentialCheckBody,
     DirectoryPage,
     DirectoryProvider,
     DocumentAccessEntry,
@@ -24,14 +29,19 @@ from app.schemas.physician_schema import (
     PersonalIdTypes,
     ProfessionIn,
     ProfessionResponse,
+    VerificationCheck,
+    VerificationFee,
+    VerificationFeeSettings,
+    VerificationSummary,
     VerifyBody,
+    WaiveBody,
     CountryRuleIn,
     CountryRuleResponse,
     ReviewNote,
     ReviewReason,
 )
 from app.services import physician_consultations as consultations
-from app.services import personal_id, provider_directory, provider_documents, provider_professions
+from app.services import personal_id, provider_directory, provider_documents, provider_professions, provider_verification, provider_verification_fee
 from app.services import physician_service as svc
 
 router = APIRouter()
@@ -149,6 +159,59 @@ def submit_my_application(request: Request, db: Session = Depends(get_db), user:
     return _respond(db, svc.submit(db, user, extract_access_token(request)))
 
 
+# ---------------------------------------------------------------- consent and the verification fee (applicant)
+
+def _mine(db: Session, user: dict):
+    app = svc.get_mine(db, user)
+    if app is None:
+        raise HTTPException(status_code=404, detail={"code": "NO_APPLICATION", "message": "Save your details first"})
+    return app
+
+
+@router.get("/consent-notice", response_model=ConsentNotice, summary="What an applicant is asked to agree to for the optional checks",
+            description="The purposes and the wording version. Record the applicant's choice with POST /physicians/applications/me/consents. The wording is a draft until legal approves it.")
+def consent_notice(user: dict = Depends(get_current_user)):
+    return provider_verification.notice()
+
+
+@router.get("/applications/me/consents", response_model=list[ConsentState], summary="What I have agreed to")
+def my_consents(db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return provider_verification.consents(db, _mine(db, user).id)
+
+
+@router.post("/applications/me/consents", response_model=list[ConsentState], summary="Agree to one or more checks",
+             description="Stores the consent (who, when, which wording version, IP). A check that needs a purpose answers 409 `CONSENT_REQUIRED` until it is given: documents are sent to the AI service only after "
+                         "`ai_document_review`, a credential check needs `credential_verification` and the online check needs `online_verification`.")
+def give_consent(request: Request, body: ConsentBody = Body(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return provider_verification.grant(db, user, _mine(db, user), body.purposes, request.client.host if request.client else None)
+
+
+@router.delete("/applications/me/consents/{purpose}", response_model=list[ConsentState], summary="Withdraw a consent",
+               description="Stops later checks of that kind. Results already stored are kept for the review.")
+def withdraw_consent(purpose: str, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return provider_verification.withdraw(db, user, _mine(db, user), purpose)
+
+
+@router.get("/applications/me/verification-fee", response_model=VerificationFee, summary="What I owe for the verification of my application",
+            description="`state`: not_required | unpaid | paid | waived | refunded. When unpaid, send `checkout` (purchase_type provider_verification, purchase_id = the application) to POST /payments/quote and "
+                        "POST /payments. Paid once, never again for the same application, however often it is sent back for changes and resubmitted.")
+def my_verification_fee(db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return provider_verification_fee.state(db, _mine(db, user))
+
+
+@router.get("/verification-fee", response_model=VerificationFeeSettings, summary="The verification fee settings (Super Admin)")
+def verification_fee_settings(db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    svc._require_super(user)
+    return provider_verification_fee.read(db)
+
+
+@router.put("/verification-fee", response_model=VerificationFeeSettings, summary="Turn the verification fee on or off and set it (Super Admin)",
+            description="Off by default. `amount`, `currency` (empty = the base currency), `prices_include_tax`, `collect_before` (submit | approval) and who is waived (`waived_countries`, `waived_professions`). "
+                        "Tax is worked out by the normal tax engine on the platform's own tax setup. Changes are written to the finance audit log.")
+def save_verification_fee(body: VerificationFeeSettings = Body(...), db: Session = Depends(get_db), actor: PayActor = Depends(require_super_admin)):
+    return provider_verification_fee.save(db, actor, body)
+
+
 # ---------------------------------------------------------------- Super Admin review
 
 @router.get("/applications", response_model=ApplicationPage, summary="Review queue (Super Admin)")
@@ -196,6 +259,49 @@ def suspend(application_id: UUID, body: ReviewReason = Body(...), db: Session = 
 @router.post("/applications/{application_id}/reinstate", response_model=ApplicationResponse, summary="Reinstate a suspended physician (Super Admin)")
 def reinstate(application_id: UUID, body: ReviewNote = Body(default_factory=ReviewNote), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     return _respond(db, svc.reinstate(db, user, application_id, body.note))
+
+
+# ---------------------------------------------------------------- advisory checks (Super Admin)
+
+@router.get("/applications/{application_id}/verification", response_model=VerificationSummary, summary="The advisory checks, consents and fee of an application (Super Admin)",
+            description="Latest AI document review, credential check and online check with their flags, confidence, sources and reference ids. Advisory only: nothing here blocks a manual review.")
+def verification(application_id: UUID, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    svc._require_super(user)
+    return provider_verification.summary(db, svc.get_application(db, application_id))
+
+
+@router.post("/applications/{application_id}/ai-check", response_model=VerificationCheck, summary="Re-run the AI document check (Super Admin)",
+             description="Reads each private document with the AI service, compares it with the form here, and stores flags (blur, tampering, mismatch) and a 0-1 confidence. Advisory: if the AI service is off, "
+                         "slow or declines, the check is stored as `unavailable` and this still answers 200: review by hand. 409 `CONSENT_REQUIRED` until the applicant has agreed to `ai_document_review`.")
+def rerun_ai_check(application_id: UUID, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    svc._require_super(user)
+    app = svc.get_application(db, application_id)
+    return provider_verification.check_view(provider_verification.run_document_check(db, app, requested_by=UUID(str(user["id"]))))
+
+
+@router.post("/applications/{application_id}/online-check", response_model=VerificationCheck, summary="Check public information about the applicant (Super Admin)",
+             description="A web search by the AI service: a short summary, findings with the pages that support them, and risk flags. Only pages the search really returned are cited. Needs the applicant's "
+                         "`online_verification` consent (409 otherwise). Advisory; `unavailable` when the AI service is off or fails.")
+def online_check(application_id: UUID, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    svc._require_super(user)
+    app = svc.get_application(db, application_id)
+    return provider_verification.check_view(provider_verification.run_online_check(db, app, requested_by=UUID(str(user["id"]))))
+
+
+@router.post("/applications/{application_id}/credential-check", response_model=VerificationCheck, summary="Record a third-party credential check (Super Admin)",
+             description="Stores the answer of a registry or verification service (WES, a medical council ...) with its external `reference_id` and the applicant's consent. 409 `PROVIDER_NOT_CONFIGURED` "
+                         "until PROVIDER_CREDENTIAL_PROVIDER=manual; no registry is called automatically yet.")
+def credential_check(application_id: UUID, body: CredentialCheckBody = Body(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    svc._require_super(user)
+    app = svc.get_application(db, application_id)
+    return provider_verification.check_view(provider_verification.record_credential_check(db, user, app, status=body.status, reference_id=body.reference_id, source=body.source, note=body.note))
+
+
+@router.post("/applications/{application_id}/verification-fee/waive", response_model=VerificationFee, summary="Waive the verification fee of one application (Super Admin)",
+             description="Needs a reason, which is written to the application history. 409 once the fee has been paid.")
+def waive_verification_fee(application_id: UUID, body: WaiveBody = Body(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    app = svc.get_application(db, application_id)
+    return provider_verification_fee.waive(db, user, app, body.reason)
 
 
 # ---------------------------------------------------------------- free consultations

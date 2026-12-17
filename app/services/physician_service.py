@@ -22,7 +22,7 @@ from app.core.config import settings
 from app.models.physician_model import (
     EDITABLE, PHYSICIAN_CATEGORY, PhysicianApplication, PhysicianApplicationEvent, PhysicianCountryRule, ProviderDocument,
 )
-from app.services import kyc_crypto, personal_id, provider_documents, provider_notifications, provider_professions
+from app.services import kyc_crypto, personal_id, provider_documents, provider_notifications, provider_professions, provider_verification, provider_verification_fee
 
 UPLOAD_PREFIX = "/api/v1/uploads/"
 REQUIRED = (("full_name", "Full name"), ("email", "Email"), ("phone", "Phone"), ("specialty", "Specialty"), ("qualification", "Qualification"),
@@ -342,11 +342,13 @@ def submit(db: Session, user: dict, access_token: str | None = None) -> Physicia
         raise _err(422, "APPLICATION_INCOMPLETE", "The application is not complete", errors=missing)
     _check_licence_free(db, app)
     _check_id_free(db, app)
+    provider_verification_fee.require_cleared(db, app, "submit")       # 402 until paid or waived; once paid it is never asked again, however often it is sent back
     before = app.status
     app.status, app.submitted_at, app.updated_at = "submitted", _now(), _now()
     _event(db, app, "submitted", user, from_status=before)
     db.commit()
     provider_notifications.notify(app.id, "submitted", access_token=access_token)
+    provider_verification.run_in_background(app.id)                    # advisory document review; never waited for
     return app
 
 
@@ -429,6 +431,7 @@ def approve(db: Session, actor: dict, application_id: UUID, note: str | None) ->
             pending.append({"field": "credentials_verified", "message": "Check the registration and certificate and record it with POST .../verify"})
         if pending:
             raise _err(409, "VERIFICATION_REQUIRED", "The identity and credential checks have not been recorded", errors=pending)
+    provider_verification_fee.require_cleared(db, app, "approval")      # only when the fee is collected before approval
     if db.query(Enterprise.id).filter(func.lower(Enterprise.business_email) == app.email.lower()).first() is not None:
         raise _err(409, "BUSINESS_EMAIL_IN_USE", "A business already uses this email address")
     enterprise = Enterprise(id=uuid4(), tenant_id=uuid4(), business_short_name=app.full_name[:100], business_legal_name=app.full_name, business_email=app.email,
@@ -517,4 +520,4 @@ def view(db: Session, app: PhysicianApplication, *, history: bool = True) -> dic
     ids = [value for value in (getattr(app, field) for field in DOCUMENT_FIELDS) if value]
     documents = [provider_documents.meta(row) for row in db.query(ProviderDocument).filter(ProviderDocument.id.in_(ids)).all()] if ids else []
     return {**columns, "personal_id_number_masked": app.personal_id_masked, "documents": documents, "profession_label": provider_professions.label(db, app.profession),
-            "identity_verified": app.identity_verified_at is not None, "credentials_verified": app.credentials_verified_at is not None, "can_edit": editable, "can_submit": editable and not missing, "missing": missing, "history": events}
+            "identity_verified": app.identity_verified_at is not None, "credentials_verified": app.credentials_verified_at is not None, "verification_fee": provider_verification_fee.state(db, app), "can_edit": editable, "can_submit": editable and not missing, "missing": missing, "history": events}

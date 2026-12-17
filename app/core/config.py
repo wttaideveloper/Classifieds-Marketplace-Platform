@@ -181,6 +181,17 @@ class Settings(BaseSettings):
     KYC_KEY_PROVIDER: Literal["local", "vault"] = "local"
     KYC_ENCRYPTION_KEY: str = ""
     KYC_HASH_KEY: str = ""                                  # duplicate detection; defaults to KYC_ENCRYPTION_KEY. Never change it once IDs are stored
+    # Advisory checks on an application (app/services/provider_verification.py). All off until switched on; none ever blocks a manual review.
+    PROVIDER_AI_ENABLED: bool = False                       # master switch: documents / personal data are sent to the AI provider only when this is true
+    PROVIDER_AI_API_KEY: str = ""                           # an Anthropic API key; empty = the ANTHROPIC_API_KEY environment variable
+    PROVIDER_AI_MODEL: str = "claude-opus-5-5"
+    PROVIDER_AI_TIMEOUT_SECONDS: int = 60                   # past this a check is recorded as "unavailable" and review carries on
+    PROVIDER_AI_REFUSAL_FALLBACK: bool = True               # let the API retry a declined request on a fallback model (server-side fallbacks)
+    PROVIDER_DOCUMENT_AI_ON_SUBMIT: bool = True             # run the document check in the background when an application is submitted
+    PROVIDER_ONLINE_CHECK_BLOCKED_DOMAINS: str = "linkedin.com"   # comma separated; the web search never reads these (a LinkedIn profile is not scraped)
+    PROVIDER_ONLINE_CHECK_MAX_SEARCHES: int = 5
+    PROVIDER_CREDENTIAL_PROVIDER: Literal["none", "manual"] = "none"   # third-party credential verification: none = not connected, manual = a reviewer records the outcome
+    PROVIDER_CONSENT_VERSION: str = "2026-12-draft"         # the wording of the applicant consent notice; bump it when legal changes the wording
     PROVIDER_DEEP_LINK_APPLICANT: str = "/provider/application"
     PROVIDER_DEEP_LINK_SUPER_ADMIN: str = "/admin/provider-applications/{application_id}"
     # Stripe Connect account creation: who carries a connected account's negative balances. "stripe" (full Stripe Dashboard) or "application" (Express).

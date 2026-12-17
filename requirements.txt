@@ -21,3 +21,4 @@ reportlab
 pycountry
 tzdata
 cryptography
+anthropic

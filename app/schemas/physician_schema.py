@@ -1,5 +1,7 @@
 """Individual physician onboarding: the application, the per-country rules, the review actions and the free-consultation allowance."""
 from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -140,6 +142,96 @@ class ApplicationEventResponse(BaseModel):
     created_at: datetime
 
 
+class VerificationFeeSettings(BaseModel):
+    """The applicant verification fee, set by a Super Admin."""
+    enabled: bool = Field(False, description="Off by default. When on, an application cannot be submitted (or approved, see collect_before) until the fee is paid or waived")
+    amount: Decimal = Field(Decimal(0), ge=0, description="In `currency`, before tax unless prices_include_tax")
+    currency: str | None = Field(None, min_length=3, max_length=3, description="Empty = the platform base currency")
+    prices_include_tax: bool = False
+    collect_before: Literal["submit", "approval"] = Field("submit", description="submit: pay before sending the application. approval: send it, but a Super Admin cannot approve until it is paid")
+    waived_countries: list[str] = Field(default_factory=list, description="ISO country codes whose applicants pay nothing")
+    waived_professions: list[str] = Field(default_factory=list, description="Profession codes whose applicants pay nothing")
+    description: str = Field("Application verification fee", min_length=3, max_length=120, description="The line on the invoice")
+
+
+class VerificationFee(BaseModel):
+    """What an applicant owes for their application. Pay it with POST /payments using `checkout`."""
+    enabled: bool
+    required: bool = Field(..., description="true while the fee is owed")
+    state: Literal["not_required", "unpaid", "paid", "waived", "refunded"]
+    amount: Decimal
+    currency: str
+    prices_include_tax: bool
+    collect_before: str
+    description: str
+    can_pay: bool
+    checkout: dict | None = Field(None, description="{purchase_type: provider_verification, purchase_id, currency}: send these to POST /payments/quote and POST /payments")
+    payment_id: UUID | None = None
+    paid_at: datetime | None = None
+    waived_reason: str | None = None
+
+
+class WaiveBody(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=255)
+
+
+class ConsentBody(BaseModel):
+    purposes: list[str] = Field(..., min_length=1, description="ai_document_review, credential_verification, online_verification")
+
+
+class ConsentState(BaseModel):
+    purpose: str
+    granted: bool
+    granted_at: datetime | None = None
+    revoked_at: datetime | None = None
+    notice_version: str | None = None
+
+
+class ConsentPurpose(BaseModel):
+    code: str
+    label: str
+    description: str
+
+
+class ConsentNotice(BaseModel):
+    version: str = Field(..., description="The wording version; consents are stored with it")
+    purposes: list[ConsentPurpose]
+
+
+class CredentialCheckBody(BaseModel):
+    status: Literal["pending", "verified", "not_verified", "inconclusive"]
+    reference_id: str | None = Field(None, max_length=120, description="The registry / service's own reference for this check")
+    source: str | None = Field(None, max_length=40, description="Who answered, e.g. WES or the medical council")
+    note: str | None = Field(None, max_length=500)
+
+
+class VerificationCheck(BaseModel):
+    id: UUID
+    kind: Literal["document_ai", "credential", "online"]
+    status: str = Field(..., description="completed | unavailable (AI) / pending | verified | not_verified | inconclusive (credential)")
+    provider: str | None = None
+    reference_id: str | None = None
+    confidence: float | None = Field(None, description="0 - 1. Advisory only")
+    result: dict | None = Field(None, description="document_ai: {advice: ok|review|concern, documents: [{kind, flags, matches, confidence}]}. online: {summary, findings, sources, risk_flags}")
+    error: str | None = Field(None, description="Why a check is unavailable")
+    requested_by: UUID | None = None
+    created_at: datetime
+    completed_at: datetime | None = None
+
+
+class VerificationSummary(BaseModel):
+    application_id: UUID
+    advisory: bool = True
+    ai_enabled: bool = Field(..., description="false: nothing is sent to an AI provider (PROVIDER_AI_ENABLED is off or no key is set)")
+    credential_provider: str
+    document_ai: VerificationCheck | None = None
+    credential: VerificationCheck | None = None
+    online: VerificationCheck | None = None
+    consents: list[ConsentState]
+    fee: VerificationFee
+    history: list[VerificationCheck] = Field(default_factory=list)
+
+
 class ApplicationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
@@ -177,6 +269,7 @@ class ApplicationResponse(BaseModel):
     personal_id_document_id: UUID | None = None
     certificate_document_id: UUID | None = None
     documents: list[DocumentMeta] = Field(default_factory=list, description="The private documents attached to this application")
+    verification_fee: VerificationFee | None = Field(None, description="What the applicant owes for the verification of this application (state not_required when the fee is off)")
     enterprise_id: UUID | None = Field(None, description="Set when approved: the physician's own (one-person) business")
     submitted_at: datetime | None = None
     reviewed_at: datetime | None = None
