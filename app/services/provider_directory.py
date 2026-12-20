@@ -13,9 +13,9 @@ from app.services.review_common import average_rating, parse_rating
 
 
 def _listed(db: Session):
-    """Approved applications whose own business is still approved (a suspended provider disappears at once)."""
+    """Approved applications whose own business is still active (a suspended provider disappears at once)."""
     return (db.query(PhysicianApplication, Enterprise).join(Enterprise, Enterprise.id == PhysicianApplication.enterprise_id)
-            .filter(PhysicianApplication.status == "approved", Enterprise.status == "approved"))
+            .filter(PhysicianApplication.status == "approved", Enterprise.status.in_(("active", "approved"))))
 
 
 def _active_services(db: Session, enterprise_ids: list[UUID]):

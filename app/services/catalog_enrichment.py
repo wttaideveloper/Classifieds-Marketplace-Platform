@@ -134,7 +134,7 @@ def _compute_business_hours(services: list[Service]) -> list[dict]:
                 continue
             start_time = entry.get("start_time")
             end_time = entry.get("end_time")
-            if not start_time or not end_time:
+            if not isinstance(start_time, str) or not isinstance(end_time, str) or not start_time or not end_time:
                 continue
 
             window = day_windows[day_key]

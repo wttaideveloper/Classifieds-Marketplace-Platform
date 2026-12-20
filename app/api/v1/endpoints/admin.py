@@ -9,6 +9,7 @@ from app.schemas.event_schema import EventPaginatedResponse
 from app.services.event_service import get_events_service, update_event_status_service
 from app.services.training_service import get_trainings_service, get_training_service, update_training_status_service
 from app.schemas.training_schema import TrainingAdminActionRequest, TrainingDetailResponse
+from app.services.training_access import Viewer
 from app.services.program_service import get_programs_service, get_program_service, update_program_status_service
 from app.schemas.program_schema import ProgramAdminActionRequest, ProgramDetailResponse
 from app.models.event_aux_models import EventCategory
@@ -99,7 +100,7 @@ def publish_event(request: Request, event_id: UUID, db: Session = Depends(get_db
 # Trainings admin queue (same flow: draft -> pending_approval -> approved -> published)
 @router.get("/trainings/pending", summary="Admin — Pending Trainings Queue")
 def admin_pending_trainings(page: int = Query(DEFAULT_PAGE, ge=1), page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE), enterprise_id: UUID | None = Query(None), category: str | None = Query(None), db: Session = Depends(get_db), _admin: dict = Depends(get_current_super_admin)):
-    return get_trainings_service(db, status="pending_approval", enterprise_id=enterprise_id, category=category, page=page, page_size=page_size)
+    return get_trainings_service(db, viewer=Viewer(db, _admin), status="pending_approval", enterprise_id=enterprise_id, category=category, page=page, page_size=page_size)
 
 @router.get("/trainings/{training_id}", response_model=TrainingDetailResponse, summary="Admin — Training detail for approval review")
 def admin_get_training(training_id: UUID, db: Session = Depends(get_db), _admin: dict = Depends(get_current_super_admin)):
@@ -138,7 +139,7 @@ def publish_training(request: Request, training_id: UUID, db: Session = Depends(
 # table, same data; "Course" is just the frontend/product name for a Training.
 @router.get("/courses/pending", summary="Admin — Pending Courses Queue")
 def admin_pending_courses(page: int = Query(DEFAULT_PAGE, ge=1), page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE), enterprise_id: UUID | None = Query(None), category: str | None = Query(None), db: Session = Depends(get_db), _admin: dict = Depends(get_current_super_admin)):
-    return get_trainings_service(db, status="pending_approval", enterprise_id=enterprise_id, category=category, page=page, page_size=page_size)
+    return get_trainings_service(db, viewer=Viewer(db, _admin), status="pending_approval", enterprise_id=enterprise_id, category=category, page=page, page_size=page_size)
 
 @router.get("/courses/{training_id}", response_model=TrainingDetailResponse, summary="Admin — Course detail for approval review")
 def admin_get_course(training_id: UUID, db: Session = Depends(get_db), _admin: dict = Depends(get_current_super_admin)):

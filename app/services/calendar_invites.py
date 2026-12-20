@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import logging
 import smtplib
-from datetime import datetime
+from datetime import datetime, timezone
 from email.message import EmailMessage
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
@@ -94,16 +95,38 @@ def _latest(db: Session, uid: str, email: str) -> CalendarInvite | None:
             .order_by(CalendarInvite.created_at.desc(), CalendarInvite.sequence.desc()).first())
 
 
+def when_text(start_utc: datetime, zone: str | None) -> str:
+    """The start as people there read it ("17 Dec 2026, 09:00 IST"). The attached calendar file stays in UTC, which calendars convert themselves."""
+    try:
+        local = start_utc.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(zone)) if zone else None
+    except Exception:
+        local = None
+    if local is None:
+        return start_utc.strftime("%d %b %Y, %H:%M UTC")
+    name = local.tzname() or "UTC"
+    if name[:1] in "+-":                               # zones without letters: show the offset
+        offset = local.strftime("%z")
+        name = f"UTC{offset[:3]}:{offset[3:]}"
+    return f"{local.strftime('%d %b %Y, %H:%M')} {name}"
+
+
+_CONFIRMED = {"service_booking": "Your booking is confirmed.", "service_slot": "Your booking is confirmed.", "event": "Your event registration is confirmed.",
+              "event_session": "Your event registration is confirmed.", "training_session": "Your course enrolment is confirmed.",
+              "training_lesson": "Your course enrolment is confirmed."}
+
+
 def _text(entry: Entry, method: str) -> tuple[str, str]:
-    when = entry.start_utc.strftime("%d %b %Y %H:%M UTC")
+    when = when_text(entry.start_utc, entry.time_zone)
     if method == "CANCEL":
         return f"Cancelled: {entry.title}", f"{entry.title} on {when} has been cancelled. Open the Invigorate Health app for the details and any refund."
-    return f"Invitation: {entry.title}", f"{entry.title}\n{when}\n{entry.customer_description}\n\nYour booking is confirmed. This invitation keeps your calendar up to date."
+    return f"Invitation: {entry.title}", (f"{entry.title}\n{when}\n{entry.customer_description}\n\n{_CONFIRMED.get(entry.resource_type, 'Your place is confirmed.')} "
+                                          "This invitation keeps your calendar up to date.\nSign in to the app with this e-mail address to see it.")
 
 
 def _send(db: Session, entry: Entry, email: str, name: str | None, method: str, sequence: int, fingerprint: str | None) -> CalendarInvite:
     row = CalendarInvite(tenant_id=entry.tenant_id, uid=entry.uid, recipient_email=email, resource_type=entry.resource_type, resource_id=entry.resource_id,
-                         scope=entry.scope, method=method, sequence=sequence, fingerprint=fingerprint, status="pending", attempts=0, created_at=_now())
+                         scope=entry.scope, method=method, sequence=sequence, fingerprint=fingerprint, status="pending", attempts=0, created_at=_now(),
+                         title=entry.title[:255], starts_at=entry.start_utc)
     db.add(row)
     db.flush()
     _attempt(db, row, entry, name)
@@ -162,13 +185,17 @@ def retry_failed(db: Session) -> dict:
         latest = _latest(db, row.uid, row.recipient_email)
         if latest is None or latest.id != row.id:
             continue
-        owner = {"service_booking": "service_booking", "event": "event", "event_session": "event", "training_session": "training"}.get(row.resource_type)
+        owner = {"service_booking": "service_booking", "event": "event", "event_session": "event", "training_session": "training",
+                 "training_lesson": "training"}.get(row.resource_type)
         entry = None
         if owner == "training":
             from app.models.training_model import TrainingLiveSession
 
-            live = db.get(TrainingLiveSession, row.resource_id)
-            candidates = calendar_sync.entries_for(db, "training", live.training_id) if live is not None else []
+            if row.resource_type == "training_lesson":
+                candidates = calendar_sync.entries_for(db, "training", row.resource_id)
+            else:
+                live = db.get(TrainingLiveSession, row.resource_id)
+                candidates = calendar_sync.entries_for(db, "training", live.training_id) if live is not None else []
         elif owner == "service_booking":
             from app.models.service_booking_model import ServiceBooking
             from app.services.schedule_entries import booking_invite_entry

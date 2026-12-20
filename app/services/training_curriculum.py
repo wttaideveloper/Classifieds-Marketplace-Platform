@@ -287,6 +287,9 @@ def save_builder_curriculum(db, training, section_id, item_id=None):
             flag_modified(training, key)
     db.commit()
     db.refresh(training)
+    from app.services import scheduling_sync
+
+    scheduling_sync.training_changed(training.id)          # Live lessons: their meetings, calendar entries and invitations
     section = next(s for s in normalize_curriculum(training.sections, training.assessments, training.assignments)["sections"] if s["id"] == section_id)
     return next(i for i in section["lessons"] if i["id"] == item_id) if item_id else section
 

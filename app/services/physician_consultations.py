@@ -34,7 +34,7 @@ def is_physician(enterprise: Enterprise | None) -> bool:
 
 def ensure_accepting(enterprise: Enterprise | None) -> None:
     """A suspended physician (their enterprise is inactive) takes no new bookings."""
-    if is_physician(enterprise) and enterprise.status != "approved":
+    if is_physician(enterprise) and enterprise.status not in ("active", "approved"):     # "approved": rows from before the data migration
         raise HTTPException(status_code=409, detail={"code": "PHYSICIAN_NOT_ACCEPTING_BOOKINGS", "message": "This physician is not taking bookings right now"})
 
 

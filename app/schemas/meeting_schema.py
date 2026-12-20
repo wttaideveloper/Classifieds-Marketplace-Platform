@@ -92,9 +92,9 @@ class EventMeeting(BaseModel):
 
 class SessionMeeting(BaseModel):
     """The meeting of one session of an event, or one live session of a training."""
-    kind: Literal["event_session", "training_session"]
-    resource_id: str = Field(..., description="The event id, or the live session id of a training.")
-    session_id: str | None = Field(None, description="The session id (for a session of an event).")
+    kind: Literal["event_session", "training_session", "training_lesson"]
+    resource_id: str = Field(..., description="The event id, the live session id of a training, or (training_lesson) the training id.")
+    session_id: str | None = Field(None, description="The id to use as {session_id}: the event session id, or the lesson / live session id of a training.")
     title: str | None = None
     virtual: bool
     provider: ProviderKey | None = None

@@ -4019,11 +4019,13 @@ def get_session_meeting_link_service(db: Session, event_id: UUID, session_id: st
         if not has_access:
             raise HTTPException(status_code=403, detail="Not registered for this specific session")
             
+    own = session.get("meeting_link")
     return {
         "event_id": str(event_id),
         "session_id": session_id,
         "meeting_provider": ev.meeting_provider, # sessions don't currently have individual providers in the schema, they use event's provider
-        "meeting_link": session.get("meeting_link"),
+        "meeting_link": own or ev.meeting_link,          # a session without its own meeting is joined through the event's
+        "meeting_scope": "session" if own else ("event" if ev.meeting_link else None),
     }
 
 

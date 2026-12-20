@@ -104,7 +104,7 @@ def resolve(db: Session, booking) -> dict:
     provider, auto = _choice(db, service)
     if row is not None and row.status == "created" and row.join_url:
         return {"source": "generated", "url": row.join_url, "passcode": row.passcode, "dial_in": row.dial_in, "provider": row.provider,
-                "instructions": service.meeting_instructions, "status": "created", "last_error": None, "attempts": 0, "generated_at": row.generated_at}
+                "instructions": service.meeting_instructions, "status": "created", "last_error": None, "attempts": 0, "generated_at": ms._aware(row.generated_at)}
     fallback = ms._real_link(service.meeting_url)
     failed = row is not None and row.status == "failed"
     base = {"status": "failed" if failed else ("manual" if fallback else "none"), "last_error": row.last_error if failed else None,

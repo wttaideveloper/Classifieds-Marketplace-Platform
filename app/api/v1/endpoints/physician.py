@@ -1,4 +1,5 @@
 """Individual physician onboarding, country registration rules and free consultations."""
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -11,6 +12,7 @@ from app.models.commerce_config_model import PlatformSetting
 from app.models.enterprise_model import Enterprise
 from app.models.service_model import Service
 from app.schemas.physician_schema import (
+    PortalAccessLink,
     ApplicationDraft,
     ApplicationListItem,
     ApplicationPage,
@@ -41,6 +43,7 @@ from app.schemas.physician_schema import (
     ReviewReason,
 )
 from app.services import physician_consultations as consultations
+from app.services import provider_portal_access
 from app.services import personal_id, provider_directory, provider_documents, provider_professions, provider_verification, provider_verification_fee
 from app.services import physician_service as svc
 
@@ -146,7 +149,7 @@ def my_application(db: Session = Depends(get_db), user: dict = Depends(get_curre
     app = svc.get_mine(db, user)
     if app is None:
         raise HTTPException(status_code=404, detail={"code": "NO_APPLICATION", "message": "You have not started an application"})
-    return _respond(db, app)
+    return _respond(db, app).model_copy(update={"portal_access_error": None})      # the identity service's error text is for Super Admins
 
 
 @router.put("/applications/me", response_model=ApplicationResponse, summary="Save my application (a draft, or a change after the reviewer asked for one)")
@@ -217,8 +220,10 @@ def save_verification_fee(body: VerificationFeeSettings = Body(...), db: Session
 @router.get("/applications", response_model=ApplicationPage, summary="Review queue (Super Admin)")
 def applications(status: str | None = Query(None), country: str | None = Query(None), q: str | None = Query(None, description="Name, email or registration number"),
                  profession: str | None = Query(None, max_length=30, description="A code from GET /physicians/professions"),
+                 portal_access: Literal["not_set_up", "pending", "invited", "active", "failed"] | None = Query(None, description="Where Enterprise Admin access stands"),
                  page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
-    rows, total = svc.list_applications(db, user, status=status, country=country, q=q, profession=profession, page=page, page_size=page_size)
+    rows, total = svc.list_applications(db, user, status=status, country=country, q=q, profession=profession, portal_access=portal_access, page=page,
+                                        page_size=page_size)
     return ApplicationPage(items=[ApplicationListItem.model_validate(r) for r in rows], total=total, page=page, page_size=page_size)
 
 
@@ -230,8 +235,21 @@ def application(application_id: UUID, db: Session = Depends(get_db), user: dict 
 
 
 @router.post("/applications/{application_id}/approve", response_model=ApplicationResponse, summary="Approve: creates the physician's own business (Super Admin)")
-def approve(application_id: UUID, body: ReviewNote = Body(default_factory=ReviewNote), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
-    return _respond(db, svc.approve(db, user, application_id, body.note))
+def approve(application_id: UUID, request: Request, body: ReviewNote = Body(default_factory=ReviewNote), db: Session = Depends(get_db),
+            user: dict = Depends(get_current_user)):
+    return _respond(db, svc.approve(db, user, application_id, body.note, access_token=extract_access_token(request)))
+
+
+@router.post("/applications/{application_id}/portal-access", response_model=ApplicationResponse,
+             summary="Set up, or retry, Enterprise Admin access for an approved provider (Super Admin)")
+def retry_portal_access(application_id: UUID, request: Request, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return _respond(db, provider_portal_access.retry(db, user, application_id, extract_access_token(request)))
+
+
+@router.post("/applications/{application_id}/portal-access/link", response_model=ApplicationResponse,
+             summary="Link an organisation made by hand in the identity service (Super Admin)")
+def link_portal_access(application_id: UUID, body: PortalAccessLink, request: Request, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return _respond(db, provider_portal_access.link(db, user, application_id, body.identity_tenant_id, extract_access_token(request)))
 
 
 @router.post("/applications/{application_id}/verify", response_model=ApplicationResponse, summary="Record the identity (KYC) and credential checks (Super Admin)",

@@ -43,7 +43,7 @@ class UnifiedCalendarEntry(BaseModel):
     customer_name: str | None = None
     payment_status: str | None = None
     event_id: UUID | None = None
-    session_id: str | None = Field(None, description="The event's session id, or the training's live session id")
+    session_id: str | None = Field(None, description="The event's session id, or the training's Live lesson id / live session id")
     training_id: UUID | None = None
     detail_path: str = Field(..., description="GET this for the full detail (and the meeting link, for those allowed to see it)")
 

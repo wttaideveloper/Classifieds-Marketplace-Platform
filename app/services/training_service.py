@@ -155,7 +155,11 @@ def create_training_service(db: Session, data, current_user: dict | None = None,
             pass
     return TrainingResponse.model_validate(map_training_write(obj))
 
-def get_trainings_service(db: Session, **kw):
+def get_trainings_service(db: Session, *, viewer=None, **kw):
+    """`viewer` (training_access.Viewer) sees the joining details of their own business's Trainings; without one they are left out."""
+    from app.services.training_access import Viewer, listing
+
+    viewer = viewer or Viewer(db, None)
     items, total = get_trainings(db, **kw)
 
     stats = _approved_review_stats(db, [i.id for i in items])
@@ -164,7 +168,7 @@ def get_trainings_service(db: Session, **kw):
     for i in items:
         d = map_training_list_item(i)
         d["average_rating"], d["reviews_count"] = stats.get(i.id, (None, 0))
-        mapped.append(TrainingListItemResponse.model_validate(d))
+        mapped.append(TrainingListItemResponse.model_validate(listing(viewer, i, d)))
 
     return TrainingPaginatedResponse(items=mapped, pagination=build_pagination_meta(total, kw.get("page",1), kw.get("page_size",20)))
 
@@ -281,6 +285,8 @@ def update_training_service(db: Session, tid: UUID, data, current_user: dict | N
             setattr(updated, key, val)
         db.commit()
         db.refresh(updated)
+    from app.services import scheduling_sync
+    scheduling_sync.training_changed(updated.id)          # Live lessons added, moved or removed
     return TrainingResponse.model_validate(map_training_write(updated))
 
 def delete_training_service(db: Session, tid: UUID):
@@ -293,6 +299,23 @@ def delete_training_service(db: Session, tid: UUID):
     scheduling_sync.training_changed(obj.id)           # removed from the business calendar; learners get a cancellation
     return result
 
+def _drop_generated_lesson_links(db: Session, source_id: UUID, clone) -> None:
+    """A copy must not reuse the original's generated meetings. Links the author typed are kept."""
+    from copy import deepcopy
+
+    from app.services import training_live_lessons
+
+    sections = deepcopy(clone.sections or [])
+    linked = [item for section in sections for item in (section.get("lessons") or []) + (section.get("items") or []) if item.get("meeting_link")]
+    if not linked:
+        return
+    generated = {row.join_url for row in training_live_lessons.rows(db, source_id) if row.join_url and not row.manual_link}
+    for item in linked:
+        if item["meeting_link"] in generated:
+            item["meeting_link"] = item["join_url"] = None
+    clone.sections = sections
+
+
 def duplicate_training_service(db: Session, tid: UUID):
     obj = get_training_by_id(db, tid)
     if not obj: raise HTTPException(status_code=404, detail="Training not found")
@@ -302,6 +325,7 @@ def duplicate_training_service(db: Session, tid: UUID):
     clone=Training(**payload); db.add(clone); db.flush()
     from app.services import ebook_service
     ebook_service.copy_for_duplicate(db, tid, clone)
+    _drop_generated_lesson_links(db, tid, clone)
     db.commit(); db.refresh(clone)
     return TrainingResponse.model_validate(map_training_write(clone))
 
@@ -2564,6 +2588,7 @@ def _enrolment_response_context(db: Session, t, tid: UUID, participant_email: st
     after enrolling — attached onto the enrolment response, not persisted."""
     from datetime import datetime
     from app.models.training_model import TrainingLiveSession, TrainingOrder
+    from app.services.meeting_service import TRAINING_ENROLMENT_STATUSES
 
     order = (
         db.query(TrainingOrder)
@@ -2594,7 +2619,8 @@ def _enrolment_response_context(db: Session, t, tid: UUID, participant_email: st
         "currency": currency,
         "payment_status": payment_status,
         "message": "Enrolment pending approval" if status == "pending_approval" else "Enrolled successfully",
-        "next_session": {"schedule": next_session.scheduled_at, "meeting_link": next_session.meeting_link} if next_session else None,
+        "next_session": {"schedule": next_session.scheduled_at,
+                         "meeting_link": next_session.meeting_link if status in TRAINING_ENROLMENT_STATUSES else None} if next_session else None,
     }
 
 
@@ -3027,6 +3053,8 @@ def delete_section_service(db: Session, tid: UUID, section_id: str):
         raise HTTPException(status_code=404, detail="Section not found")
     flag_modified(training, "sections")
     db.commit()
+    from app.services import scheduling_sync
+    scheduling_sync.training_changed(tid)
     return {"message": "Section deleted"}
 
 
@@ -4197,10 +4225,13 @@ def _latest_enrolment_any_status(db: Session, tid: UUID, email: str | None):
     ).order_by(TrainingEnrolment.created_at.desc()).first()
 
 
-def get_learner_training_detail_service(db: Session, tid: UUID, current_user: dict):
+def get_learner_training_detail_service(db: Session, tid: UUID, current_user: dict, access_token: str | None = None):
+    from app.services.training_access import Viewer
+
+    viewer = Viewer(db, current_user, access_token)
     detail = get_training_service(db, tid, current_user).model_dump()
     if current_user.get("role") in ("admin", "provider", "super_admin"):
-        return TrainingDetailResponse.model_validate(detail)
+        return viewer.redact(_get_training_or_404(db, tid), TrainingDetailResponse.model_validate(detail))
     enrolment = _learner_enrolment(db, tid, current_user)
     latest_enrolment = _latest_enrolment_any_status(db, tid, current_user.get("email"))
     from app.services.training_curriculum import curriculum_preview
@@ -4223,7 +4254,7 @@ def get_learner_training_detail_service(db: Session, tid: UUID, current_user: di
                       "delivery_instructions", "pass_code", "qr_payload", "qr_image_base64",
                       "documents", "notes_documents", "notes", "notes_pdf_url"):
             detail[field] = None
-    return TrainingDetailResponse.model_validate(detail)
+    return viewer.redact(_get_training_or_404(db, tid), TrainingDetailResponse.model_validate(detail))
 
 
 def show_training_qr_service(db: Session, tid: UUID, current_user: dict):

@@ -318,4 +318,8 @@ def search_trainings_service(
         )
     db_query = db_query.order_by(Training.created_at.desc())
     items, total = paginate_query(db_query, page, page_size)
-    return TrainingPaginatedResponse(items=[TrainingListItemResponse.model_validate(map_training_list_item(i)) for i in items], pagination=build_pagination_meta(total, page, page_size))
+    from app.services.training_access import Viewer, listing
+
+    viewer = Viewer(db, None)                          # discovery results never carry joining details
+    return TrainingPaginatedResponse(items=[TrainingListItemResponse.model_validate(listing(viewer, i, map_training_list_item(i))) for i in items],
+                                     pagination=build_pagination_meta(total, page, page_size))

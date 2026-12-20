@@ -101,6 +101,14 @@ class PhysicianApplication(Base):
     verified_by = Column(UUID(as_uuid=True))
     tenant_id = Column(UUID(as_uuid=True), index=True)                 # set on approval
     enterprise_id = Column(UUID(as_uuid=True), index=True)
+    # Enterprise Admin access in the identity service (provider_portal_access); no status = never set up
+    portal_access_status = Column(String(20), index=True)             # pending | invited | active | failed
+    portal_access_error = Column(String(500))                         # for Super Admins
+    portal_access_attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    portal_access_checked_at = Column(DateTime)
+    portal_access_next_attempt_at = Column(DateTime)
+    portal_access_locked_until = Column(DateTime)
+    identity_tenant_id = Column(UUID(as_uuid=True))                   # set once tenant_id is known to the identity service
     submitted_at = Column(DateTime)
     reviewed_by = Column(UUID(as_uuid=True))
     reviewed_at = Column(DateTime)
@@ -118,6 +126,13 @@ class PhysicianApplication(Base):
               postgresql_where=text("status <> 'rejected' AND personal_id_hash IS NOT NULL"),
               sqlite_where=text("status <> 'rejected' AND personal_id_hash IS NOT NULL")),
     )
+
+    @property
+    def portal_access(self):
+        """What to show: an approved provider nobody has set up says so, rather than saying nothing."""
+        if self.portal_access_status:
+            return self.portal_access_status
+        return "not_set_up" if self.status in ("approved", "suspended") else None
 
 
 class PhysicianApplicationEvent(Base):

@@ -1,3 +1,5 @@
+from zoneinfo import ZoneInfo
+from datetime import timedelta, timezone
 from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter, Body, Depends, Path, Query, Request, status
@@ -26,6 +28,23 @@ from app.services.training_service import (
 )
 
 router = APIRouter(tags=["Trainings"])
+
+
+def _viewer(request: Request, db: Session, current_user: dict | None):
+    from app.services.training_access import Viewer
+
+    return Viewer(db, current_user, extract_access_token(request) if current_user else None)
+
+
+def _redacted(request: Request, db: Session, current_user: dict, training_id: UUID, payload):
+    """`payload` without the joining details this caller may not see."""
+    from fastapi import HTTPException
+    from app.repository.training_repo import get_training_by_id
+
+    training = get_training_by_id(db, training_id)
+    if training is None:
+        raise HTTPException(404, "Training not found")
+    return _viewer(request, db, current_user).redact(training, payload)
 
 
 def _auth_token_from_request(request: Request) -> str | None:
@@ -142,12 +161,13 @@ def create_training(request: Request, data: TrainingCreate, db: Session = Depend
     return create_training_service(db, data, current_user, access_token=extract_access_token(request))
 
 @router.get("/", response_model=TrainingPaginatedResponse)
-def list_trainings(search: str | None = Query(None), category: str | None = Query(None), provider: str | None = Query(None, description="provider/instructor_id"), tenant_id: UUID | None = Query(None), enterprise_id: UUID | None = Query(None), location_id: UUID | None = Query(None), status_filter: str | None = Query(None, alias="status"), delivery_mode: str | None = Query(None), min_price: str | None = Query(None), max_price: str | None = Query(None), duration: str | None = Query(None, description="course_type"), date_from: str | None = Query(None), date_to: str | None = Query(None), page: int = Query(DEFAULT_PAGE, ge=1), page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE), db: Session = Depends(get_db)):
+def list_trainings(request: Request, search: str | None = Query(None), category: str | None = Query(None), provider: str | None = Query(None, description="provider/instructor_id"), tenant_id: UUID | None = Query(None), enterprise_id: UUID | None = Query(None), location_id: UUID | None = Query(None), status_filter: str | None = Query(None, alias="status"), delivery_mode: str | None = Query(None), min_price: str | None = Query(None), max_price: str | None = Query(None), duration: str | None = Query(None, description="course_type"), date_from: str | None = Query(None), date_to: str | None = Query(None), page: int = Query(DEFAULT_PAGE, ge=1), page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE), db: Session = Depends(get_db),
+                   current_user: dict | None = Depends(get_optional_current_user)):
     from uuid import UUID as _UUID
     prov = None
     try: prov = _UUID(provider) if provider else None
     except: prov = None
-    return get_trainings_service(db, search=search, category=category, provider_id=prov, tenant_id=tenant_id, enterprise_id=enterprise_id, location_id=location_id, status=status_filter, delivery_mode=delivery_mode, min_price=min_price, max_price=max_price, duration=duration, date_from=date_from, date_to=date_to, page=page, page_size=page_size)
+    return get_trainings_service(db, viewer=_viewer(request, db, current_user), search=search, category=category, provider_id=prov, tenant_id=tenant_id, enterprise_id=enterprise_id, location_id=location_id, status=status_filter, delivery_mode=delivery_mode, min_price=min_price, max_price=max_price, duration=duration, date_from=date_from, date_to=date_to, page=page, page_size=page_size)
 
 @router.get(
     "/reports/summary",
@@ -208,9 +228,9 @@ def get_training_form_configuration(
 
 
 @router.get("/{training_id}", response_model=TrainingDetailResponse, summary="Get training detail")
-def get_training(training_id: UUID = Path(...), db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+def get_training(request: Request, training_id: UUID = Path(...), db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
     from app.services.training_service import get_learner_training_detail_service
-    return get_learner_training_detail_service(db, training_id, current_user)
+    return get_learner_training_detail_service(db, training_id, current_user, access_token=extract_access_token(request))
 
 @router.put("/{training_id}", response_model=TrainingResponse)
 def update_training(data: TrainingUpdate, training_id: UUID = Path(...), db: Session = Depends(get_db), current_user: dict = Depends(require_training_manager)):
@@ -285,8 +305,9 @@ def moderation_history(training_id: UUID, db: Session = Depends(get_db), current
 
 # Builder - sections / lessons (T7) - stored as JSONB on training
 @router.get("/{training_id}/sections")
-def list_sections(training_id: UUID, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
-    t = get_training_service(db, training_id); return t.sections or []
+def list_sections(request: Request, training_id: UUID, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    t = get_training_service(db, training_id)
+    return _redacted(request, db, current_user, training_id, t.sections or [])
 
 @router.post("/{training_id}/sections", status_code=201)
 def add_section(training_id: UUID, payload: SectionCreate, db: Session = Depends(get_db), current_user: dict = Depends(require_training_manager)):
@@ -320,8 +341,8 @@ def delete_section(training_id: UUID, section_id: str, db: Session = Depends(get
     return delete_section_service(db, training_id, section_id)
 
 @router.get("/{training_id}/sections/{section_id}/lessons/{lesson_id}", summary="Get single lesson")
-def get_lesson(training_id: UUID, section_id: str, lesson_id: str, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
-    return get_lesson_service(db, training_id, section_id, lesson_id, current_user)
+def get_lesson(request: Request, training_id: UUID, section_id: str, lesson_id: str, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    return _redacted(request, db, current_user, training_id, get_lesson_service(db, training_id, section_id, lesson_id, current_user))
 
 @router.get("/{training_id}/sections/{section_id}/lessons/{lesson_id}/topics", summary="List lesson topics")
 def list_topics(training_id: UUID, section_id: str, lesson_id: str, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
@@ -408,7 +429,10 @@ def delete_lesson(training_id: UUID, section_id: str, lesson_id: str, db: Sessio
     if not obj: from fastapi import HTTPException; raise HTTPException(404, "Training not found")
     for s in obj.sections or []:
         if s.get("id")==section_id:
-            s["lessons"]=[l for l in s.get("lessons",[]) if l.get("id")!=lesson_id]; flag_modified(obj, "sections"); db.commit(); return {"message":"Deleted"}
+            s["lessons"]=[l for l in s.get("lessons",[]) if l.get("id")!=lesson_id]; flag_modified(obj, "sections"); db.commit()
+            from app.services import scheduling_sync
+            scheduling_sync.training_changed(training_id)
+            return {"message":"Deleted"}
     from fastapi import HTTPException; raise HTTPException(404, "Section not found")
 
 @router.delete(
@@ -600,8 +624,8 @@ def list_enrolments(training_id: UUID, db: Session=Depends(get_db), current_user
     ]
 
 @router.get("/{training_id}/content", summary="Secure enrolled content — draft/preview/release gated")
-def secure_content(training_id: UUID, db: Session=Depends(get_db), current_user: dict = Depends(get_current_user)):
-    return get_secure_training_content_service(db, training_id, current_user)
+def secure_content(request: Request, training_id: UUID, db: Session=Depends(get_db), current_user: dict = Depends(get_current_user)):
+    return _redacted(request, db, current_user, training_id, get_secure_training_content_service(db, training_id, current_user))
 
 @router.get("/{training_id}/downloads", summary="Offline-download manifest — lessons cacheable for offline viewing")
 def list_downloads(training_id: UUID, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
@@ -1122,36 +1146,75 @@ def create_live(training_id: UUID, payload: TrainingLiveSessionCreate, db: Sessi
     return create_live_session_service(db, training_id, payload)
 
 @router.get("/{training_id}/live-sessions")
-def list_live(training_id: UUID, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
-    return get_live_sessions_service(db, training_id)
+def list_live(request: Request, training_id: UUID, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    return _redacted(request, db, current_user, training_id, get_live_sessions_service(db, training_id))
 
-@router.get("/{training_id}/calendar.ics", summary="Calendar integration — add-to-calendar ICS")
-def calendar_ics(training_id: UUID, db: Session=Depends(get_db)):
+@router.get("/{training_id}/calendar.ics", summary="Calendar integration — add-to-calendar ICS",
+            description="The Training and every scheduled Live session (curriculum Live lessons and standalone live sessions), in UTC. Online entries carry the "
+                        "joining instruction; meeting links are included only for the signed-in business that owns the Training.")
+def calendar_ics(request: Request, training_id: UUID, db: Session=Depends(get_db), current_user: dict | None = Depends(get_optional_current_user)):
+    from fastapi import HTTPException
     from fastapi.responses import PlainTextResponse
-    from app.repository.training_repo import get_training_by_id
+    from app.repository.training_repo import get_training_by_id, require_training_owner
+    from app.models.training_model import TrainingLiveSession
+    from app.services import meeting_service as ms
+    from app.services import training_live_lessons
     from app.services.calendar_service import event_to_ics
+    from app.services.schedule_entries import _meeting_of
     obj=get_training_by_id(db, training_id)
-    if not obj: from fastapi import HTTPException; raise HTTPException(404,"Training not found")
+    if not obj: raise HTTPException(404,"Training not found")
+    owner = False
+    if current_user and current_user.get("role") in ("admin", "provider", "super_admin"):
+        try:
+            require_training_owner(db, training_id, current_user, access_token=extract_access_token(request))
+            owner = True
+        except HTTPException:
+            owner = False
+    try:
+        local = ZoneInfo(obj.time_zone or "UTC")
+    except Exception:
+        local = ZoneInfo("UTC")
+
+    def as_session(sid, title, begins_utc, minutes):
+        """event_to_ics reads dates and clock times in the Training's own zone."""
+        begins = begins_utc.replace(tzinfo=timezone.utc).astimezone(local)
+        ends = begins + timedelta(minutes=minutes)
+        return {"id": sid, "title": title, "speaker": "", "session_date": begins.date().isoformat(), "start_time": begins.strftime("%H:%M"),
+                "end_time": ends.strftime("%H:%M") if ends.date() == begins.date() else "", "duration_minutes": minutes}
+
+    sess, meetings = [], {}
+    for ls in db.query(TrainingLiveSession).filter(TrainingLiveSession.training_id==training_id).all():
+        if not ls.scheduled_at or (ls.status or "scheduled") == "cancelled":
+            continue
+        try:
+            minutes = int(ls.duration_minutes or 60)
+        except ValueError:
+            minutes = 60
+        sess.append(as_session(str(ls.id), ls.title, ms._utc(ls.scheduled_at, obj), minutes))
+        if owner:
+            meetings[str(ls.id)] = _meeting_of(db, ms.training_session_target(obj, ls))
+    if owner or obj.status in ("published", "completed"):
+        for lesson in training_live_lessons.lessons(obj):
+            sess.append(as_session(lesson.id, lesson.title, lesson.start_utc, lesson.minutes))
+            if owner:
+                meetings[lesson.id] = _meeting_of(db, training_live_lessons.target(db, obj, lesson.id))
+    sess.sort(key=lambda s: (s["session_date"], s["start_time"]))
     # map training to event-like for ICS generation
     class _E: pass
-    e=_E(); e.id=obj.id; e.title=obj.title; e.description=obj.description or ""; e.start_date=obj.start_date; e.end_date=obj.end_date; e.venue=None; e.meeting_link=None; e.sessions=[]
-    # live sessions as sessions
-    from app.models.training_model import TrainingLiveSession
-    lives=db.query(TrainingLiveSession).filter(TrainingLiveSession.training_id==training_id).all()
-    sess=[]
-    for ls in lives:
-        sess.append({"id": str(ls.id), "title": ls.title, "speaker": "", "session_date": ls.scheduled_at.date().isoformat() if ls.scheduled_at else "", "start_time": ls.scheduled_at.strftime("%H:%M") if ls.scheduled_at else "", "end_time": "", "location": obj.delivery_mode or "", "meeting_link": ls.meeting_link or ""})
-    ics=event_to_ics(e, sess)
+    e=_E(); e.id=obj.id; e.title=obj.title; e.description=obj.description or ""; e.start_date=obj.start_date; e.end_date=obj.end_date; e.venue=obj.venue if obj.delivery_mode in ("physical", "hybrid") else None
+    e.sessions=[]; e.time_zone=obj.time_zone; e.delivery_mode="online" if obj.delivery_mode in ("online", "hybrid") or sess else obj.delivery_mode
+    ics=event_to_ics(e, sess, meetings=meetings or None, thing="course")
     return PlainTextResponse(content=ics, media_type="text/calendar", headers={"Content-Disposition": f"attachment; filename=training_{training_id}.ics"})
 
-@router.get("/{training_id}/meeting-link", summary="Secure meeting link — enrolled only (auto/manual)")
-def meeting_link(training_id: UUID, db: Session=Depends(get_db), current_user: dict = Depends(get_current_user)):
-    from app.models.training_model import TrainingEnrolment, TrainingLiveSession
+@router.get("/{training_id}/meeting-link", summary="Secure meeting link — enrolled only (auto/manual)",
+            description="The owning business, a Super Admin, or a learner with an active, unexpired enrolment in a published or completed Training. Others get 403.")
+def meeting_link(request: Request, training_id: UUID, db: Session=Depends(get_db), current_user: dict = Depends(get_current_user)):
+    from app.models.training_model import TrainingLiveSession
     from app.repository.training_repo import get_training_by_id
     from fastapi import HTTPException
-    email=current_user.get("email")
-    enrol=db.query(TrainingEnrolment).filter(TrainingEnrolment.training_id==training_id, TrainingEnrolment.participant_email==email).first() if email else None
-    if not enrol and current_user.get("role") not in ["admin","provider"]:
+    training=get_training_by_id(db, training_id)
+    if not training: raise HTTPException(404,"Training not found")
+    if not _viewer(request, db, current_user).can_join(training):
         raise HTTPException(403,"Enrolled participants only")
     lives=db.query(TrainingLiveSession).filter(TrainingLiveSession.training_id==training_id).all()
     return {"training_id": str(training_id), "meeting_links": [{"session_id": str(ls.id), "title": ls.title, "meeting_link": ls.meeting_link, "provider": ls.meeting_provider} for ls in lives]}

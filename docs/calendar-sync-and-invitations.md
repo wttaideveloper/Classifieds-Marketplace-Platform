@@ -80,8 +80,16 @@ booking.
 - 1:1 appointments.
 - Group slots, as one entry with the booked count.
 - Event sessions, or the whole Event when it has no sessions.
-- Training live sessions.
+- Training live sessions: standalone ones and the curriculum's scheduled Live lessons (`resource_type: "training_lesson"`).
 - Never: pending-payment bookings or self-paced Trainings.
+
+**Meeting link:** the business's entry has the link (and passcode) in the description, and as the location when there is no venue. An event session without its
+own meeting shows the event's. Creating, changing or removing a meeting rewrites the entry.
+
+**Google Meet and Google Calendar in one place:** a Meet meeting is itself a Google Calendar event in the primary calendar of the account that was connected
+for meetings. When calendar sync writes to that **same account's primary calendar**, it uses that event as its entry (one entry, not two). With another account
+or another calendar, both exist. A meeting for a whole event that also has sessions stays as its own entry spanning the event. A resync removes duplicates
+written earlier for upcoming entries.
 
 **Lifecycle:**
 - Created on confirm, updated on reschedule, schedule or venue change, removed on cancellation.
@@ -122,7 +130,8 @@ Gmail and Outlook show as an invitation, plus an `invite.ics` attachment.
 - **Scope:** works with or without a connected merchant calendar.
 
 **Content and replies:**
-- No meeting link in the invitation; customers open the app.
+- No meeting link in the invitation; customers sign in to the app with the invited e-mail address and open it there.
+- The time in the e-mail text is in the booking's, event's or training's time zone; the attached file stays in UTC.
 - `RSVP=FALSE`; a customer's Accept or Decline never changes the booking.
 
 **Settings, log and retries:**
@@ -213,3 +222,8 @@ Gmail and Outlook show as an invitation, plus an `invite.ics` attachment.
 `POST /calendar-sync/resync` writes every upcoming entry again, even one that reads `synced`, and puts back any that is missing from the external
 calendar, **including one deleted there by hand**. Automatic sync still only flags a hand-deleted entry (`missing_externally`).
 A shared slot whose only booking moves to another time has its old entry removed.
+
+## .ics downloads
+Online entries have `LOCATION: Online` (when there is no venue) and a joining instruction. The meeting link and passcode are included only when the caller is
+signed-in staff of the business that owns the listing; a downloaded file can be forwarded, so nobody else gets them. An Event file holds the whole event and each
+session; a Training file holds the whole training and each live session and lesson.

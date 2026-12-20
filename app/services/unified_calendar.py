@@ -315,12 +315,17 @@ def _trainings(db: Session, scope: Scope, start: datetime, end: datetime, tz: Zo
         query = query.filter(Training.instructor_id == provider_id)
     if training_id is not None:
         query = query.filter(Training.id == training_id)
-    counts: dict = {}
-    out = []
+
+    # (training, id, title, start, end, instructor id, instructor name, status, meeting target)
+    sessions = []
     for live, training in query.all():
         begins = ms._utc(live.scheduled_at, training)
-        minutes = _int(live.duration_minutes) or 60
-        ends = begins + timedelta(minutes=minutes)
+        sessions.append((training, live.id, live.title, begins, begins + timedelta(minutes=_int(live.duration_minutes) or 60), training.instructor_id,
+                         training.instructor_name, (live.status or "scheduled").lower(), ms.training_session_target(training, live)))
+    sessions += _lesson_sessions(db, scope, statuses, training_id=training_id, provider_id=provider_id)
+    counts: dict = {}
+    out = []
+    for training, session_id, title, begins, ends, instructor_id, instructor_name, session_status, target in sessions:
         if not (begins < end and ends > start):
             continue
         if training.id not in counts:
@@ -331,17 +336,41 @@ def _trainings(db: Session, scope: Scope, start: datetime, end: datetime, tz: Zo
             counts[training.id] = (enrolled, holding)
         enrolled, holding = counts[training.id]
         attendees = _attendees(enrolled, _int(training.capacity), holding)
-        session_status = (live.status or "scheduled").lower()
         status = "cancelled" if training.status == "cancelled" or session_status == "cancelled" else (
             "completed" if session_status in ("completed", "ended") or training.status == "completed" else "scheduled")
-        link = ms._customer_item(db, ms.training_session_target(training, live))
-        out.append({"_start": begins, "id": f"training_session:{live.id}", "module": "training", "kind": "training_session", "title": live.title or training.title,
+        link = ms._customer_item(db, target)
+        key = f"{training.id}:{session_id}" if target.kind == "training_lesson" else str(session_id)
+        out.append({"_start": begins, "id": f"training_session:{key}", "module": "training", "kind": "training_session", "title": title or training.title,
                     "subtitle": training.title, "starts_at": _local(begins, tz), "ends_at": _local(ends, tz), "timezone": str(tz), "source_timezone": training.time_zone,
                     "status": status, "color_key": _color(status, attendees), "delivery_mode": training.delivery_mode, "enterprise_id": training.enterprise_id,
-                    "provider_id": training.instructor_id, "provider_name": training.instructor_name, "attendees": attendees,
+                    "provider_id": instructor_id, "provider_name": instructor_name, "attendees": attendees,
                     "meeting": {"online": True, "link_ready": bool(link["link_ready"]), "link_source": None}, "service_id": None, "booking_ids": [],
-                    "reference": None, "customer_name": None, "payment_status": None, "event_id": None, "session_id": str(live.id), "training_id": training.id,
+                    "reference": None, "customer_name": None, "payment_status": None, "event_id": None, "session_id": str(session_id), "training_id": training.id,
                     "detail_path": f"/api/v1/trainings/{training.id}"})
+    return out
+
+
+def _lesson_sessions(db: Session, scope: Scope, statuses, *, training_id, provider_id) -> list[tuple]:
+    """The curriculum's scheduled Live lessons. A Provider sees the ones they instruct (lesson, else section, else Training instructor)."""
+    from app.models.training_model import Training
+    from app.services import training_live_lessons
+
+    query = db.query(Training).filter(Training.is_deleted.is_(False), Training.status.in_(statuses))
+    owned = scope.owned(Training)
+    if owned is not None:
+        query = query.filter(owned)
+    if training_id is not None:
+        query = query.filter(Training.id == training_id)
+    wanted = [str(x) for x in (scope.actor.id if scope.provider else None, provider_id) if x]
+    out = []
+    for training in query.all():
+        for lesson in training_live_lessons.lessons(training):
+            if any(str(lesson.instructor_id) != person for person in wanted):
+                continue
+            instructor = _as_uuid(lesson.instructor_id)
+            out.append((training, lesson.id, lesson.title, lesson.start_utc, lesson.end_utc, instructor,
+                        training.instructor_name if instructor == training.instructor_id else None, "scheduled",
+                        training_live_lessons.target(db, training, lesson.id)))
     return out
 
 

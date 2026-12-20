@@ -1066,6 +1066,23 @@ def get_qr_image(request: Request, event_id: UUID, reg_id: UUID, db: Session = D
         raise HTTPException(status_code=500, detail="QR code generation library is not installed on the server.")
 
 
+def _ics_meetings(db: Session, event, current_user: dict | None, token: str | None) -> dict | None:
+    """The meeting links for an .ics file, only when the caller is staff of the business that owns the event."""
+    from app.services import meeting_service as ms
+    from app.services.event_service import _is_owning_staff
+    from app.services.schedule_entries import _meeting_of
+
+    if not current_user or event.delivery_mode not in ms.VIRTUAL_MODES or not _is_owning_staff(db, event, current_user, token):
+        return None
+    out = {"": _meeting_of(db, ms.event_target(event))}
+    for session in event.sessions or []:
+        if isinstance(session, dict) and session.get("id"):
+            own = _meeting_of(db, ms.event_session_target(event, session["id"]))
+            if own[0]:
+                out[str(session["id"])] = own
+    return out
+
+
 @router.get("/{event_id}/calendar.ics", summary="Add to calendar — Event + Sessions (ICS)")
 def event_calendar(request: Request, event_id: UUID, db: Session = Depends(get_db), current_user: dict | None = Depends(get_optional_current_user)):
     from fastapi.responses import Response
@@ -1076,7 +1093,7 @@ def event_calendar(request: Request, event_id: UUID, db: Session = Depends(get_d
     token = extract_access_token(request)
     if not ev or not can_view_event(db, ev, build_event_viewer(db, current_user, access_token=token), access_token=token):
         raise HTTPException(status_code=404, detail="Event not found")
-    ics = event_to_ics(ev)
+    ics = event_to_ics(ev, meetings=_ics_meetings(db, ev, current_user, token))
     return Response(content=ics, media_type="text/calendar", headers={"Content-Disposition": f"attachment; filename=event_{event_id}.ics"})
 
 
@@ -1093,7 +1110,7 @@ def session_calendar(request: Request, event_id: UUID, session_id: str, db: Sess
     sess = next((s for s in (ev.sessions or []) if isinstance(s, dict) and s.get("id")==session_id), None)
     if not sess:
         raise HTTPException(status_code=404, detail="Session not found")
-    ics = event_to_ics(ev, sessions=[sess])
+    ics = event_to_ics(ev, sessions=[sess], meetings=_ics_meetings(db, ev, current_user, token))
     return Response(content=ics, media_type="text/calendar", headers={"Content-Disposition": f"attachment; filename=event_{event_id}_session_{session_id}.ics"})
 
 

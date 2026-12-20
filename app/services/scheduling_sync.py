@@ -43,8 +43,12 @@ def _event(db, event_id) -> None:
 
 
 def _training(db, training_id) -> None:
-    from app.services import calendar_invites, calendar_sync
+    from app.models.training_model import Training
+    from app.services import calendar_invites, calendar_sync, training_live_lessons
 
+    training = db.get(Training, training_id)
+    if training is not None:
+        training_live_lessons.reconcile(db, training)          # the Live lessons' meetings, so the entries below carry their links
     calendar_sync.sync(db, "training", training_id)
     calendar_invites.apply(db, calendar_sync.entries_for(db, "training", training_id))
 

@@ -22,7 +22,7 @@ from app.core.config import settings
 from app.models.physician_model import (
     EDITABLE, PHYSICIAN_CATEGORY, PhysicianApplication, PhysicianApplicationEvent, PhysicianCountryRule, ProviderDocument,
 )
-from app.services import kyc_crypto, personal_id, provider_documents, provider_notifications, provider_professions, provider_verification, provider_verification_fee
+from app.services import kyc_crypto, personal_id, provider_documents, provider_notifications, provider_portal_access, provider_professions, provider_verification, provider_verification_fee
 
 UPLOAD_PREFIX = "/api/v1/uploads/"
 REQUIRED = (("full_name", "Full name"), ("email", "Email"), ("phone", "Phone"), ("specialty", "Specialty"), ("qualification", "Qualification"),
@@ -368,7 +368,7 @@ def get_application(db: Session, application_id: UUID, *, lock: bool = False) ->
 
 
 def list_applications(db: Session, actor: dict, *, status: str | None, country: str | None, q: str | None, page: int, page_size: int,
-                      profession: str | None = None) -> tuple[list, int]:
+                      profession: str | None = None, portal_access: str | None = None) -> tuple[list, int]:
     _require_super(actor)
     query = db.query(PhysicianApplication).filter(PhysicianApplication.status != "draft")          # a draft is the physician's own until submitted
     if status:
@@ -377,6 +377,10 @@ def list_applications(db: Session, actor: dict, *, status: str | None, country: 
         query = query.filter(PhysicianApplication.country == country.upper())
     if profession:
         query = query.filter(PhysicianApplication.profession == profession.strip().lower())
+    if portal_access == "not_set_up":
+        query = query.filter(PhysicianApplication.status.in_(("approved", "suspended")), PhysicianApplication.portal_access_status.is_(None))
+    elif portal_access:
+        query = query.filter(PhysicianApplication.portal_access_status == portal_access)
     if q and q.strip():
         like = f"%{q.strip().lower()}%"
         query = query.filter(or_(func.lower(PhysicianApplication.full_name).like(like), func.lower(PhysicianApplication.email).like(like),
@@ -414,7 +418,7 @@ def reject(db: Session, actor: dict, application_id: UUID, reason: str) -> Physi
     return app
 
 
-def approve(db: Session, actor: dict, application_id: UUID, note: str | None) -> PhysicianApplication:
+def approve(db: Session, actor: dict, application_id: UUID, note: str | None, *, access_token: str | None = None) -> PhysicianApplication:
     _require_super(actor)
     app = get_application(db, application_id, lock=True)
     if app.status != "submitted":
@@ -436,13 +440,17 @@ def approve(db: Session, actor: dict, application_id: UUID, note: str | None) ->
         raise _err(409, "BUSINESS_EMAIL_IN_USE", "A business already uses this email address")
     enterprise = Enterprise(id=uuid4(), tenant_id=uuid4(), business_short_name=app.full_name[:100], business_legal_name=app.full_name, business_email=app.email,
                             business_phone=app.phone, business_description=app.bio, business_category=PHYSICIAN_CATEGORY, registration_number=app.registration_number,
-                            primary_contact_name=app.full_name, primary_contact_title=(app.specialty or provider_professions.label(db, app.profession))[:100], status="approved")
+                            primary_contact_name=app.full_name, primary_contact_title=(app.specialty or provider_professions.label(db, app.profession))[:100], status="active")
     db.add(enterprise)
     db.flush()
     app.tenant_id, app.enterprise_id = enterprise.tenant_id, enterprise.id
     _move(db, app, actor, "approved", "approved", (note or "").strip() or None)
+    if provider_portal_access.enabled():
+        app.portal_access_status, app.portal_access_next_attempt_at = provider_portal_access.PENDING, _now()    # committed with the approval: never lost
     db.commit()
     provider_notifications.notify(app.id, "approved")
+    if provider_portal_access.enabled():
+        provider_portal_access.start(app.id, access_token)
     return app
 
 
@@ -484,7 +492,7 @@ def reinstate(db: Session, actor: dict, application_id: UUID, note: str | None) 
         raise _err(409, "LICENSE_EXPIRED", "The registration has expired. The physician must send a new one before they can be reinstated")
     if app.certification_expires_on and app.certification_expires_on <= _now().date():
         raise _err(409, "CERTIFICATION_EXPIRED", "The certification has expired. A renewed one is needed before reinstating")
-    _set_enterprise_status(db, app, "approved")
+    _set_enterprise_status(db, app, "active")
     _move(db, app, actor, "approved", "reinstated", (note or "").strip() or None)
     db.commit()
     provider_notifications.notify(app.id, "reinstated")
@@ -519,5 +527,5 @@ def view(db: Session, app: PhysicianApplication, *, history: bool = True) -> dic
     columns = {c.name: getattr(app, c.name) for c in app.__table__.columns if c.name not in hidden}
     ids = [value for value in (getattr(app, field) for field in DOCUMENT_FIELDS) if value]
     documents = [provider_documents.meta(row) for row in db.query(ProviderDocument).filter(ProviderDocument.id.in_(ids)).all()] if ids else []
-    return {**columns, "personal_id_number_masked": app.personal_id_masked, "documents": documents, "profession_label": provider_professions.label(db, app.profession),
+    return {**columns, "portal_access": app.portal_access, "personal_id_number_masked": app.personal_id_masked, "documents": documents, "profession_label": provider_professions.label(db, app.profession),
             "identity_verified": app.identity_verified_at is not None, "credentials_verified": app.credentials_verified_at is not None, "verification_fee": provider_verification_fee.state(db, app), "can_edit": editable, "can_submit": editable and not missing, "missing": missing, "history": events}

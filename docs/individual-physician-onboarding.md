@@ -65,7 +65,8 @@ Every step is written to the application's `history` (who, when, why).
 
 The identity service does not know the new business. So that the physician's requests resolve to their own tenant, the backend maps an **approved or suspended**
 physician's user id to their tenant (`tenant_for_user`, used by `resolve_auth_tenant_id_with_db`). **What it cannot do is change the user's role.** To create
-services or see their bookings the physician needs the Enterprise Admin role from the identity service; see "Open items".
+services or see their bookings the physician needs the Enterprise Admin role from the identity service: see "Enterprise Admin portal access" in
+`individual-onboarding-identity.md`.
 
 ## 5. Free consultations, then paid
 
@@ -81,7 +82,7 @@ services or see their bookings the physician needs the Enterprise Admin role fro
 
 ## Open items (need a decision or another system)
 
-1. **Role for an approved physician.** The identity service decides the role in the token. It must give an approved physician the Enterprise Admin role (or tell us its API so approval can do it).
+1. **Role for an approved physician.** Built but switched off until the identity team confirms how it behaves: see "Enterprise Admin portal access" in `individual-onboarding-identity.md`.
 2. **Countries and what each requires** are the business's to supply (no real regulatory data is loaded). Super Admin saves them with `PUT /physicians/countries/{code}`.
 3. **Default and range of free consultations** (provisional 1, allowed 0 to 2) and **who pays for a free one** (today the physician simply earns nothing for it; any platform compensation is a Finance decision).
 4. **No-show** currently uses up the free consultation. Confirm.

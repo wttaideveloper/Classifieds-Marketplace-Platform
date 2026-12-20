@@ -197,6 +197,26 @@ def save_settings(db: Session, user: dict, tenant_id, fields: set, calendar_id: 
 
 # ---------------------------------------------------------------- the sync itself
 
+def _meeting_host(db: Session, conn: CalendarConnection, entry: Entry, row: CalendarSyncItem) -> str | None:
+    """The Google Meet event that already stands for this entry in the very calendar being written, or None.
+
+    Google Meet works by putting an event into the connected account's primary calendar. When calendar sync writes to that same calendar, a second
+    event would show beside it, so the sync takes that one over instead. Another account, or another calendar, keeps its own entry."""
+    from app.models.meeting_model import MeetingConnection, MeetingLink
+
+    account = (conn.account_email or "").strip().lower()
+    if conn.provider != "google" or entry.meeting_ref is None or not account or (conn.calendar_id or "primary").strip().lower() not in ("primary", account):
+        return None
+    kind, resource_id, scope = entry.meeting_ref
+    link = db.query(MeetingLink).filter(MeetingLink.resource_type == kind, MeetingLink.resource_id == resource_id, MeetingLink.scope == scope,
+                                        MeetingLink.provider == "google_meet", MeetingLink.status == "created").first()
+    if link is None or not link.external_id:
+        return None
+    if row.meeting_hosted and row.external_id == link.external_id and row.connection_id == conn.id:
+        return link.external_id                                    # already ours, even if the meeting account was disconnected since
+    meet = db.get(MeetingConnection, link.connection_id) if link.connection_id else None
+    return link.external_id if meet is not None and (meet.account_email or "").strip().lower() == account else None
+
 def _item(db: Session, tenant_id, entry: Entry, create: bool = True) -> CalendarSyncItem | None:
     row = db.query(CalendarSyncItem).filter(CalendarSyncItem.tenant_id == tenant_id, CalendarSyncItem.resource_type == entry.resource_type,
                                             CalendarSyncItem.resource_id == entry.resource_id, CalendarSyncItem.scope == entry.scope).first()
@@ -232,19 +252,31 @@ def apply(db: Session, entries: list[Entry], *, force: bool = False, recreate: b
             continue                                                    # deleted in their calendar: flagged, recreated only on request
         fp = entry.fingerprint("merchant")
         moved = row.connection_id is not None and row.connection_id != conn.id      # written through an earlier connection (perhaps another account)
-        if not force and not moved and row.fingerprint == fp and row.status in ("synced", "removed"):
+        host = _meeting_host(db, conn, entry, row) if entry.active else None
+        rehost = entry.active and (bool(row.meeting_hosted) != bool(host) or bool(host and row.external_id != host))
+        if not force and not moved and not rehost and row.fingerprint == fp and row.status in ("synced", "removed"):
             continue
         body = CalendarEntry(key=entry.key, title=entry.title[:250], start_utc=entry.start_utc, end_utc=entry.end_utc, description=entry.merchant_description,
-                             location=entry.location, generation=f"{row.synced_at:%Y%m%d%H%M%S}" if row.synced_at else None)
+                             location=entry.merchant_location or entry.location, generation=f"{row.synced_at:%Y%m%d%H%M%S}" if row.synced_at else None)
         try:
             if not entry.active:
-                if row.external_id and row.status != "removed":
+                if row.meeting_hosted:                                  # the Meet event is the meeting service's to delete
+                    row.external_id, row.meeting_hosted = None, False
+                elif row.external_id and row.status != "removed":
                     provider.delete(tokens, conn.calendar_id, row.external_id)
                     done["removed"] += 1
                 row.status = "removed"
             else:
+                if row.meeting_hosted and row.external_id != host:       # that meeting was removed or replaced, or another calendar was chosen
+                    row.external_id, row.meeting_hosted, row.status = None, False, "pending"
+                if host and (row.external_id != host or not row.meeting_hosted):
+                    if row.external_id and row.external_id != host and row.status != "removed":
+                        provider.delete(tokens, conn.calendar_id, row.external_id)          # the second, linkless entry written earlier
+                        done["removed"] += 1
+                    row.external_id, row.meeting_hosted, row.status = host, True, "pending"
                 written = False
-                if row.external_id and row.status != "removed" and not (recreate and row.status == "missing_externally"):
+                gone = recreate and row.status == "missing_externally" and not row.meeting_hosted       # a deleted Meet event is restored, not replaced
+                if row.external_id and row.status != "removed" and not gone:
                     try:
                         provider.update(tokens, conn.calendar_id, row.external_id, body, restore=recreate or moved)
                         written = True
@@ -253,7 +285,7 @@ def apply(db: Session, entries: list[Entry], *, force: bool = False, recreate: b
                         if not (moved or recreate):
                             raise                                       # deleted in their calendar: flagged below
                 if not written:                                         # new, removed by us earlier, or not in the newly connected account
-                    row.external_id = None                              # kept empty if the create fails, so the next attempt creates too
+                    row.external_id, row.meeting_hosted = None, False   # kept empty if the create fails, so the next attempt creates too
                     row.external_id = provider.create(tokens, conn.calendar_id, body)
                     done["created"] += 1
                 row.status = "synced"
@@ -308,6 +340,7 @@ def entries_for(db: Session, resource_type: str, resource_id) -> list[Entry]:
 
         training = db.get(Training, resource_id)
         return se.training_entries(db, training) if training is not None else []
+
     return []
 
 
@@ -358,8 +391,11 @@ def retry_item(db: Session, tenant_id, item_id: UUID) -> dict:
     row = db.get(CalendarSyncItem, item_id)
     if row is None or row.tenant_id != tenant_id:
         raise _err(404, "ITEM_NOT_FOUND", "Sync item not found")
-    owner = {"service_booking": "service_booking", "event": "event", "event_session": "event", "training_session": "training", "service_slot": "service_slot"}[row.resource_type]
-    if owner == "training":
+    owner = {"service_booking": "service_booking", "event": "event", "event_session": "event", "training_session": "training", "training_lesson": "training",
+             "service_slot": "service_slot"}[row.resource_type]
+    if row.resource_type == "training_lesson":
+        result = sync(db, "training", row.resource_id, force=True, recreate=True)
+    elif owner == "training":
         from app.models.training_model import TrainingLiveSession
 
         live = db.get(TrainingLiveSession, row.resource_id)
@@ -402,10 +438,13 @@ def resync_upcoming(db: Session, tenant_id, days: int = 60) -> dict:
     for (eid,) in db.query(Event.id).filter(or_(Event.tenant_id == tenant_id, Event.enterprise_id.in_(ents or [UUID(int=0)])), Event.status == "published",
                                              Event.is_deleted.is_(False), Event.start_date < until).all():
         rewrite("event", eid)
-    for (tid,) in db.query(Training.id).join(TrainingLiveSession, TrainingLiveSession.training_id == Training.id).filter(
-            or_(Training.tenant_id == tenant_id, Training.enterprise_id.in_(ents or [UUID(int=0)])), Training.status == "published",
-            Training.is_deleted.is_(False), TrainingLiveSession.scheduled_at >= now - timedelta(days=1)).distinct().all():
-        rewrite("training", tid)
+    from app.services import training_live_lessons
+
+    standalone = {tid for (tid,) in db.query(TrainingLiveSession.training_id).filter(TrainingLiveSession.scheduled_at >= now - timedelta(days=1)).distinct().all()}
+    for training in db.query(Training).filter(or_(Training.tenant_id == tenant_id, Training.enterprise_id.in_(ents or [UUID(int=0)])), Training.status == "published",
+                                              Training.is_deleted.is_(False)).all():
+        if training.id in standalone or any(lesson.end_utc >= now for lesson in training_live_lessons.lessons(training)):
+            rewrite("training", training.id)
     return totals
 
 

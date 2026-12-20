@@ -18,8 +18,23 @@ def _escape(text: str | None) -> str:
     # RFC5545: escape \ ; , \n and fold lines at 75 octets (handled by join)
     return text.replace("\\", "\\\\").replace("\r\n", "\\n").replace("\r", "\\n").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
-def event_to_ics(event, sessions: list | None = None) -> str:
+def event_to_ics(event, sessions: list | None = None, *, meetings: dict | None = None, thing: str = "event") -> str:
+    """`meetings` ({"" or session id: (link, passcode)}) is given only for the owning business: a file can be forwarded, so everyone else gets the
+    joining instruction and no link. `thing` is what the instruction calls the listing ("event" / "course")."""
     from app.utils.event_utils import get_event_timezone
+
+    online = getattr(event, "delivery_mode", None) in ("online", "hybrid")
+    join = _escape(f"Online: sign in to the Invigorate Health app and open the {thing} to join; the link opens shortly before the start.") if online else ""
+
+    def access(session_id: str) -> tuple[list[str], str | None]:
+        """(description lines, link) for one entry."""
+        link, passcode = ((meetings or {}).get(session_id) or (meetings or {}).get("") or (None, None))
+        lines = [join] if join else []
+        if link:
+            lines.append(_escape(f"Meeting link: {link}"))
+            if passcode:
+                lines.append(_escape(f"Passcode: {passcode}"))
+        return lines, link
 
     uid_base = str(event.id)
     event_tz = get_event_timezone(event)
@@ -46,7 +61,10 @@ def event_to_ics(event, sessions: list | None = None) -> str:
         location = _escape(event.venue.get("address") or event.venue.get("city") or "")
     elif event.venue and isinstance(event.venue, str):
         location = _escape(event.venue)
-    url = "" # Stripped for security, use protected endpoints
+    extra, url = access("")
+    desc = "\\n".join(x for x in (desc, *extra) if x)
+    if not location and online:
+        location = "Online"
     lines += [
         "BEGIN:VEVENT",
         f"UID:{uid_base}@marketplace",
@@ -86,15 +104,20 @@ def event_to_ics(event, sessions: list | None = None) -> str:
                 st_t = _parse_time(st)
                 et_t = _parse_time(et)
                 s_start = datetime.combine(base.date(), st_t) if st_t else base
-                s_end = datetime.combine(base.date(), et_t) if et_t else s_start + timedelta(hours=1)
+                try:
+                    length = int(str(s.get("duration_minutes") or 60))
+                except ValueError:
+                    length = 60
+                s_end = datetime.combine(base.date(), et_t) if et_t else s_start + timedelta(minutes=length)
                 dt_s = _fmt(s_start, event_tz)
                 dt_e = _fmt(s_end, event_tz)
             else:
                 continue
         except Exception:
             continue
-        loc = _escape(s.get("location") or location)
-        slink = "" # Stripped for security, use protected endpoints
+        loc = _escape(s.get("location")) or location
+        extra, slink = access(str(sid))
+        sdesc = "\\n".join(x for x in (sdesc, *extra) if x)
         lines += [
             "BEGIN:VEVENT",
             f"UID:{sid}@{uid_base}",

@@ -135,7 +135,7 @@ def test_approval_creates_a_one_person_enterprise_and_the_physicians_tenant(ph):
     body = done.json()
     assert body["status"] == "approved" and body["enterprise_id"] and body["review_note"] == "Verified with the council"
     ent = ph.db.get(Enterprise, UUID(body["enterprise_id"]))
-    assert ent.business_category == "individual_practitioner" and ent.status == "approved" and ent.business_email == "meera@example.test" and ent.tenant_id
+    assert ent.business_category == "individual_practitioner" and ent.status == "active" and ent.business_email == "meera@example.test" and ent.tenant_id
     assert resolve_auth_tenant_id_with_db(ph.db, user) == str(ent.tenant_id)                                # their session now resolves to their own business
     assert [e["action"] for e in body["history"]] == ["created", "saved", "submitted", "approved"]
     assert ph.as_user(ph.people.root).post(f"{P}/applications/{app['id']}/approve").status_code == 409     # not twice
@@ -190,7 +190,7 @@ def test_suspend_stops_new_bookings_and_reinstate_restores_them(ph):
     assert blocked.status_code in (409, 422), blocked.text
     assert ph.as_user(ph.people.root).post(f"{P}/applications/{app['id']}/reinstate").json()["status"] == "approved"
     ph.db.refresh(ent)
-    assert ent.status == "approved"
+    assert ent.status == "active"
     assert book(ph, ph.people.priya, service).status_code == 201
 
 

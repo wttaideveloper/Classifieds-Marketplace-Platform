@@ -145,12 +145,13 @@ def test_http_create_and_admin_get_have_same_curriculum(prefix, mode, monkeypatc
     db.query.return_value.filter.return_value.count.return_value = 0
     db.query.return_value.filter.return_value.all.return_value = []
     app.dependency_overrides[get_db] = lambda: db
-    app.dependency_overrides[get_current_user] = lambda: {"role": "admin", "email": "admin@example.com"}
+    tenant = str(uuid4())                              # the admin of the business the training is created for: only they read its links
+    app.dependency_overrides[get_current_user] = lambda: {"role": "admin", "email": "admin@example.com", "tenant_id": tenant}
     monkeypatch.setattr(training_service, "_validate", lambda *args: None)
     monkeypatch.setattr("app.services.training_form_config_service.apply_form_configuration_to_training_data", lambda *args: {})
     monkeypatch.setattr(training_service, "get_training_by_id", lambda *args: saved[0])
     client = TestClient(app)
-    payload = {"tenant_id": str(uuid4()), "enterprise_id": str(uuid4()), "title": "First Aid", "category": "Safety",
+    payload = {"tenant_id": tenant, "enterprise_id": str(uuid4()), "title": "First Aid", "category": "Safety",
                "delivery_mode": delivery(mode), "venue": "Hall", "sections": curriculum(mode)}
     created = client.post(f"/api/v1/{prefix}/", json=payload)
     assert created.status_code == 201, created.text

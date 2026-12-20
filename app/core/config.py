@@ -194,6 +194,14 @@ class Settings(BaseSettings):
     PROVIDER_CONSENT_VERSION: str = "2026-12-draft"         # the wording of the applicant consent notice; bump it when legal changes the wording
     PROVIDER_DEEP_LINK_APPLICANT: str = "/provider/application"
     PROVIDER_DEEP_LINK_SUPER_ADMIN: str = "/admin/provider-applications/{application_id}"
+    # Enterprise Admin access on approval: an organisation in the identity service with the provider as tenant_owner (app/services/provider_portal_access.py).
+    # Off until the identity team confirms what happens for an e-mail that already has an account, and which credentials the call needs.
+    PROVIDER_PORTAL_PROVISIONING_ENABLED: bool = False
+    PROVIDER_PORTAL_MAX_ATTEMPTS: int = 6                   # automatic tries before Super Admins are told
+    PROVIDER_IDENTITY_MODULE: str = "enterprise"            # values sent to POST /api/v1/internal/tenants; confirm them with the identity team
+    PROVIDER_IDENTITY_INDUSTRY_TYPE: str = "healthcare"
+    PROVIDER_IDENTITY_COMPANY_SIZE: str = "1-10"
+    PROVIDER_IDENTITY_PLAN: str = "starter"
     # Stripe Connect account creation: who carries a connected account's negative balances. "stripe" (full Stripe Dashboard) or "application" (Express).
     STRIPE_CONNECT_LOSSES_COLLECTOR: Literal["stripe", "application"] = "stripe"
     NOTIFICATION_TOP_CATEGORIES: str = ""                   # comma list: categories shown as a banner at the top of the screen (empty = built-in defaults)

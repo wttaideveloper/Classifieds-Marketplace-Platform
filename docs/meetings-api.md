@@ -92,7 +92,7 @@ The default provider must be connected (409 otherwise); `null` clears it. `auto_
 {
   "event_id": "b0e2…", "virtual": true, "provider": "zoom", "provider_label": "Zoom", "auto_generate": true, "connection_status": "connected",
   "manual_link": null, "status": "created", "meeting_link": "https://zoom.us/j/123456789?pwd=…", "link_source": "generated",
-  "passcode": "123456", "dial_in": { "number": "+1 555 0100" }, "last_error": null, "attempts": 0, "needs_attention": false, "generated_at": "2026-10-28T10:05:00"
+  "passcode": "123456", "dial_in": { "number": "+1 555 0100" }, "last_error": null, "attempts": 0, "needs_attention": false, "generated_at": "2026-10-28T10:05:00Z"
 }
 ```
 
@@ -129,22 +129,30 @@ Times come from the session's `session_date`, `start_time` and `end_time`, read 
 
 ## 5b. Live sessions of a training
 
-Each live session (`POST /trainings/{id}/live-sessions`) can have its own meeting. `meeting_link` is **now optional** when creating a live session: leave it out to have the platform create the meeting, or send a link as before (it is then treated as pasted and nothing is generated).
+Two kinds of live session have meetings:
+- **Curriculum Live lessons** (`sections[].lessons[]` with `type: "live"`), the ones the training builder creates.
+- **Standalone live sessions** (`POST /trainings/{id}/live-sessions`), where `meeting_link` is optional.
 
 | Call | What it does |
 |---|---|
-| `GET /meetings/trainings/{training_id}/sessions` | every live session with its meeting state, soonest first |
-| `GET /meetings/trainings/{training_id}/sessions/{session_id}` | one live session's state. `session_id` is the live session's id |
+| `GET /meetings/trainings/{training_id}/sessions` | every scheduled lesson and live session with its meeting state, soonest first |
+| `GET /meetings/trainings/{training_id}/sessions/{session_id}` | one session's state |
 | `PUT /meetings/trainings/{training_id}/sessions/{session_id}` | `provider`, `auto_generate`, `manual_link` |
 | `POST /meetings/trainings/{training_id}/sessions/{session_id}/generate` | create it now, also Retry |
 | `DELETE /meetings/trainings/{training_id}/sessions/{session_id}/generated` | delete the generated meeting |
 
-Who: the training's Enterprise Admin or Provider (403 for another business's training), and a Super Admin to read.
-
-- The meeting is created when the training is **published** (or when a live session is created on an already published training), using the session's `scheduled_at` (read in the training's `time_zone`) and `duration_minutes`. The default provider is used unless the merchant chose one for the session.
-- The link and provider are also written to the live session's own `meeting_link` and `meeting_provider` (`zoom`, `meet` or `teams`), so `GET /trainings/{id}/meeting-link`, the calendar export and the existing screens already show it.
-- When the training is unpublished, suspended, cancelled, archived or deleted, the generated meetings are deleted at the provider. A pasted link is kept.
-- A live session has no edit endpoint today, so rescheduling a training session is not wired. Delete the generated meeting and generate again after changing it by other means.
+- **`session_id`** is the lesson's id (`sections[].lessons[].id`) or the live session's id. The list returns the right value in `session_id` for every item
+  (`kind` is `training_lesson` or `training_session`; for a lesson, `resource_id` is the training id).
+- **A lesson has a meeting** when it is type `live`, not a draft, and has a date and time: `scheduled_at`, else an ISO date-time in `schedule` (lesson, else
+  section). Free text such as "Tue 7:00 AM" is not a date. Other lesson ids answer 422 or 404. Venue lessons are not included.
+- **Start and length:** a time without an offset is read in the training's `time_zone`. Length is `duration_minutes`, else a numeric `duration`, else 60.
+- **Instructor:** the lesson's `instructor_id`, else the section's, else the training's.
+- **Automatic creation:** in the background when the training is published, and when a lesson is added or changed on a published training, if automatic
+  links are on and a provider is chosen or set as the business default. Past lessons get none. `generate` works as the manual/Retry button.
+- The link is written onto the lesson (`meeting_link`, `join_url`). A link the author typed there is treated as pasted and kept.
+- Moving a lesson moves its meeting (same link). Removing the lesson, making it a draft, or unpublishing, suspending, cancelling, archiving or deleting
+  the training deletes the generated meeting.
+- Who: the training's Enterprise Admin or Provider (403 for another business's training), and a Super Admin to read.
 
 ## 6. Customers
 
@@ -174,6 +182,9 @@ Who: the training's Enterprise Admin or Provider (403 for another business's tra
   ]
 }
 ```
+`sessions` holds both curriculum Live lessons (`session_id` = lesson id) and standalone live sessions. A lesson still locked by a release or prerequisite rule
+has `link_ready: false` and no link.
+
 For a learner with an active (`enrolled`, `active`, `approved`, `completed` or `attended`), unexpired enrolment in a published or completed training. Anyone else (not enrolled, pending, expired access, a draft training) gets 404. Soonest session first. `link_ready: false` until a link exists. The same join window as events.
 
 ## 7. Notifications

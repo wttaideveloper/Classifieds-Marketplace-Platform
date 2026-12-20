@@ -1,4 +1,5 @@
 """Virtual meeting providers (Zoom, Google Meet, Microsoft Teams). See docs/meetings-api.md."""
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
@@ -148,6 +149,12 @@ def audit_list(request: Request, tenant_id: UUID | None = Query(None), limit: in
                                                "details": r.details, "created_at": r.created_at} for r in rows]}
 
 
+def _synced(target, answer: dict) -> dict:
+    """A meeting changed here: the business's calendar entries are rewritten in the background."""
+    svc.calendar_changed(target)
+    return answer
+
+
 # ---------------------------------------------------------------- merchant: the meeting of one event
 
 @router.get("/events/{event_id}", response_model=EventMeeting, summary="An event's meeting settings and link (the business)",
@@ -161,7 +168,7 @@ def event_meeting(request: Request, event_id: UUID = Path(...), db: Session = De
                         "An in-person event has no meeting settings (422). Customers registered for the event are told when the link changes.")
 def put_event_meeting(payload: EventMeetingUpdate, request: Request, event_id: UUID = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     event = _owned_event(db, user, request, event_id, write=True)
-    return svc.save_event_settings(db, user, event, payload.model_fields_set, payload.provider, payload.auto_generate, payload.manual_link)
+    return _synced(svc.event_target(event), svc.save_event_settings(db, user, event, payload.model_fields_set, payload.provider, payload.auto_generate, payload.manual_link))
 
 
 @router.post("/events/{event_id}/generate", response_model=EventMeeting, summary="Create the meeting link now (also the Retry button)",
@@ -169,14 +176,14 @@ def put_event_meeting(payload: EventMeetingUpdate, request: Request, event_id: U
                          "A provider error does not fail the call: the answer has `status: failed` and `last_error`. Does nothing when a pasted link is in use.")
 def generate_event_meeting(request: Request, event_id: UUID = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     event = _owned_event(db, user, request, event_id, write=True)
-    return svc.generate_for_event(db, event, user, force=True)
+    return _synced(svc.event_target(event), svc.generate_for_event(db, event, user, force=True))
 
 
 @router.delete("/events/{event_id}/generated", response_model=EventMeeting, summary="Delete the generated meeting",
                description="Deletes the meeting at the provider and removes the generated link. A pasted link is left alone.")
 def delete_event_meeting(request: Request, event_id: UUID = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     event = _owned_event(db, user, request, event_id, write=True)
-    return svc.remove_generated(db, event, user, reason="removed")
+    return _synced(svc.event_target(event), svc.remove_generated(db, event, user, reason="removed"))
 
 
 # ---------------------------------------------------------------- merchant: one session of an event
@@ -197,55 +204,93 @@ def event_session_meeting(request: Request, event_id: UUID = Path(...), session_
 def put_event_session_meeting(payload: EventMeetingUpdate, request: Request, event_id: UUID = Path(...), session_id: str = Path(...), db: Session = Depends(get_db),
                               user: dict = Depends(get_current_user)):
     event = _owned_event(db, user, request, event_id, write=True)
-    return svc.save_settings(db, user, svc.event_session_target(event, session_id), payload.model_fields_set, payload.provider, payload.auto_generate, payload.manual_link)
+    t = svc.event_session_target(event, session_id)
+    return _synced(t, svc.save_settings(db, user, t, payload.model_fields_set, payload.provider, payload.auto_generate, payload.manual_link))
 
 
 @router.post("/events/{event_id}/sessions/{session_id}/generate", response_model=SessionMeeting, summary="Create one session's meeting now (also Retry)",
              description="Needs the session's date and start time (422 otherwise). The end time defaults to one hour after the start.")
 def generate_event_session_meeting(request: Request, event_id: UUID = Path(...), session_id: str = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     event = _owned_event(db, user, request, event_id, write=True)
-    return svc.generate(db, svc.event_session_target(event, session_id), user, force=True)
+    t = svc.event_session_target(event, session_id)
+    return _synced(t, svc.generate(db, t, user, force=True))
 
 
 @router.delete("/events/{event_id}/sessions/{session_id}/generated", response_model=SessionMeeting, summary="Delete one session's generated meeting")
 def delete_event_session_meeting(request: Request, event_id: UUID = Path(...), session_id: str = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     event = _owned_event(db, user, request, event_id, write=True)
-    return svc.remove_generated_target(db, svc.event_session_target(event, session_id), user)
+    t = svc.event_session_target(event, session_id)
+    return _synced(t, svc.remove_generated_target(db, t, user))
 
 
 # ---------------------------------------------------------------- merchant: live sessions of a training
+# `session_id` is a curriculum Live lesson's id (`sections[].lessons[].id`) or a standalone live session's id (`GET /trainings/{id}/live-sessions`).
 
-@router.get("/trainings/{training_id}/sessions", response_model=SessionMeetingList, summary="The meeting of every live session of a training (the business)")
+def _training_target(db: Session, training, session_id: str):
+    from app.models.training_model import TrainingLiveSession
+    from app.services import training_live_lessons
+
+    try:
+        live_id = UUID(str(session_id))
+    except ValueError:
+        live_id = None
+    live = db.query(TrainingLiveSession).filter(TrainingLiveSession.id == live_id, TrainingLiveSession.training_id == training.id).first() if live_id else None
+    if live is not None:
+        return svc.training_session_target(training, live)
+    if training_live_lessons.find(training, session_id) is not None:
+        return training_live_lessons.target(db, training, str(session_id))
+    if training_live_lessons.lesson_item(training, session_id) is not None:
+        raise HTTPException(status_code=422, detail="Give the lesson type 'live' and a scheduled_at date and time first (a draft lesson has no meeting)")
+    raise HTTPException(status_code=404, detail="Live session not found")
+
+
+def _session_view(t, state: dict) -> dict:
+    """`session_id` is always the id to put in the path."""
+    state["session_id"] = t.scope or str(t.resource_id)
+    return state
+
+
+@router.get("/trainings/{training_id}/sessions", response_model=SessionMeetingList, summary="The meeting of every live session of a training (the business)",
+            description="Every scheduled curriculum Live lesson and every standalone live session, soonest first. Use `session_id` in the paths below.")
 def training_session_meetings(request: Request, training_id: UUID = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    from app.services import training_live_lessons
+
     training = _owned_training(db, user, request, training_id, write=False)
-    return {"items": [svc.target_state(db, svc.training_session_target(training, live)) for live in sorted(svc._training_live_sessions(db, training.id), key=lambda s: s.scheduled_at)]}
+    targets = [svc.training_session_target(training, live) for live in svc._training_live_sessions(db, training.id)]
+    targets += [training_live_lessons.target(db, training, lesson.id) for lesson in training_live_lessons.lessons(training)]
+    targets.sort(key=lambda t: t.start() or datetime.max)
+    return {"items": [_session_view(t, svc.target_state(db, t)) for t in targets]}
 
 
 @router.get("/trainings/{training_id}/sessions/{session_id}", response_model=SessionMeeting, summary="One live session's meeting settings and link (the business)")
-def training_session_meeting(request: Request, training_id: UUID = Path(...), session_id: UUID = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+def training_session_meeting(request: Request, training_id: UUID = Path(...), session_id: str = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     training = _owned_training(db, user, request, training_id, write=False)
-    return svc.target_state(db, svc.training_session_target(training, _live_session(db, training, session_id)))
+    t = _training_target(db, training, session_id)
+    return _session_view(t, svc.target_state(db, t))
 
 
 @router.put("/trainings/{training_id}/sessions/{session_id}", response_model=SessionMeeting, summary="Choose the provider, switch automatic links, or paste a link for a live session",
-            description="Same fields and rules as an event's meeting. The link is also written to the live session's `meeting_link`, which `GET /trainings/{id}/meeting-link` already serves to enrolled learners.")
-def put_training_session_meeting(payload: EventMeetingUpdate, request: Request, training_id: UUID = Path(...), session_id: UUID = Path(...), db: Session = Depends(get_db),
+            description="Same fields and rules as an event's meeting. The link is also written to the lesson's (or live session's) `meeting_link`, which enrolled learners already get.")
+def put_training_session_meeting(payload: EventMeetingUpdate, request: Request, training_id: UUID = Path(...), session_id: str = Path(...), db: Session = Depends(get_db),
                                  user: dict = Depends(get_current_user)):
     training = _owned_training(db, user, request, training_id, write=True)
-    return svc.save_settings(db, user, svc.training_session_target(training, _live_session(db, training, session_id)), payload.model_fields_set,
-                             payload.provider, payload.auto_generate, payload.manual_link)
+    t = _training_target(db, training, session_id)
+    state = svc.save_settings(db, user, t, payload.model_fields_set, payload.provider, payload.auto_generate, payload.manual_link)
+    return _synced(t, _session_view(t, state))
 
 
 @router.post("/trainings/{training_id}/sessions/{session_id}/generate", response_model=SessionMeeting, summary="Create a live session's meeting now (also Retry)")
-def generate_training_session_meeting(request: Request, training_id: UUID = Path(...), session_id: UUID = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+def generate_training_session_meeting(request: Request, training_id: UUID = Path(...), session_id: str = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     training = _owned_training(db, user, request, training_id, write=True)
-    return svc.generate(db, svc.training_session_target(training, _live_session(db, training, session_id)), user, force=True)
+    t = _training_target(db, training, session_id)
+    return _synced(t, _session_view(t, svc.generate(db, t, user, force=True)))
 
 
 @router.delete("/trainings/{training_id}/sessions/{session_id}/generated", response_model=SessionMeeting, summary="Delete a live session's generated meeting")
-def delete_training_session_meeting(request: Request, training_id: UUID = Path(...), session_id: UUID = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+def delete_training_session_meeting(request: Request, training_id: UUID = Path(...), session_id: str = Path(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     training = _owned_training(db, user, request, training_id, write=True)
-    return svc.remove_generated_target(db, svc.training_session_target(training, _live_session(db, training, session_id)), user)
+    t = _training_target(db, training, session_id)
+    return _synced(t, _session_view(t, svc.remove_generated_target(db, t, user)))
 
 
 # ---------------------------------------------------------------- customer
@@ -295,6 +340,16 @@ def _owned_service(db: Session, user: dict, request: Request, service_id: UUID, 
         if str(service.provider_user_id or "") != str(user.get("id") or ""):
             raise HTTPException(status_code=404, detail="Service not found")
     return service
+
+
+def _resync_upcoming_bookings(db: Session, service) -> None:
+    from app.models.service_booking_model import ServiceBooking
+    from app.services import scheduling_sync, service_meetings
+
+    rows = db.query(ServiceBooking.id).filter(ServiceBooking.service_id == service.id, ServiceBooking.starts_at >= datetime.utcnow(),
+                                              ServiceBooking.status.in_(service_meetings.ACTIVE)).order_by(ServiceBooking.starts_at).limit(100).all()
+    for (booking_id,) in rows:
+        scheduling_sync.booking_changed(booking_id)
 
 
 def _service_meeting_view(db: Session, service) -> dict:
@@ -355,6 +410,7 @@ def put_service_meeting_settings(payload: ServiceMeetingUpdate, request: Request
     db.commit()
     db.refresh(service)
     if (service.meeting_url, service.meeting_passcode, service.meeting_instructions) != before:
+        _resync_upcoming_bookings(db, service)
         try:
             service_booking_notifications.meeting_updated(db, service)
         except Exception:

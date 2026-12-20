@@ -59,6 +59,7 @@ class CalendarSyncItem(Base):
     external_id = Column(String(255))                                          # the event id in Google / Outlook
     status = Column(String(20), nullable=False, default="pending")            # pending | synced | failed | removed | missing_externally
     fingerprint = Column(String(64))                                           # what was last written: a change means an update is due
+    meeting_hosted = Column(Boolean, nullable=False, default=False)             # external_id is the Google Meet event itself (one entry, not two)
     attempts = Column(Integer, nullable=False, default=0)
     last_error = Column(String(500))
     synced_at = Column(DateTime)
@@ -86,6 +87,8 @@ class CalendarInvite(Base):
     method = Column(String(10), nullable=False)                                # REQUEST | CANCEL
     sequence = Column(Integer, nullable=False, default=0)
     fingerprint = Column(String(64))
+    title = Column(String(255))                                                # as sent, to cancel an entry that no longer exists
+    starts_at = Column(DateTime)
     status = Column(String(10), nullable=False, default="pending")            # pending | sent | failed
     attempts = Column(Integer, nullable=False, default=0)
     last_error = Column(String(500))

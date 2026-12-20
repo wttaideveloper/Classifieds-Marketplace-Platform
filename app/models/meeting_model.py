@@ -78,6 +78,7 @@ class MeetingLink(Base):
     attempts = Column(Integer, nullable=False, default=0)
     last_error = Column(String(500))
     generated_at = Column(DateTime)
+    schedule_key = Column(String(64))                                          # curriculum Live lessons: what the meeting was last scheduled for
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 

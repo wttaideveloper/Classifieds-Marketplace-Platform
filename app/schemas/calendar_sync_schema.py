@@ -52,7 +52,7 @@ class CalendarSyncSettingsUpdate(BaseModel):
 
 class CalendarSyncItemOut(BaseModel):
     id: str
-    resource_type: Literal["service_booking", "service_slot", "event", "event_session", "training_session"]
+    resource_type: Literal["service_booking", "service_slot", "event", "event_session", "training_session", "training_lesson"]
     resource_id: str
     scope: str | None = None
     title: str | None = None

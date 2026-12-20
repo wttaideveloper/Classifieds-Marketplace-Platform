@@ -42,6 +42,13 @@ _DAY_LABELS = [
 ]
 
 
+def enterprise_status(status_value: str | None) -> str:
+    """The stored status as one the API can return. An unexpected value must not turn every read of that Enterprise into a 500."""
+    if status_value in ("draft", "active", "inactive"):
+        return status_value
+    return "active" if status_value == "approved" else "draft"      # "approved" was written by provider approval until 2026-12
+
+
 def enterprise_status_label(status_value: str | bool | None) -> EnterpriseStatusLabel:
     if isinstance(status_value, bool):
         return "active" if status_value else "inactive"
@@ -160,7 +167,7 @@ def map_enterprise_list_item(
     base.update(
         {
             "category": enterprise.business_category,
-            "status_label": enterprise_status_label(enterprise.status),
+            "status_label": enterprise_status_label(enterprise_status(enterprise.status)),
             "members_count": 0,
             "revenue": 0,
             "rating": 0,
@@ -196,7 +203,7 @@ def map_enterprise_detail(
     base.update(
         {
             "category": enterprise.business_category,
-            "status_label": enterprise_status_label(enterprise.status),
+            "status_label": enterprise_status_label(enterprise_status(enterprise.status)),
             "members_count": 0,
             "revenue": 0,
             "rating": 0,
@@ -246,7 +253,7 @@ def _enterprise_base_fields(enterprise: Enterprise) -> dict:
         "website": website,
         "logo_url": enterprise.logo_url,
         "banner_url": banner_url,
-        "status": enterprise.status,
+        "status": enterprise_status(enterprise.status),
         "suite_unit": enterprise.suite_unit,
         "business_images": enterprise.business_images,
         "registration_number": enterprise.registration_number,

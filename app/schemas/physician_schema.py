@@ -271,6 +271,9 @@ class ApplicationResponse(BaseModel):
     documents: list[DocumentMeta] = Field(default_factory=list, description="The private documents attached to this application")
     verification_fee: VerificationFee | None = Field(None, description="What the applicant owes for the verification of this application (state not_required when the fee is off)")
     enterprise_id: UUID | None = Field(None, description="Set when approved: the physician's own (one-person) business")
+    portal_access: str | None = Field(None, description="Enterprise Admin access once approved: not_set_up | pending | invited (sign in to finish) | active | failed")
+    portal_access_checked_at: datetime | None = None
+    portal_access_error: str | None = Field(None, description="Why the last try failed (Super Admin only)")
     submitted_at: datetime | None = None
     reviewed_at: datetime | None = None
     review_note: str | None = Field(None, description="Why it was rejected / needs changes / was suspended")
@@ -280,6 +283,11 @@ class ApplicationResponse(BaseModel):
     history: list[ApplicationEventResponse] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
+
+
+class PortalAccessLink(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    identity_tenant_id: UUID = Field(..., description="The id of the organisation in the identity service; the applicant must be its tenant_owner")
 
 
 class ApplicationListItem(BaseModel):
@@ -294,6 +302,7 @@ class ApplicationListItem(BaseModel):
     specialty: str | None = None
     registration_number: str | None = None
     enterprise_id: UUID | None = None
+    portal_access: str | None = None
     submitted_at: datetime | None = None
     reviewed_at: datetime | None = None
 

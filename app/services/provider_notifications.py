@@ -98,6 +98,46 @@ def notify(application_id, what: str, *, access_token: str | None = None) -> Non
     _dispatch(_deliver_status, str(application_id), what, access_token)
 
 
+def _deliver_portal_ready(application_id: str, status: str) -> None:
+    from app.db.database import SessionLocal
+
+    with SessionLocal() as db:
+        app = db.get(PhysicianApplication, UUID(application_id))
+        if app is None:
+            return
+        message = ("Your Enterprise Admin access is ready. Sign out and sign in again to use it." if status == "active" else
+                   "Your Enterprise Admin access has been set up. Accept the invitation sent to your sign-in e-mail if you received one, then sign in.")
+        deliver(db, recipients=[app.user_id], emails=[app.email] if app.email else [], category="provider_portal_access_ready", title="Enterprise Admin access",
+                message=message, application_id=app.id, link=_applicant_link(app.id), key=f"provider_portal_access_ready:{app.id}")    # once, whichever comes first
+
+
+def _deliver_portal_failed(application_id: str, access_token: str | None) -> None:
+    from app.db.database import SessionLocal
+    from app.services.event_notification_service import resolve_platform_admin_user_ids
+
+    with SessionLocal() as db:
+        app = db.get(PhysicianApplication, UUID(application_id))
+        if app is None:
+            return
+        recipients = set(resolve_platform_admin_user_ids(access_token))
+        if app.reviewed_by:                      # without a signed-in token the Super Admin list may be empty; the approver is always told
+            recipients.add(app.reviewed_by)
+        if not recipients:
+            return
+        stamp = app.portal_access_checked_at.isoformat() if app.portal_access_checked_at else ""
+        deliver(db, recipients=sorted(recipients, key=str), emails=[], category="provider_portal_access_failed", title="Provider has no portal access",
+                message="An approved provider could not be given Enterprise Admin access. Open the application and retry.", application_id=app.id,
+                link=settings.PROVIDER_DEEP_LINK_SUPER_ADMIN.replace("{application_id}", str(app.id)), key=f"provider_portal_access_failed:{app.id}:{stamp}")
+
+
+def portal_access_ready(application_id, status: str) -> None:
+    _dispatch(_deliver_portal_ready, str(application_id), status)
+
+
+def portal_access_failed(application_id, *, access_token: str | None = None) -> None:
+    _dispatch(_deliver_portal_failed, str(application_id), access_token)
+
+
 def send_expiry_reminders(db: Session, today: date | None = None) -> dict:
     """Approved and suspended providers whose registration, certification or ID expires within 30 (and again within 7) days."""
     today = today or datetime.utcnow().date()

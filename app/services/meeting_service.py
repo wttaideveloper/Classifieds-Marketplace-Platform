@@ -83,6 +83,11 @@ def _iso(dt: datetime | None) -> str | None:
     return dt.isoformat() + "Z" if dt else None
 
 
+def _aware(dt: datetime | None) -> datetime | None:
+    """Stored times are naive UTC; answers carry the offset so a browser does not read them as local time."""
+    return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
+
+
 def _real_link(value) -> str | None:
     """A stored address, or None when it is empty or the 'protected' placeholder the event API shows in place of a link."""
     text_value = (value or "").strip()
@@ -449,7 +454,7 @@ def target_state(db: Session, t: Target) -> dict:
         "status": "manual" if source == "manual" else (row.status if row else "none"), "meeting_link": link, "link_source": source,
         "passcode": row.passcode if row and source == "generated" else None, "dial_in": row.dial_in if row and source == "generated" else None,
         "last_error": row.last_error if row and row.status == "failed" else None, "attempts": row.attempts if row else 0,
-        "needs_attention": bool(row and row.status == "failed" and not row.manual_link), "generated_at": row.generated_at if row else None,
+        "needs_attention": bool(row and row.status == "failed" and not row.manual_link), "generated_at": _aware(row.generated_at) if row else None,
     }
 
 
@@ -580,8 +585,26 @@ def push_schedule(db: Session, t: Target) -> None:
         provider.update(tokens, row.external_id, t.spec())
         audit(db, "meeting_rescheduled", tenant_id=row.tenant_id, provider=row.provider, resource_type=t.kind, resource_id=t.resource_id, details={"session": t.scope or None})
         db.commit()
+        if row.provider == "google_meet" and _rewrite_hosted_calendar_entry(db, row.external_id) and t.kind != "training_lesson":
+            calendar_changed(t)                   # (a lesson's entries are written right after this anyway)
     except (ProviderError, HTTPException) as exc:
         logger.warning("could not move the %s meeting of %s %s: %s", row.provider, t.kind, t.resource_id, getattr(exc, "message", None) or getattr(exc, "detail", exc))
+
+
+def _rewrite_hosted_calendar_entry(db: Session, external_id: str) -> int:
+    """Moving a Meet meeting writes its own title and description onto the Google event, which may also be the calendar sync's entry: forget what
+    the sync last wrote, so its next run puts the calendar details back."""
+    from app.models.calendar_sync_model import CalendarSyncItem
+
+    try:
+        with db.begin_nested():
+            marked = db.query(CalendarSyncItem).filter(CalendarSyncItem.external_id == external_id, CalendarSyncItem.meeting_hosted.is_(True)).update(
+                {CalendarSyncItem.fingerprint: None}, synchronize_session=False)
+        db.commit()
+        return marked
+    except Exception:
+        logger.exception("could not mark the calendar entry of meeting %s for rewriting", external_id)
+        return 0
 
 
 def remove_generated_row(db: Session, row: MeetingLink, actor: dict | None = None, *, reason: str = "removed", target: Target | None = None) -> None:
@@ -766,6 +789,9 @@ def on_training_status(db: Session, training, previous: str | None, new_status: 
                 row = _row(db, t, create=False)
                 if row is not None:
                     remove_generated_row(db, row, reason="cancelled" if new_status == "cancelled" else "withdrawn", target=t)
+            from app.services import training_live_lessons
+
+            training_live_lessons.remove_all(db, training, "cancelled" if new_status == "cancelled" else "withdrawn")
 
     _safely(db, f"training {getattr(training, 'id', None)} status", run)
 
@@ -777,6 +803,10 @@ def on_training_deleted(db: Session, training) -> None:
                 row = _row(db, training_session_target(training, live), create=False)
                 if row is not None:
                     remove_generated_row(db, row, reason="withdrawn")
+            from app.services import training_live_lessons
+
+            for row in training_live_lessons.rows(db, training.id):
+                remove_generated_row(db, row, reason="withdrawn")
     except Exception:
         logger.exception("meeting clean-up after deleting training %s failed", getattr(training, "id", None))
 
@@ -841,7 +871,34 @@ def customer_training(db: Session, training, email: str | None) -> dict:
     if not enrolment or (enrolment.access_expires_at and enrolment.access_expires_at < _now()):
         raise _err(404, "Meeting not found")
     items = [_customer_item(db, training_session_target(training, live)) for live in sorted(_training_live_sessions(db, training.id), key=lambda s: s.scheduled_at or datetime.max)]
+    items += _customer_lessons(db, training, enrolment_email=email.strip().lower())
+    items.sort(key=lambda item: item["starts_at"] or "9999")
     return {"training_id": str(training.id), "title": training.title, "sessions": items}
+
+
+def _customer_lessons(db: Session, training, *, enrolment_email: str) -> list[dict]:
+    """The curriculum's Live lessons. A lesson that is still locked for this learner (release date, prerequisites) is listed without its link."""
+    from sqlalchemy import func
+
+    from app.models.training_model import TrainingEnrolment, TrainingProgress
+    from app.services import training_live_lessons
+    from app.services.training_service import _lesson_is_accessible
+
+    lessons = training_live_lessons.lessons(training)
+    if not lessons:
+        return []
+    enrolment = db.query(TrainingEnrolment).filter(TrainingEnrolment.training_id == training.id, func.lower(TrainingEnrolment.participant_email) == enrolment_email,
+                                                   TrainingEnrolment.status.in_(TRAINING_ENROLMENT_STATUSES)).first()
+    progress = db.query(TrainingProgress).filter(TrainingProgress.training_id == training.id, func.lower(TrainingProgress.participant_email) == enrolment_email).first()
+    done = {str(x) for x in ((progress.lessons_completed if progress else None) or [])}
+    out = []
+    for lesson in lessons:
+        item = _customer_item(db, training_live_lessons.target(db, training, lesson.id))
+        item["session_id"] = lesson.id
+        if not _lesson_is_accessible(training_live_lessons.lesson_item(training, lesson.id), done, enrolment, training)[0]:
+            item.update(link_ready=False, meeting_link=None, passcode=None, dial_in=None, can_join_now=False)
+        out.append(item)
+    return out
 
 
 # ---------------------------------------------------------------- notifications (best effort, after the change is saved)
@@ -913,11 +970,31 @@ def _target_for_row(db: Session, row: MeetingLink) -> Target | None:
         if event is None or event.is_deleted or event.status != "published":
             return None
         return _row_target(db, event, row)
+    if row.resource_type == "training_lesson":
+        from app.services import training_live_lessons
+
+        training = db.get(Training, row.resource_id)
+        if training is None or training.is_deleted or training.status != "published" or training_live_lessons.find(training, row.scope) is None:
+            return None
+        return training_live_lessons.target(db, training, row.scope)
     live = db.get(TrainingLiveSession, row.resource_id)
     training = db.get(Training, live.training_id) if live is not None else None
     if training is None or training.is_deleted or training.status != "published":
         return None
     return training_session_target(training, live)
+
+
+def calendar_changed(t: Target) -> None:
+    """A meeting was made, changed or removed by hand or by a retry: rewrite the business's calendar entries (runs in the background).
+    Publishing and schedule changes already do this from the event / booking / training services."""
+    from app.services import scheduling_sync
+
+    if "event_id" in t.notify_target:
+        scheduling_sync.event_changed(t.notify_target["event_id"])
+    elif "training_id" in t.notify_target:
+        scheduling_sync.training_changed(t.notify_target["training_id"])
+    elif t.kind in ("service_booking", "service_slot"):
+        scheduling_sync.booking_changed(t.owner.id)
 
 
 def retry_failed(db: Session) -> dict:
@@ -934,6 +1011,7 @@ def retry_failed(db: Session) -> dict:
         try:
             if generate(db, target, force=True, background=True)["status"] == "created":
                 done["created"] += 1
+                calendar_changed(target)
         except HTTPException:
             continue
     return done

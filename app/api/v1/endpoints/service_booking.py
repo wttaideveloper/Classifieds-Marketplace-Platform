@@ -444,6 +444,9 @@ def generate_booking_meeting(request: Request, booking_id: UUID, db: Session = D
     if booking.status not in service_meetings.ACTIVE:
         raise svc._err(409, "NOT_CONFIRMED", "Only a confirmed appointment gets a meeting")
     service_meetings.ensure(db, booking, {"id": str(actor.id)}, force=True)
+    from app.services import scheduling_sync
+
+    scheduling_sync.booking_changed(booking.id)                # the calendar entry gets the link
     db.refresh(booking)
     return service_meetings.staff_state(db, booking)
 
