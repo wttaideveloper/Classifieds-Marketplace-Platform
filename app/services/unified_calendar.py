@@ -338,20 +338,20 @@ def _trainings(db: Session, scope: Scope, start: datetime, end: datetime, tz: Zo
         attendees = _attendees(enrolled, _int(training.capacity), holding)
         status = "cancelled" if training.status == "cancelled" or session_status == "cancelled" else (
             "completed" if session_status in ("completed", "ended") or training.status == "completed" else "scheduled")
-        link = ms._customer_item(db, target)
-        key = f"{training.id}:{session_id}" if target.kind == "training_lesson" else str(session_id)
+        link = ms._customer_item(db, target) if target is not None else {"link_ready": False}
+        key = f"{training.id}:{session_id}" if target is None or target.kind == "training_lesson" else str(session_id)
         out.append({"_start": begins, "id": f"training_session:{key}", "module": "training", "kind": "training_session", "title": title or training.title,
                     "subtitle": training.title, "starts_at": _local(begins, tz), "ends_at": _local(ends, tz), "timezone": str(tz), "source_timezone": training.time_zone,
                     "status": status, "color_key": _color(status, attendees), "delivery_mode": training.delivery_mode, "enterprise_id": training.enterprise_id,
                     "provider_id": instructor_id, "provider_name": instructor_name, "attendees": attendees,
-                    "meeting": {"online": True, "link_ready": bool(link["link_ready"]), "link_source": None}, "service_id": None, "booking_ids": [],
+                    "meeting": {"online": target is not None, "link_ready": bool(link["link_ready"]), "link_source": None}, "service_id": None, "booking_ids": [],
                     "reference": None, "customer_name": None, "payment_status": None, "event_id": None, "session_id": str(session_id), "training_id": training.id,
                     "detail_path": f"/api/v1/trainings/{training.id}"})
     return out
 
 
 def _lesson_sessions(db: Session, scope: Scope, statuses, *, training_id, provider_id) -> list[tuple]:
-    """The curriculum's scheduled Live lessons. A Provider sees the ones they instruct (lesson, else section, else Training instructor)."""
+    """The curriculum's scheduled Live and Venue lessons (a venue one has no meeting target). A Provider sees the ones they instruct (lesson, else section, else Training instructor)."""
     from app.models.training_model import Training
     from app.services import training_live_lessons
 
@@ -364,13 +364,15 @@ def _lesson_sessions(db: Session, scope: Scope, statuses, *, training_id, provid
     wanted = [str(x) for x in (scope.actor.id if scope.provider else None, provider_id) if x]
     out = []
     for training in query.all():
-        for lesson in training_live_lessons.lessons(training):
+        dated = [(lesson, True) for lesson in training_live_lessons.lessons(training)]
+        dated += [(lesson, False) for lesson in training_live_lessons.venue_lessons(training)]
+        for lesson, live in dated:
             if any(str(lesson.instructor_id) != person for person in wanted):
                 continue
             instructor = _as_uuid(lesson.instructor_id)
             out.append((training, lesson.id, lesson.title, lesson.start_utc, lesson.end_utc, instructor,
                         training.instructor_name if instructor == training.instructor_id else None, "scheduled",
-                        training_live_lessons.target(db, training, lesson.id)))
+                        training_live_lessons.target(db, training, lesson.id) if live else None))
     return out
 
 

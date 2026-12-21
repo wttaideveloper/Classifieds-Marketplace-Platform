@@ -80,7 +80,9 @@ booking.
 - 1:1 appointments.
 - Group slots, as one entry with the booked count.
 - Event sessions, or the whole Event when it has no sessions.
-- Training live sessions: standalone ones and the curriculum's scheduled Live lessons (`resource_type: "training_lesson"`).
+- Training sessions: standalone live sessions and the curriculum's scheduled Live and Venue lessons (`resource_type: "training_lesson"`). A Venue lesson
+  needs a date and time; its location is the lesson's `venue` and `address`, else the Training's. It has no meeting.
+- Not the Training's whole period: only dated sessions and lessons (the `.ics` file and the platform calendar do show the period).
 - Never: pending-payment bookings or self-paced Trainings.
 
 **Meeting link:** the business's entry has the link (and passcode) in the description, and as the location when there is no venue. An event session without its
@@ -226,4 +228,4 @@ A shared slot whose only booking moves to another time has its old entry removed
 ## .ics downloads
 Online entries have `LOCATION: Online` (when there is no venue) and a joining instruction. The meeting link and passcode are included only when the caller is
 signed-in staff of the business that owns the listing; a downloaded file can be forwarded, so nobody else gets them. An Event file holds the whole event and each
-session; a Training file holds the whole training and each live session and lesson.
+session; a Training file holds the whole training and each live session, Live lesson and Venue lesson.

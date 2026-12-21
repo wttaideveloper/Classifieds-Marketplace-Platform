@@ -1,7 +1,7 @@
 """The scheduled Live lessons of a Training's curriculum (`sections[].lessons[]` with type "live"), as sessions that can have a meeting, appear in
 calendars and be invited to. They are separate from the older standalone live sessions (table `training_live_sessions`); both are supported.
 
-A lesson counts when it is type "live", not a draft, and has a start time: `scheduled_at`, else an ISO timestamp in `schedule` (the lesson's, else its
+A lesson counts when it is type "live" (or "venue": the same rules, but in person, with no meeting), not a draft, and has a start time: `scheduled_at`, else an ISO timestamp in `schedule` (the lesson's, else its
 section's). A value without an offset is wall-clock time in the Training's `time_zone`. Length: `duration_minutes`, else a numeric `duration`, else 60.
 Instructor: the lesson's `instructor_id`, else the section's, else the Training's.
 
@@ -39,6 +39,7 @@ class Lesson:
     minutes: int
     instructor_id: str | None
     own_link: str | None             # the link saved on the lesson itself (not the Training-wide one)
+    location: str | None = None      # venue lessons: "venue, address", the lesson's own else the Training's
 
     @property
     def end_utc(self) -> datetime:
@@ -80,18 +81,35 @@ def _items(training):
 
 
 def lessons(training) -> list[Lesson]:
+    """The Live lessons: the ones that can have a meeting."""
+    return _scheduled(training, "live")
+
+
+def venue_lessons(training) -> list[Lesson]:
+    """The in-person lessons: calendar entries and invitations with a place, never a meeting."""
+    return _scheduled(training, "venue")
+
+
+def _place(item: dict, training) -> str | None:
+    own = [item.get("venue"), item.get("address")]
+    parts = own if any(own) else [training.venue, training.address]           # never one lesson's room at the Training's address
+    return ", ".join(str(p).strip() for p in parts if p and str(p).strip()) or None
+
+
+def _scheduled(training, kind: str) -> list[Lesson]:
     out = []
     shared = ms._real_link(training.meeting_link)
     for section, item in _items(training):
-        if item.get("type") != "live" or item.get("is_draft"):
+        if item.get("type") != kind or item.get("is_draft"):
             continue
         when = _parse(item.get("scheduled_at")) or _parse(item.get("schedule")) or _parse(section.get("schedule"))
         if when is None:
             continue
         own = ms._real_link(item.get("meeting_link") or item.get("join_url"))
         instructor = item.get("instructor_id") or section.get("instructor_id") or training.instructor_id
-        out.append(Lesson(id=str(item["id"])[:100], title=item.get("title") or "Live lesson", description=item.get("join_meta"), start_utc=ms._utc(when, training),
-                          minutes=_minutes(item), instructor_id=str(instructor) if instructor else None, own_link=None if own == shared else own))
+        out.append(Lesson(id=str(item["id"])[:100], title=item.get("title") or ("Live lesson" if kind == "live" else "Venue lesson"), description=item.get("join_meta"), start_utc=ms._utc(when, training),
+                          minutes=_minutes(item), instructor_id=str(instructor) if instructor else None, own_link=None if own == shared else own,
+                          location=_place(item, training) if kind == "venue" else None))
     return sorted(out, key=lambda lesson: lesson.start_utc)
 
 
@@ -122,6 +140,27 @@ def target(db: Session, training, lesson_id: str) -> ms.Target:
                      start=lambda: current().start_utc if current() else None, end=lambda: current().end_utc if current() else None, virtual=True,
                      eligible=training.status == "published", stored_link=lambda: current().own_link if current() else None, store=store,
                      notify_target={"training_id": training.id}, label="live lesson", not_virtual_message="A live lesson is always virtual")
+
+
+def preset_meeting(db: Session, training, lesson_id: str, provider: str | None, auto_generate: bool | None) -> str | None:
+    """The provider and automatic switch sent with a lesson's own save. Called BEFORE the lesson is committed, so the first meeting is already made
+    with them. "other" = the author supplies the link: nothing is generated. Returns the provider to switch to when a meeting already exists (the
+    caller does that after the commit); 409 when that provider cannot be used, so nothing is saved."""
+    item = lesson_item(training, lesson_id)
+    if (provider is None and auto_generate is None) or item is None or item.get("type") != "live" or ms.training_tenant(training) is None:
+        return None
+    row = ms._row(db, target(db, training, lesson_id))
+    if auto_generate is not None:
+        row.auto_generate = auto_generate
+    if provider == "other":
+        row.auto_generate = False
+    elif provider:
+        if row.external_id:
+            if provider != ms.made_by(db, row):
+                ms.require_usable(db, row.tenant_id, provider)
+                return provider
+        row.provider = provider
+    return None
 
 
 def rows(db: Session, training_id) -> list[MeetingLink]:
@@ -158,9 +197,11 @@ def _reconcile(db: Session, training) -> None:
     current = {lesson.id: lesson for lesson in lessons(training)}
     for scope, row in existing.items():
         if scope not in current:                                          # deleted, unscheduled, made a draft or no longer "live"
-            ms.remove_generated_row(db, row, reason="withdrawn")
-            db.delete(row)
-            db.commit()
+            kept = lesson_item(training, scope) is not None
+            ms.remove_generated_row(db, row, reason="withdrawn", target=target(db, training, scope) if kept else None)
+            if not kept:                                                  # a lesson that still exists keeps its chosen provider and switch
+                db.delete(row)
+                db.commit()
     if ms.training_tenant(training) is None:
         return
     for lesson in current.values():

@@ -149,6 +149,12 @@ Two kinds of live session have meetings:
 - **Instructor:** the lesson's `instructor_id`, else the section's, else the training's.
 - **Automatic creation:** in the background when the training is published, and when a lesson is added or changed on a published training, if automatic
   links are on and a provider is chosen or set as the business default. Past lessons get none. `generate` works as the manual/Retry button.
+- **Choosing the provider with the lesson:** `POST` and `PUT /trainings/{id}/sections/{section_id}/lessons[/{lesson_id}]` take `meeting_provider`
+  (`zoom` / `google_meet` / `teams` / `other`) and `auto_generate`, so the first meeting is already the right one. `other` = you supply `meeting_link`,
+  nothing is generated. Left out: the business default. A provider that is not connected makes no meeting (never another provider's); read
+  `connection_status` from the session. The two fields are not stored on the lesson, and lessons nested inside a Training create/update body ignore them.
+- **Changing the provider** of a lesson, session or event that already has a generated meeting (here or with `PUT /meetings/...`) deletes it and creates
+  one with the new provider: the link changes. 409 if the new provider is not connected, and nothing is changed.
 - The link is written onto the lesson (`meeting_link`, `join_url`). A link the author typed there is treated as pasted and kept.
 - Moving a lesson moves its meeting (same link). Removing the lesson, making it a draft, or unpublishing, suspending, cancelling, archiving or deleting
   the training deletes the generated meeting.

@@ -3,7 +3,7 @@ from enum import Enum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.common_schema import PaginatedResponse, PaginationMeta
 
@@ -636,6 +636,16 @@ class LessonCreate(BaseModel):
     is_mandatory: bool | None = Field(False, description="Mandatory lesson")
     is_downloadable: bool | None = Field(False, description="Allow offline download/caching of this lesson's content_url")
     meeting_link: str | None = Field(None, description="Live-session join link for this lesson (video call URL)")
+    meeting_provider: Literal["zoom", "google_meet", "teams", "other"] | None = Field(
+        None, description="Live lessons: the provider for this lesson's meeting, used from the first one created. 'other' = you supply meeting_link, "
+                          "nothing is generated. Left out: the business default. Changing it replaces an existing meeting (409 when not connected). "
+                          "Not stored on the lesson: read it from GET /meetings/trainings/{id}/sessions/{lesson_id}")
+    auto_generate: bool | None = Field(None, description="Live lessons: create the meeting automatically. Left out: unchanged (on by default)")
+
+    @field_validator("meeting_provider", mode="before")
+    @classmethod
+    def _no_provider(cls, value):
+        return value or None                        # an empty choice in a form is "no choice", not an error
     join_meta: str | None = Field(None, description="Join instructions for a live lesson, e.g. 'Opens 10 min before · muted on join'")
     thumbnail_url: str | None = Field(None, description="Thumbnail image URL shown on the lesson card")
     venue: str | None = Field(None, description="In-person venue name for this specific lesson (e.g. 'Restwell Studio · Room B')")

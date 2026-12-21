@@ -273,7 +273,7 @@ def normalize_authoring(payload, existing=None):
     return data
 
 
-def save_builder_curriculum(db, training, section_id, item_id=None):
+def save_builder_curriculum(db, training, section_id, item_id=None, *, after_commit=None):
     """Persist inline builder assessments/tasks with the same full-write contract."""
     from sqlalchemy.orm.attributes import flag_modified
 
@@ -287,6 +287,9 @@ def save_builder_curriculum(db, training, section_id, item_id=None):
             flag_modified(training, key)
     db.commit()
     db.refresh(training)
+    if after_commit is not None:                           # before the background sync, so the two never work on one meeting at once
+        after_commit()
+        db.refresh(training)
     from app.services import scheduling_sync
 
     scheduling_sync.training_changed(training.id)          # Live lessons: their meetings, calendar entries and invitations

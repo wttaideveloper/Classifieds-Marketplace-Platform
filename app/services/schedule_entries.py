@@ -219,7 +219,8 @@ def event_entries(db: Session, event) -> list[Entry]:
 # ---------------------------------------------------------------- trainings
 
 def training_entries(db: Session, training) -> list[Entry]:
-    """One entry per scheduled Live session: the curriculum's Live lessons and the standalone live sessions. A purely self-paced Training has none."""
+    """One entry per scheduled session: the curriculum's Live and Venue lessons and the standalone live sessions. A purely self-paced Training has
+    none, and there is no entry for the Training's whole period."""
     from app.models.training_model import TrainingEnrolment, TrainingLiveSession
     from app.services import meeting_service as ms
     from app.services import training_live_lessons
@@ -238,11 +239,11 @@ def training_entries(db: Session, training) -> list[Entry]:
         return f"{training.title}: {name}" if name and name != training.title else (training.title or "Training session")
 
     def entry(kind, resource_id, scope, title, begins, ends, active, uid, target, place, meeting_ref) -> Entry:
-        link, passcode = _meeting_of(db, target)
+        link, passcode = _meeting_of(db, target) if target is not None else (None, None)          # in person: no meeting
         return Entry(resource_type=kind, resource_id=resource_id, scope=scope, tenant_id=tenant, title=title, start_utc=begins, end_utc=ends, active=active, uid=uid,
                      location=place, organizer_name=training.instructor_name, label=title, time_zone=training.time_zone, meeting_ref=meeting_ref,
                      merchant_location=place or link, merchant_description="\n".join([enrolled] + _meeting_lines(link, passcode)),
-                     customer_description=_join_note(True, "course"), attendees=learners)
+                     customer_description=_join_note(target is not None, "course"), attendees=learners)
 
     out = []
     for live in lives:
@@ -262,6 +263,9 @@ def training_entries(db: Session, training) -> list[Entry]:
         out.append(entry("training_lesson", training.id, lesson.id, title, lesson.start_utc, lesson.end_utc, active_training,
                          f"training-lesson-{training.id}-{lesson.id}@invigorate", training_live_lessons.target(db, training, lesson.id), None,
                          ("training_lesson", training.id, lesson.id)))
+    for lesson in training_live_lessons.venue_lessons(training):
+        out.append(entry("training_lesson", training.id, lesson.id, titled(lesson.title), lesson.start_utc, lesson.end_utc, active_training,
+                         f"training-lesson-{training.id}-{lesson.id}@invigorate", None, lesson.location, None))
     out += _removed_lessons(db, training, {e.scope for e in out if e.resource_type == "training_lesson"}, tenant, learners)
     return out
 

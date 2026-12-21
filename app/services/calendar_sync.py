@@ -443,7 +443,8 @@ def resync_upcoming(db: Session, tenant_id, days: int = 60) -> dict:
     standalone = {tid for (tid,) in db.query(TrainingLiveSession.training_id).filter(TrainingLiveSession.scheduled_at >= now - timedelta(days=1)).distinct().all()}
     for training in db.query(Training).filter(or_(Training.tenant_id == tenant_id, Training.enterprise_id.in_(ents or [UUID(int=0)])), Training.status == "published",
                                               Training.is_deleted.is_(False)).all():
-        if training.id in standalone or any(lesson.end_utc >= now for lesson in training_live_lessons.lessons(training)):
+        dated = training_live_lessons.lessons(training) + training_live_lessons.venue_lessons(training)
+        if training.id in standalone or any(lesson.end_utc >= now for lesson in dated):
             rewrite("training", training.id)
     return totals
 

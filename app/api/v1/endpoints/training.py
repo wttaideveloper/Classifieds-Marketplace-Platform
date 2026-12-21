@@ -386,6 +386,23 @@ def reorder_modules(training_id: UUID, payload: SectionReorderRequest, db: Sessi
 def reorder_lessons(training_id: UUID, section_id: str, payload: LessonReorderRequest, db: Session = Depends(get_db), current_user: dict = Depends(require_training_manager)):
     return reorder_lessons_service(db, training_id, section_id, payload)
 
+def _meeting_choice(data: dict) -> tuple:
+    """Taken out of the lesson: meeting settings are kept with the meeting, not in the curriculum learners read."""
+    return data.pop("meeting_provider", None), data.pop("auto_generate", None)
+
+
+def _save_lesson(db: Session, training, section_id: str, lesson_id: str, choice: tuple, user: dict):
+    from app.services import meeting_service as ms
+    from app.services import training_live_lessons
+
+    switch = training_live_lessons.preset_meeting(db, training, lesson_id, *choice)
+    after = None
+    if switch:
+        def after():
+            ms.save_settings(db, user, training_live_lessons.target(db, training, lesson_id), {"provider"}, switch, None, None)
+    return save_builder_curriculum(db, training, section_id, lesson_id, after_commit=after)
+
+
 @router.post("/{training_id}/sections/{section_id}/lessons", status_code=201)
 def add_lesson(training_id: UUID, section_id: str, payload: LessonCreate, db: Session = Depends(get_db), current_user: dict = Depends(require_training_manager)):
     from app.repository.training_repo import get_training_by_id
@@ -402,9 +419,10 @@ def add_lesson(training_id: UUID, section_id: str, payload: LessonCreate, db: Se
         if s.get("id")==section_id:
             lessons = s.get("lessons", [])
             new = {"id": str(uuid.uuid4()), **payload.model_dump(mode="json")}
+            choice = _meeting_choice(new)
             lessons.append(new)
             s["lessons"] = lessons
-            return save_builder_curriculum(db, obj, section_id, new["id"])
+            return _save_lesson(db, obj, section_id, new["id"], choice, current_user)
     from fastapi import HTTPException; raise HTTPException(404, "Section not found")
 
 @router.put("/{training_id}/sections/{section_id}/lessons/{lesson_id}")
@@ -417,8 +435,10 @@ def update_lesson(training_id: UUID, section_id: str, lesson_id: str, payload: L
         if s.get("id")==section_id:
             for ls in s.get("lessons", []):
                 if ls.get("id")==lesson_id:
-                    ls.update(payload.model_dump(exclude_unset=True, mode="json"))
-                    return save_builder_curriculum(db, obj, section_id, lesson_id)
+                    changes = payload.model_dump(exclude_unset=True, mode="json")
+                    choice = _meeting_choice(changes)
+                    ls.update(changes)
+                    return _save_lesson(db, obj, section_id, lesson_id, choice, current_user)
     from fastapi import HTTPException; raise HTTPException(404, "Lesson not found")
 
 @router.delete("/{training_id}/sections/{section_id}/lessons/{lesson_id}")
@@ -1150,7 +1170,7 @@ def list_live(request: Request, training_id: UUID, db: Session = Depends(get_db)
     return _redacted(request, db, current_user, training_id, get_live_sessions_service(db, training_id))
 
 @router.get("/{training_id}/calendar.ics", summary="Calendar integration — add-to-calendar ICS",
-            description="The Training and every scheduled Live session (curriculum Live lessons and standalone live sessions), in UTC. Online entries carry the "
+            description="The Training and every scheduled session (curriculum Live and Venue lessons and standalone live sessions), in UTC. Online entries carry the "
                         "joining instruction; meeting links are included only for the signed-in business that owns the Training.")
 def calendar_ics(request: Request, training_id: UUID, db: Session=Depends(get_db), current_user: dict | None = Depends(get_optional_current_user)):
     from fastapi import HTTPException
@@ -1198,11 +1218,15 @@ def calendar_ics(request: Request, training_id: UUID, db: Session=Depends(get_db
             sess.append(as_session(lesson.id, lesson.title, lesson.start_utc, lesson.minutes))
             if owner:
                 meetings[lesson.id] = _meeting_of(db, training_live_lessons.target(db, obj, lesson.id))
+    online_sessions = len(sess)
+    if owner or obj.status in ("published", "completed"):
+        for lesson in training_live_lessons.venue_lessons(obj):
+            sess.append({**as_session(lesson.id, lesson.title, lesson.start_utc, lesson.minutes), "location": lesson.location, "in_person": True})
     sess.sort(key=lambda s: (s["session_date"], s["start_time"]))
     # map training to event-like for ICS generation
     class _E: pass
     e=_E(); e.id=obj.id; e.title=obj.title; e.description=obj.description or ""; e.start_date=obj.start_date; e.end_date=obj.end_date; e.venue=obj.venue if obj.delivery_mode in ("physical", "hybrid") else None
-    e.sessions=[]; e.time_zone=obj.time_zone; e.delivery_mode="online" if obj.delivery_mode in ("online", "hybrid") or sess else obj.delivery_mode
+    e.sessions=[]; e.time_zone=obj.time_zone; e.delivery_mode="online" if obj.delivery_mode in ("online", "hybrid") or online_sessions else obj.delivery_mode
     ics=event_to_ics(e, sess, meetings=meetings or None, thing="course")
     return PlainTextResponse(content=ics, media_type="text/calendar", headers={"Content-Disposition": f"attachment; filename=training_{training_id}.ics"})
 

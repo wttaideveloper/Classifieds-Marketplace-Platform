@@ -458,15 +458,35 @@ def target_state(db: Session, t: Target) -> dict:
     }
 
 
+def made_by(db: Session, row: MeetingLink) -> str | None:
+    """The provider whose account created the meeting (the row's `provider` is only what was chosen)."""
+    conn = db.get(MeetingConnection, row.connection_id) if row.connection_id else None
+    return conn.provider if conn is not None else row.provider
+
+
+def require_usable(db: Session, tenant_id, key: str) -> None:
+    """409 unless the business can create a meeting with this provider now."""
+    _check_provider_key(key)
+    if not platform_enabled(db, key):
+        raise _err(409, f"{LABELS[key]} is switched off for the platform. Choose another provider or paste a link")
+    conn = _connection(db, tenant_id, key)
+    if conn is None or conn.status != "connected":
+        raise _err(409, f"Connect {LABELS[key]} first" if conn is None else f"Reconnect {LABELS[key]} first")
+
+
 def save_settings(db: Session, user: dict, t: Target, fields_set: set, provider, auto_generate, manual_link) -> dict:
     if not t.virtual:
         raise _err(422, f"{t.not_virtual_message}. Set its delivery mode to online or hybrid first" if t.kind != KIND_TRAINING_SESSION else t.not_virtual_message)
     row = _row(db, t)
     _adopt(row, t)
     actor = _uuid(user.get("id"))
+    replace = False
     if "provider" in fields_set:
         if provider is not None:
             _check_provider_key(provider)
+            replace = bool(row.external_id) and provider != made_by(db, row)     # another provider: its meeting takes the old one's place
+            if replace:
+                require_usable(db, t.tenant_id, provider)                        # before anything changes: never left with no meeting
         row.provider = provider
     if "auto_generate" in fields_set and auto_generate is not None:
         row.auto_generate = bool(auto_generate)
@@ -483,6 +503,10 @@ def save_settings(db: Session, user: dict, t: Target, fields_set: set, provider,
     db.commit()
     if changed_link:
         _dispatch(_notify_participants, t.kind, t.notify_target, "meeting_link_changed", "The meeting link changed", f"The meeting link for {t.title} was updated. Open it to see the new link.")
+    if replace:
+        remove_generated_row(db, row, user, reason="replaced", target=t)
+        if t.eligible:
+            generate(db, t, user, force=True)
     return target_state(db, t)
 
 

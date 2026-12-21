@@ -116,7 +116,7 @@ def event_to_ics(event, sessions: list | None = None, *, meetings: dict | None =
         except Exception:
             continue
         loc = _escape(s.get("location")) or location
-        extra, slink = access(str(sid))
+        extra, slink = ([], None) if s.get("in_person") else access(str(sid))          # a class in a room has nothing to join
         sdesc = "\\n".join(x for x in (sdesc, *extra) if x)
         lines += [
             "BEGIN:VEVENT",
