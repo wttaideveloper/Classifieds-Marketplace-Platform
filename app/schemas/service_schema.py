@@ -382,6 +382,7 @@ class ServiceListItemResponse(ServiceResponse):
         description="Mean of the approved review ratings, 0 when there are none (check reviews_count).",
     )
     reviews_count: int = Field(0, description="Number of approved reviews.")
+    is_wishlisted: bool = Field(False, description="True while the signed-in caller has saved this service to their wishlist. Always false for an anonymous request.")
 
 
 class ServiceDetailResponse(ServiceResponse):
@@ -429,6 +430,21 @@ class ServiceDetailResponse(ServiceResponse):
         description="Mean of the approved review ratings, 0 when there are none (check reviews_count).",
     )
     reviews_count: int = Field(0, description="Number of approved reviews of this service.")
+    is_wishlisted: bool = Field(False, description="True while the signed-in caller has saved this service to their wishlist. Always false for an anonymous request.")
+
+
+class ServiceWishlistItemResponse(BaseModel):
+    id: str = Field(..., description="The wishlist entry id.")
+    service_id: str
+    title: str | None = None
+    primary_image: str | None = Field(None, description="The service's first picture; null when it has none.")
+    price: str | None = Field(None, description="Text, like the event and training wishlists, for example \"49.99\". The service APIs return it as a number.")
+    currency: str | None = None
+    average_rating: float | None = Field(None, description="Mean of the approved reviews, 2 decimals. null when there are none.")
+    reviews_count: int = 0
+    added_at: str = Field(..., description="When it was saved, UTC with a Z.")
+    enterprise_name: str | None = None
+    status: str | None = Field(None, description="The service's own status (active, draft, inactive ...). A deleted service is not listed.")
 
 
 class ServicePaginatedResponse(PaginatedResponse[ServiceListItemResponse]):

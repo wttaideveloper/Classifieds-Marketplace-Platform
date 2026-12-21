@@ -1,8 +1,8 @@
 from uuid import UUID
-from app.core.catalog_access import get_catalog_access, require_catalog_writer, require_review_moderator
+from app.core.catalog_access import get_catalog_access, get_optional_catalog_user, require_catalog_writer, require_review_moderator
 from app.core.dependencies import extract_access_token, get_current_user, get_optional_current_user
 
-from fastapi import APIRouter, Body, Depends, Path, Query, Request, status
+from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
@@ -17,7 +17,9 @@ from app.schemas.service_schema import (
     ServiceReviewModerateRequest,
     ServiceReviewResponse,
     ServiceUpdate,
+    ServiceWishlistItemResponse,
 )
+from app.services import catalog_wishlist_service
 from app.services.review_common import ListOptions, review_list_params
 from app.services.service_service import (
     create_service_review_service,
@@ -67,6 +69,7 @@ def get_services(
     page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
     db: Session = Depends(get_db),
     access=Depends(get_catalog_access),
+    user=Depends(get_optional_catalog_user),
 ):
     return get_services_service(
         db,
@@ -79,6 +82,7 @@ def get_services(
         page=page,
         page_size=page_size,
         access=access,
+        user=user,
     )
 
 
@@ -92,8 +96,9 @@ def get_service(
     service_id: UUID = Path(..., description="Unique identifier of the service"),
     db: Session = Depends(get_db),
     access=Depends(get_catalog_access),
+    user=Depends(get_optional_catalog_user),
 ):
-    return get_service_service(db, service_id, access=access)
+    return get_service_service(db, service_id, access=access, user=user)
 
 
 @router.put(
@@ -123,6 +128,40 @@ def delete_service(
 ):
     delete_service_service(db, service_id, access=access)
     return {"message": "Service marked inactive successfully"}
+
+
+@router.get(
+    "/my/wishlist",
+    response_model=list[ServiceWishlistItemResponse],
+    summary="My wishlist - services I saved",
+    description="Newest saved first. A deleted service is not listed.",
+)
+def my_service_wishlist(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    return catalog_wishlist_service.list_wishlist(db, "service", current_user)
+
+
+@router.post(
+    "/{service_id}/wishlist",
+    response_model=ServiceWishlistItemResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Save service to my wishlist",
+    description="201 the first time, 200 with the same body when it was already saved. 404 for a missing or deleted service. No body needed.",
+)
+def add_service_wishlist(response: Response, service_id: UUID = Path(..., description="Service ID"), db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    item, created = catalog_wishlist_service.add_wishlist(db, "service", current_user, service_id)
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return item
+
+
+@router.delete(
+    "/{service_id}/wishlist",
+    summary="Remove service from my wishlist",
+    description="Always 200 `{\"ok\": true, \"is_wishlisted\": false}`, also when the service was not saved.",
+)
+def remove_service_wishlist(service_id: UUID = Path(..., description="Service ID"), db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    catalog_wishlist_service.remove_wishlist(db, "service", current_user, service_id)
+    return {"ok": True, "is_wishlisted": False}
 
 
 @router.post(

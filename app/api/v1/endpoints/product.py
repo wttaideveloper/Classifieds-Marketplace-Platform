@@ -1,10 +1,10 @@
 from uuid import UUID
-from app.core.catalog_access import get_catalog_access, require_catalog_writer, require_review_moderator
+from app.core.catalog_access import get_catalog_access, get_optional_catalog_user, require_catalog_writer, require_review_moderator
 from app.core.dependencies import extract_access_token, get_current_user, get_optional_current_user
 
 from typing import Literal
 
-from fastapi import APIRouter, Body, Depends, File, Path, Query, Request, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Path, Query, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -24,7 +24,9 @@ from app.schemas.product_schema import (
     ProductReviewModerateRequest,
     ProductReviewResponse,
     ProductUpdate,
+    ProductWishlistItemResponse,
 )
+from app.services import catalog_wishlist_service
 from app.services.review_common import ListOptions, review_list_params
 from app.services.product_service import (
     create_product_review_service,
@@ -121,6 +123,7 @@ def get_products(
     ship_country: str | None = Depends(buyer_country),
     db: Session = Depends(get_db),
     access=Depends(get_catalog_access),
+    user=Depends(get_optional_catalog_user),
 ):
     return get_products_service(
         db,
@@ -135,6 +138,7 @@ def get_products(
         access=access,
         ship_country=ship_country,
         display_currency=display_currency,
+        user=user,
     )
 
 
@@ -150,8 +154,9 @@ def get_product(
     ship_country: str | None = Depends(buyer_country),
     db: Session = Depends(get_db),
     access=Depends(get_catalog_access),
+    user=Depends(get_optional_catalog_user),
 ):
-    return get_product_service(db, product_id, access=access, ship_country=ship_country, display_currency=display_currency)
+    return get_product_service(db, product_id, access=access, ship_country=ship_country, display_currency=display_currency, user=user)
 
 
 @router.put(
@@ -181,6 +186,40 @@ def delete_product(
 ):
     delete_product_service(db, product_id, access=access)
     return {"message": "Product marked inactive successfully"}
+
+
+@router.get(
+    "/my/wishlist",
+    response_model=list[ProductWishlistItemResponse],
+    summary="My wishlist - products I saved",
+    description="Newest saved first. A deleted product is not listed.",
+)
+def my_product_wishlist(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    return catalog_wishlist_service.list_wishlist(db, "product", current_user)
+
+
+@router.post(
+    "/{product_id}/wishlist",
+    response_model=ProductWishlistItemResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Save product to my wishlist",
+    description="201 the first time, 200 with the same body when it was already saved. 404 for a missing or deleted product. No body needed.",
+)
+def add_product_wishlist(response: Response, product_id: UUID = Path(..., description="Product ID"), db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    item, created = catalog_wishlist_service.add_wishlist(db, "product", current_user, product_id)
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return item
+
+
+@router.delete(
+    "/{product_id}/wishlist",
+    summary="Remove product from my wishlist",
+    description="Always 200 `{\"ok\": true, \"is_wishlisted\": false}`, also when the product was not saved.",
+)
+def remove_product_wishlist(product_id: UUID = Path(..., description="Product ID"), db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+    catalog_wishlist_service.remove_wishlist(db, "product", current_user, product_id)
+    return {"ok": True, "is_wishlisted": False}
 
 
 @router.post(

@@ -17,7 +17,7 @@ from app.schemas.enterprise_schema import EnterpriseListItemResponse, Enterprise
 from app.schemas.event_schema import EventListItemResponse, EventPaginatedResponse
 from app.schemas.product_schema import ProductListItemResponse, ProductPaginatedResponse
 from app.schemas.service_schema import ServiceListItemResponse, ServicePaginatedResponse
-from app.services import catalog_reviews, product_availability
+from app.services import catalog_reviews, catalog_wishlist_service, product_availability
 from app.services.response_mappers import (
     map_enterprise_list_item,
     map_event_list_item,
@@ -99,6 +99,7 @@ def search_products_service(
     page_size: int = 20,
     ship_country: str | None = None,
     display_currency: str | None = None,
+    user: dict | None = None,
 ) -> ProductPaginatedResponse:
     db_query = (
         db.query(Product)
@@ -137,7 +138,7 @@ def search_products_service(
     stats = catalog_reviews.approved_stats(db, "product", [item.id for item in items])
     cards = [ProductListItemResponse.model_validate(_with_review_stats(map_product_list_item(item), stats.get(item.id))) for item in items]
     return ProductPaginatedResponse(
-        items=product_availability.for_buyer(db, cards, country=ship_country, display_currency=display_currency),
+        items=product_availability.for_buyer(db, catalog_wishlist_service.mark_wishlisted(db, "product", user, cards), country=ship_country, display_currency=display_currency),
         pagination=build_pagination_meta(total, page, page_size),
     )
 
@@ -159,6 +160,7 @@ def search_services_service(
     status_filter: str | None = None,
     page: int = 1,
     page_size: int = 20,
+    user: dict | None = None,
 ) -> ServicePaginatedResponse:
     db_query = (
         db.query(Service)
@@ -195,11 +197,9 @@ def search_services_service(
     db_query = db_query.order_by(Service.created_at.desc())
     items, total = paginate_query(db_query, page, page_size)
     stats = catalog_reviews.approved_stats(db, "service", [item.id for item in items])
+    cards = [ServiceListItemResponse.model_validate(_with_review_stats(map_service_list_item(item), stats.get(item.id))) for item in items]
     return ServicePaginatedResponse(
-        items=[
-            ServiceListItemResponse.model_validate(_with_review_stats(map_service_list_item(item), stats.get(item.id)))
-            for item in items
-        ],
+        items=catalog_wishlist_service.mark_wishlisted(db, "service", user, cards),
         pagination=build_pagination_meta(total, page, page_size),
     )
 

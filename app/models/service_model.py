@@ -11,6 +11,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
@@ -137,3 +138,16 @@ class ServiceReview(Base):
     __table_args__ = (
         Index("ix_service_reviews_service_user", "service_id", "user_id", unique=True),
     )
+
+
+class ServiceWishlistItem(Base):
+    """A service a signed-in user saved for later (same pattern as EventWishlistItem)."""
+
+    __tablename__ = "service_wishlist_items"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    service_id = Column(UUID(as_uuid=True), ForeignKey("services.id", ondelete="CASCADE"), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (UniqueConstraint("user_id", "service_id", name="uq_service_wishlist_user_service"),)

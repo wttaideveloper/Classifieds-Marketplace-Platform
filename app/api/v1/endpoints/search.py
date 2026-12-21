@@ -76,9 +76,11 @@ def search_products(
     display_currency: str | None = Query(None, min_length=3, max_length=3, description="Also return each price converted to this currency (display_price)."),
     ship_country: str | None = Depends(buyer_country),
     db: Session = Depends(get_db),
+    current_user: dict | None = Depends(get_optional_current_user),
 ):
     return search_products_service(
         db,
+        user=current_user,
         ship_country=ship_country,
         display_currency=display_currency,
         query=query,
@@ -107,9 +109,11 @@ def search_services(
     page: int = Query(DEFAULT_PAGE, ge=1),
     page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
     db: Session = Depends(get_db),
+    current_user: dict | None = Depends(get_optional_current_user),
 ):
     return search_services_service(
         db,
+        user=current_user,
         query=query,
         tenant_id=tenant_id,
         enterprise_id=enterprise_id,

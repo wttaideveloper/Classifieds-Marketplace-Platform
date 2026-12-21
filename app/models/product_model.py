@@ -11,6 +11,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
@@ -133,3 +134,16 @@ class ProductReview(Base):
     __table_args__ = (
         Index("ix_product_reviews_product_user", "product_id", "user_id", unique=True),
     )
+
+
+class ProductWishlistItem(Base):
+    """A product a signed-in user saved for later (same pattern as EventWishlistItem)."""
+
+    __tablename__ = "product_wishlist_items"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    product_id = Column(UUID(as_uuid=True), ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (UniqueConstraint("user_id", "product_id", name="uq_product_wishlist_user_product"),)

@@ -14,7 +14,7 @@ from app.repository.product_repo import (
     update_product,
 )
 from app.repository.query_utils import build_pagination_meta
-from app.services import catalog_reviews, currency_service, product_availability
+from app.services import catalog_reviews, catalog_wishlist_service, currency_service, product_availability
 from app.schemas.product_schema import (
     ProductDetailResponse,
     ProductListItemResponse,
@@ -93,6 +93,7 @@ def get_products_service(
     access=None,
     ship_country: str | None = None,
     display_currency: str | None = None,
+    user: dict | None = None,
 ) -> ProductPaginatedResponse:
     items, total = get_products(
         db,
@@ -110,12 +111,12 @@ def get_products_service(
     stats = catalog_reviews.approved_stats(db, "product", [product.id for product in items])
     cards = [ProductListItemResponse.model_validate(_with_review_stats(map_product_list_item(product), stats.get(product.id))) for product in items]
     return ProductPaginatedResponse(
-        items=product_availability.for_buyer(db, cards, country=ship_country, display_currency=display_currency),
+        items=product_availability.for_buyer(db, catalog_wishlist_service.mark_wishlisted(db, "product", user, cards), country=ship_country, display_currency=display_currency),
         pagination=build_pagination_meta(total, page, page_size),
     )
 
 
-def get_product_service(db: Session, product_id: UUID, *, access=None, ship_country: str | None = None, display_currency: str | None = None) -> ProductDetailResponse:
+def get_product_service(db: Session, product_id: UUID, *, access=None, ship_country: str | None = None, display_currency: str | None = None, user: dict | None = None) -> ProductDetailResponse:
     product = get_product_by_id(db, product_id, access=access)
     if not product:
         raise HTTPException(
@@ -124,6 +125,7 @@ def get_product_service(db: Session, product_id: UUID, *, access=None, ship_coun
         )
 
     detail = ProductDetailResponse.model_validate(map_product_detail(product, db))
+    catalog_wishlist_service.mark_wishlisted(db, "product", user, [detail])
     return product_availability.for_buyer(db, [detail], country=ship_country, display_currency=display_currency)[0]
 
 

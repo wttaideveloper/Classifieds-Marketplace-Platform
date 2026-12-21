@@ -327,6 +327,7 @@ class ProductListItemResponse(ProductResponse):
         "One-time",
         description="Display listing type, e.g. Subscription or One-time.",
     )
+    is_wishlisted: bool = Field(False, description="True while the signed-in caller has saved this product to their wishlist. Always false for an anonymous request.")
 
 
 class ProductDetailResponse(ProductResponse):
@@ -372,6 +373,21 @@ class ProductDetailResponse(ProductResponse):
         description="Latest approved reviews of this product (up to 20), newest first.",
     )
     reviews_count: int = Field(0, description="Number of approved reviews of this product.")
+    is_wishlisted: bool = Field(False, description="True while the signed-in caller has saved this product to their wishlist. Always false for an anonymous request.")
+
+
+class ProductWishlistItemResponse(BaseModel):
+    id: str = Field(..., description="The wishlist entry id.")
+    product_id: str
+    title: str | None = None
+    primary_image: str | None = Field(None, description="The product's first picture; null when it has none.")
+    price: str | None = Field(None, description="Text, like the event and training wishlists, for example \"49.99\". The product APIs return it as a number.")
+    currency: str | None = None
+    average_rating: float | None = Field(None, description="Mean of the approved reviews, 2 decimals. null when there are none.")
+    reviews_count: int = 0
+    added_at: str = Field(..., description="When it was saved, UTC with a Z.")
+    enterprise_name: str | None = None
+    status: str | None = Field(None, description="The product's own status (active, draft, inactive ...). A deleted product is not listed.")
 
 
 class ProductPaginatedResponse(PaginatedResponse[ProductListItemResponse]):

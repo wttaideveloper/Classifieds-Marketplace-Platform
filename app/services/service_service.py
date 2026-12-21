@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.models.enterprise_model import Enterprise
 from app.models.location_model import EnterpriseLocation
 from app.repository.query_utils import build_pagination_meta
-from app.services import catalog_reviews, currency_service
+from app.services import catalog_reviews, catalog_wishlist_service, currency_service
 from app.repository.service_repo import (
     create_service,
     delete_service,
@@ -89,6 +89,7 @@ def get_services_service(
     page: int = 1,
     page_size: int = 20,
     access=None,
+    user: dict | None = None,
 ) -> ServicePaginatedResponse:
     items, total = get_services(
         db,
@@ -103,16 +104,14 @@ def get_services_service(
         access=access,
     )
     stats = catalog_reviews.approved_stats(db, "service", [service.id for service in items])
+    cards = [ServiceListItemResponse.model_validate(_with_review_stats(map_service_list_item(service), stats.get(service.id))) for service in items]
     return ServicePaginatedResponse(
-        items=[
-            ServiceListItemResponse.model_validate(_with_review_stats(map_service_list_item(service), stats.get(service.id)))
-            for service in items
-        ],
+        items=catalog_wishlist_service.mark_wishlisted(db, "service", user, cards),
         pagination=build_pagination_meta(total, page, page_size),
     )
 
 
-def get_service_service(db: Session, service_id: UUID, *, access=None) -> ServiceDetailResponse:
+def get_service_service(db: Session, service_id: UUID, *, access=None, user: dict | None = None) -> ServiceDetailResponse:
     service = get_service_by_id(db, service_id, access=access)
     if not service:
         raise HTTPException(
@@ -120,7 +119,8 @@ def get_service_service(db: Session, service_id: UUID, *, access=None) -> Servic
             detail="Service not found",
         )
 
-    return ServiceDetailResponse.model_validate(map_service_detail(service, db))
+    detail = ServiceDetailResponse.model_validate(map_service_detail(service, db))
+    return catalog_wishlist_service.mark_wishlisted(db, "service", user, [detail])[0]
 
 
 def update_service_service(db: Session, service_id: UUID, update_data, *, access=None):
