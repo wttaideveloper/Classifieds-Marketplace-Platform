@@ -31,6 +31,7 @@ from app.schemas.physician_schema import (
     PersonalIdTypes,
     ProfessionIn,
     ProfessionResponse,
+    ProviderAuditPage,
     VerificationCheck,
     VerificationFee,
     VerificationFeeSettings,
@@ -42,6 +43,7 @@ from app.schemas.physician_schema import (
     ReviewNote,
     ReviewReason,
 )
+from app.services import provider_audit
 from app.services import physician_consultations as consultations
 from app.services import provider_portal_access
 from app.services import personal_id, provider_directory, provider_documents, provider_professions, provider_verification, provider_verification_fee
@@ -261,22 +263,31 @@ def verify(application_id: UUID, body: VerifyBody = Body(...), db: Session = Dep
 
 @router.post("/applications/{application_id}/request-changes", response_model=ApplicationResponse, summary="Send it back to the physician with a reason (Super Admin)")
 def request_changes(application_id: UUID, body: ReviewReason = Body(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
-    return _respond(db, svc.request_changes(db, user, application_id, body.reason))
+    return _respond(db, svc.request_changes(db, user, application_id, body.reason, body.notification_reason))
 
 
 @router.post("/applications/{application_id}/reject", response_model=ApplicationResponse, summary="Reject with a reason (Super Admin)")
 def reject(application_id: UUID, body: ReviewReason = Body(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
-    return _respond(db, svc.reject(db, user, application_id, body.reason))
+    return _respond(db, svc.reject(db, user, application_id, body.reason, body.notification_reason))
 
 
 @router.post("/applications/{application_id}/suspend", response_model=ApplicationResponse, summary="Suspend an approved physician: no new bookings (Super Admin)")
 def suspend(application_id: UUID, body: ReviewReason = Body(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
-    return _respond(db, svc.suspend(db, user, application_id, body.reason))
+    return _respond(db, svc.suspend(db, user, application_id, body.reason, body.notification_reason))
 
 
 @router.post("/applications/{application_id}/reinstate", response_model=ApplicationResponse, summary="Reinstate a suspended physician (Super Admin)")
 def reinstate(application_id: UUID, body: ReviewNote = Body(default_factory=ReviewNote), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     return _respond(db, svc.reinstate(db, user, application_id, body.note))
+
+
+@router.get("/applications/{application_id}/audit", response_model=ProviderAuditPage, summary="The application's audit trail (Super Admin)",
+            description="Decisions, document views and downloads, verification-fee payment events and notification attempts, newest first. Read only.")
+def audit_trail(application_id: UUID, source: Literal["application", "document", "payment", "notification"] | None = Query(None),
+                page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    if user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Only a Super Admin can read the audit trail")
+    return provider_audit.timeline(db, svc.get_application(db, application_id), source=source, page=page, page_size=page_size)
 
 
 # ---------------------------------------------------------------- advisory checks (Super Admin)

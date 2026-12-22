@@ -28,6 +28,10 @@ country, nothing is hidden. Sellers and Super Admins always see their whole cata
 
 The server does not look up IP addresses itself: either the CDN header or the app has to supply the country.
 
+**Current country (2026-12-22).** `GET /auth/session` returns `data.current_country` (two letters or null) and `data.current_country_source`:
+`ip` = the CDN's country for this request (needs `GEO_COUNTRY_HEADER`), `client` = the `X-Country-Code` the app sent, null = unknown. It is never the
+country the account was created in. The countries for dropdowns: `GET /commerce/countries` (public). The currencies: `GET /currencies`.
+
 ## Prices in the buyer's currency
 
 Add `?display_currency=USD`. Each product also returns `display_price`, `display_sale_price` and `display_currency`, converted with

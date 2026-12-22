@@ -113,6 +113,11 @@ def resolve_platform_admin_user_ids(access_token: str | None = None) -> list[UUI
     return sorted(recipients, key=str)
 
 
+def resolve_platform_admin_emails(access_token: str | None = None) -> list[str]:
+    """E-mail addresses of the active Platform Super Admins, from the same directory records as their user ids."""
+    return sorted({str(r.get("email")).strip().lower() for r in list_super_admins(access_token) if profile_is_super_admin(r) and _active(r) and r.get("email")})
+
+
 def owning_tenant_users(tenant_id: UUID, access_token: str | None) -> tuple[list[dict], str]:
     """Members of the OWNING tenant, plus which documented endpoint supplied them.
 

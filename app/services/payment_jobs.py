@@ -75,7 +75,8 @@ def run_jobs(db: Session, which: tuple[str, ...] = JOBS, *, access_token: str | 
             elif job == "provider_expiry":
                 from app.services import provider_notifications
 
-                out[job] = provider_notifications.send_expiry_reminders(db)
+                out[job] = {**provider_notifications.send_expiry_reminders(db, access_token=access_token),
+                            "emails_retried": provider_notifications.retry_failed_emails(db)}
             elif job == "portal_access":
                 from app.services import provider_portal_access
 

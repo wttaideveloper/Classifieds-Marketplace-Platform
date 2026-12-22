@@ -318,7 +318,8 @@ def test_expiry_reminders_go_once_at_thirty_and_once_at_seven_days(on, sent):
         return provider_notifications.send_expiry_reminders(on.db, today=expires - timedelta(days=days_before))["sent"]
 
     assert [run(d) for d in (40, 30, 29, 8, 7, 6, 0, -1)] == [0, 1, 0, 0, 1, 0, 0, 0]
-    assert [n["category"] for n in sent["app"]] == ["provider_credential_expiring"] * 2 and "professional registration" in sent["app"][0]["message"]
+    assert [n["category"] for n in sent["app"]] == ["provider_credential_expiring", "provider_credential_expiring_admin"] * 2
+    assert "professional registration" in sent["app"][0]["message"] and sent["admin"] in sent["app"][1]["user_ids"]
 
 
 # ---------------------------------------------------------------- Stripe Connect

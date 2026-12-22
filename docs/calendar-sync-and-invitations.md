@@ -220,6 +220,15 @@ Gmail and Outlook show as an invitation, plus an `invite.ics` attachment.
   listed goes to `FRONTEND_URL` (an explicit unlisted `return_origin` is refused with 422). Meeting providers work the same way with `MEETING_OAUTH_RETURN_PATH`.
   Provider-console redirect URIs do not change: they point at the API.
 
+## Switching from Google to Outlook, or back (2026-12-22)
+
+Event ids belong to the provider that issued them. After a switch, the id of the previous provider is never sent to the new one: the entry is
+created in the newly connected calendar and the new id replaces the old. Events already written to the previous calendar are left there, and nothing
+else in either calendar is touched.
+
+Rows left `failed` with "The Id is invalid." by the earlier behaviour need no database change: after deploying, run `POST /calendar-sync/resync`
+(upcoming entries) or `POST /calendar-sync/items/{id}/retry` (one entry). A cancelled booking among them closes as `removed`.
+
 ## Manual resync
 `POST /calendar-sync/resync` writes every upcoming entry again, even one that reads `synced`, and puts back any that is missing from the external
 calendar, **including one deleted there by hand**. Automatic sync still only flags a hand-deleted entry (`missing_externally`).

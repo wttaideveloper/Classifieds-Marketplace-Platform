@@ -396,26 +396,42 @@ def _move(db: Session, app: PhysicianApplication, actor: dict, to: str, action: 
     _event(db, app, action, actor, from_status=before, note=note)
 
 
-def request_changes(db: Session, actor: dict, application_id: UUID, reason: str) -> PhysicianApplication:
+def request_changes(db: Session, actor: dict, application_id: UUID, reason: str, notification_reason: str | None = None) -> PhysicianApplication:
     _require_super(actor)
     app = get_application(db, application_id, lock=True)
     if app.status != "submitted":
         raise _err(409, "NOT_UNDER_REVIEW", f"This application is {app.status}")
+    told = _safe_reason(app, notification_reason)
     _move(db, app, actor, "changes_requested", "changes_requested", reason.strip())
     db.commit()
-    provider_notifications.notify(app.id, "changes_requested")
+    provider_notifications.notify(app.id, "changes_requested", reason=told)
     return app
 
 
-def reject(db: Session, actor: dict, application_id: UUID, reason: str) -> PhysicianApplication:
+def reject(db: Session, actor: dict, application_id: UUID, reason: str, notification_reason: str | None = None) -> PhysicianApplication:
     _require_super(actor)
     app = get_application(db, application_id, lock=True)
     if app.status not in ("submitted", "changes_requested"):
         raise _err(409, "NOT_UNDER_REVIEW", f"This application is {app.status}")
+    told = _safe_reason(app, notification_reason)
     _move(db, app, actor, "rejected", "rejected", reason.strip())
     db.commit()
-    provider_notifications.notify(app.id, "rejected")
+    provider_notifications.notify(app.id, "rejected", reason=told)
     return app
+
+
+def _safe_reason(app: PhysicianApplication, text: str | None) -> str | None:
+    """The reviewer's text that is e-mailed to the applicant: no links, addresses, record ids, long numbers, or their licence / ID number."""
+    text = _clean(text)
+    if not text:
+        return None
+    digits = re.sub(r"(?<=\d)[\s\-./]+(?=\d)", "", re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", text))        # "12 34 56" is one number; a date is not
+    compact = number_key(text) or ""
+    own = [key for key in (app.registration_number_key, number_key(provider_verification._personal_id(app))) if key and len(key) >= 4]
+    if (re.search(r"https?:|www\.|://|/api/|/uploads/|@|\b[0-9a-f]{8}-[0-9a-f]{4}-", text, re.I) or re.search(r"\d{5,}", digits)
+            or any(key in compact for key in own)):
+        raise _err(422, "UNSAFE_NOTIFICATION_REASON", "notification_reason is e-mailed to the applicant: leave out ID and licence numbers, links and e-mail addresses")
+    return text
 
 
 def approve(db: Session, actor: dict, application_id: UUID, note: str | None, *, access_token: str | None = None) -> PhysicianApplication:
@@ -426,6 +442,8 @@ def approve(db: Session, actor: dict, application_id: UUID, note: str | None, *,
     missing = missing_fields(db, app)                           # the licence may have expired, or the country closed, since it was submitted
     if missing:
         raise _err(409, "APPLICATION_NO_LONGER_VALID", "The application no longer meets the country's requirements", errors=missing)
+    _check_licence_free(db, app)                                # again at approval, not only when saved and submitted
+    _check_id_free(db, app)
     if settings.PROVIDER_APPROVAL_REQUIRES_VERIFICATION:
         pending = []
         has_identity = app.identity_document_url or app.identity_document_id or app.personal_id_document_id or app.personal_id_hash
@@ -471,15 +489,16 @@ def verify(db: Session, actor: dict, application_id: UUID, *, identity_verified:
     return app
 
 
-def suspend(db: Session, actor: dict, application_id: UUID, reason: str) -> PhysicianApplication:
+def suspend(db: Session, actor: dict, application_id: UUID, reason: str, notification_reason: str | None = None) -> PhysicianApplication:
     _require_super(actor)
     app = get_application(db, application_id, lock=True)
     if app.status != "approved":
         raise _err(409, "NOT_APPROVED", f"This application is {app.status}")
+    told = _safe_reason(app, notification_reason)
     _set_enterprise_status(db, app, "inactive")
     _move(db, app, actor, "suspended", "suspended", reason.strip())
     db.commit()
-    provider_notifications.notify(app.id, "suspended")
+    provider_notifications.notify(app.id, "suspended", reason=told)
     return app
 
 
@@ -492,6 +511,8 @@ def reinstate(db: Session, actor: dict, application_id: UUID, note: str | None) 
         raise _err(409, "LICENSE_EXPIRED", "The registration has expired. The physician must send a new one before they can be reinstated")
     if app.certification_expires_on and app.certification_expires_on <= _now().date():
         raise _err(409, "CERTIFICATION_EXPIRED", "The certification has expired. A renewed one is needed before reinstating")
+    if app.personal_id_expires_on and app.personal_id_expires_on <= _now().date():
+        raise _err(409, "PERSONAL_ID_EXPIRED", "The personal ID has expired. A renewed one is needed before reinstating")
     _set_enterprise_status(db, app, "active")
     _move(db, app, actor, "approved", "reinstated", (note or "").strip() or None)
     db.commit()

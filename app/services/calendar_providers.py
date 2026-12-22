@@ -48,8 +48,17 @@ def call(session, method: str, url: str, *, headers=None, data=None, json=None, 
     if status >= 400:
         error = body.get("error") if isinstance(body, dict) else None
         message = (error.get("message") if isinstance(error, dict) else None) or (body.get("error_description") if isinstance(body, dict) else None)
-        raise ProviderError(message or f"The calendar provider refused the request ({status})", code="provider_rejected")
+        raise ProviderError(message or f"The calendar provider refused the request ({status})",
+                            code="invalid_id" if _is_invalid_id(error, message) else "provider_rejected")
     return body if expect_json else {}
+
+
+def _is_invalid_id(error, message: str | None) -> bool:
+    """An id the provider cannot even parse, typically one issued by the other provider. It answers 400, not 404.
+    Graph: ErrorInvalidIdMalformed, "The Id is invalid."; Google: "Invalid resource id value."."""
+    code = str(error.get("code") or "") if isinstance(error, dict) else ""
+    text = (message or "").lower()
+    return code.startswith("ErrorInvalidId") or "id is invalid" in text or "id is malformed" in text or "invalid resource id" in text
 
 
 @dataclass
@@ -160,6 +169,9 @@ class GoogleCalendar(CalendarProvider):
             call(self.session, "DELETE", f"{self._events(calendar_id)}/{quote(external_id, safe='')}", headers=self._headers(tokens), expect_json=False)
         except NotFoundExternally:
             return                                                      # already gone
+        except ProviderError as exc:
+            if exc.code != "invalid_id":                                # not an id of this calendar: nothing of ours to delete
+                raise
 
 
 class OutlookCalendar(CalendarProvider):
@@ -217,6 +229,9 @@ class OutlookCalendar(CalendarProvider):
             call(self.session, "DELETE", f"{self.api}/me/events/{quote(external_id, safe='')}", headers=self._headers(tokens), expect_json=False)
         except NotFoundExternally:
             return
+        except ProviderError as exc:
+            if exc.code != "invalid_id":
+                raise
 
 
 def credentials(key: str) -> tuple[str, str, str]:

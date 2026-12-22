@@ -151,6 +151,33 @@ class PhysicianApplicationEvent(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class ProviderNotificationAttempt(Base):
+    """One attempt to deliver one notification about an application, on one channel, and its result. Rows are only ever added."""
+
+    __tablename__ = "provider_notification_attempts"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    application_id = Column(UUID(as_uuid=True), ForeignKey("physician_applications.id", ondelete="CASCADE"), nullable=False)
+    delivery_key = Column(String(255), nullable=False)          # the notification's once-only key; retries share it
+    event_type = Column(String(60), nullable=False)
+    channel = Column(String(20), nullable=False)                # email | in_app | push
+    recipient_user_id = Column(UUID(as_uuid=True))
+    recipient_email = Column(String(255))
+    actor_id = Column(UUID(as_uuid=True))                       # whose action caused it; empty = the platform
+    actor_role = Column(String(20))
+    attempt = Column(Integer, nullable=False, default=1)
+    result = Column(String(20), nullable=False)                 # sent | failed | skipped
+    error = Column(String(255))
+    subject = Column(String(200))
+    message = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("ix_provider_notification_attempts_application", "application_id", "created_at"),
+        Index("ix_provider_notification_attempts_delivery", "delivery_key", "recipient_email"),
+    )
+
+
 class ProviderDocument(Base):
     """One privately stored, encrypted file an applicant uploaded. The bytes are on disk under UPLOAD_DIR/private."""
 

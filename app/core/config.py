@@ -197,6 +197,8 @@ class Settings(BaseSettings):
     # Enterprise Admin access on approval: an organisation in the identity service with the provider as tenant_owner (app/services/provider_portal_access.py).
     # Off until the identity team confirms what happens for an e-mail that already has an account, and which credentials the call needs.
     PROVIDER_PORTAL_PROVISIONING_ENABLED: bool = False
+    PROVIDER_EMAIL_MAX_ATTEMPTS: int = 5                    # a provider notification e-mail that fails is tried this many times in all
+    PROVIDER_ADMIN_ALERT_EMAILS: str = ""                   # comma separated; also e-mailed about new applications and expiries (scheduled jobs may not reach the identity directory)
     PROVIDER_PORTAL_MAX_ATTEMPTS: int = 6                   # automatic tries before Super Admins are told
     PROVIDER_IDENTITY_MODULE: str = "enterprise"            # values sent to POST /api/v1/internal/tenants; confirm them with the identity team
     PROVIDER_IDENTITY_INDUSTRY_TYPE: str = "healthcare"

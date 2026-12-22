@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 
 from app.core.config import settings
+from app.utils.countries import country_code
 from app.core.dependencies import get_current_user, get_web_session_cookie_token
 from app.core.security import create_access_token, create_chat_access_token
 from app.core.token_auth import resolve_user_from_token
@@ -207,12 +208,18 @@ def get_session(request: Request):
         if token is None:
             user = get_dev_user()
 
+    # Where the visitor is now (not where the account was made): the CDN's country for this request's IP when GEO_COUNTRY_HEADER is set,
+    # else what the app sent in X-Country-Code. It only drives display and listing filters; checkout goes by the delivery address.
+    detected = country_code(request.headers.get(settings.GEO_COUNTRY_HEADER)) if settings.GEO_COUNTRY_HEADER else None
+    current = detected or country_code(request.headers.get("X-Country-Code"))
+    location = {"current_country": current, "current_country_source": "ip" if detected else "client" if current else None}
+
     if not user:
         # Return 200 with authenticated:false so frontend can handle gracefully (not 401)
         return {
             "authenticated": False,
             "message": "Not authenticated",
-            "data": {"authenticated": False},
+            "data": {"authenticated": False, **location},
         }
 
     # Build frontend-compatible data: include both marketplace user fields and authenticated flag
@@ -229,6 +236,7 @@ def get_session(request: Request):
         "tenantId": user.get("tenant_id"),
         # Pass through any extra claims that may exist from Keycloak
         **{k: v for k, v in user.items() if k not in ("id", "email", "role", "tenant_id")},
+        **location,
     }
     # Ensure fullName compatibility if only email exists
     if "fullName" not in data and user.get("email"):

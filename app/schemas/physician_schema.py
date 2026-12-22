@@ -142,6 +142,24 @@ class ApplicationEventResponse(BaseModel):
     created_at: datetime
 
 
+class ProviderAuditEntry(BaseModel):
+    at: datetime
+    source: Literal["application", "document", "payment", "notification"]
+    action: str
+    actor_id: UUID | None = None
+    actor_role: str | None = None
+    reason: str | None = None
+    details: dict = Field(default_factory=dict)
+
+
+class ProviderAuditPage(BaseModel):
+    application_id: UUID
+    items: list[ProviderAuditEntry]
+    total: int
+    page: int
+    page_size: int
+
+
 class VerificationFeeSettings(BaseModel):
     """The applicant verification fee, set by a Super Admin."""
     enabled: bool = Field(False, description="Off by default. When on, an application cannot be submitted (or approved, see collect_before) until the fee is paid or waived")
@@ -342,6 +360,8 @@ class ProfessionResponse(ProfessionIn):
 class ReviewReason(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reason: str = Field(..., min_length=3, max_length=2000, description="Shown to the physician")
+    notification_reason: str | None = Field(None, min_length=3, max_length=300, description="Optional wording to include in the e-mail and push message. "
+                                            "Refused (422) if it holds an ID or licence number, a link or an e-mail address")
 
 
 class ConsultationPolicy(BaseModel):

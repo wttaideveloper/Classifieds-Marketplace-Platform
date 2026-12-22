@@ -96,6 +96,7 @@ _safe_include("app.api.v1.endpoints.physician", prefix="/physicians", tags=["Phy
 from app.api.v1.endpoints.payment_module import router as payment_module_router
 api_router.include_router(payment_module_router, prefix="/billing")
 _safe_include("app.api.v1.endpoints.currency", prefix="/currencies", tags=["Currency"])
+_safe_include("app.api.v1.endpoints.commerce", prefix="/commerce", tags=["Commerce"])
 _safe_include("app.api.v1.endpoints.tax", prefix="/tax", tags=["Tax"])
 _safe_include("app.api.v1.endpoints.payment", prefix="/payments", tags=["Payments"])
 _safe_include("app.api.v1.endpoints.coupon", prefix="/coupons", tags=["Coupons"])

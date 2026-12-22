@@ -328,7 +328,7 @@ def test_the_messages_and_who_gets_them(ph, monkeypatch):  # noqa: F811
     provider_notifications._deliver_portal_ready(str(app_id), "invited")
     provider_notifications._deliver_portal_ready(str(app_id), "active")
     provider_notifications._deliver_portal_failed(str(app_id), None)
-    assert told[0]["key"] == told[1]["key"] and "invitation" in told[0]["message"] and "sign in again" in told[1]["message"]
+    assert told[0]["key"] != told[1]["key"] and "invitation" in told[0]["message"] and "sign in again" in told[1]["message"]
     assert told[2]["recipients"] == [UUID(ph.people.root["id"])] and str(app_id) in told[2]["link"]     # no admin list without a token: the approver
 
 

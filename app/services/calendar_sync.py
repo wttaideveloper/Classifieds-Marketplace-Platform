@@ -10,6 +10,7 @@
                  An expired authorization marks the connection reconnect_needed and asks them to reconnect. An event deleted in the
                  external calendar is flagged missing_externally (never recreated silently); POST /calendar-sync/items/{id}/retry recreates it.
     disconnect   stops syncing. Bookings are untouched and the events already in the external calendar are left there.
+    switching    an event id belongs to the provider that issued it: after Google -> Outlook (or back) the entry is created anew, never "updated".
 """
 from __future__ import annotations
 
@@ -252,6 +253,9 @@ def apply(db: Session, entries: list[Entry], *, force: bool = False, recreate: b
             continue                                                    # deleted in their calendar: flagged, recreated only on request
         fp = entry.fingerprint("merchant")
         moved = row.connection_id is not None and row.connection_id != conn.id      # written through an earlier connection (perhaps another account)
+        if row.external_id and row.provider and row.provider != conn.provider:
+            # Issued by the other provider: it names nothing here, so it is never sent. The entry is created anew; the old event stays where it is.
+            row.external_id, row.meeting_hosted = None, False
         host = _meeting_host(db, conn, entry, row) if entry.active else None
         rehost = entry.active and (bool(row.meeting_hosted) != bool(host) or bool(host and row.external_id != host))
         if not force and not moved and not rehost and row.fingerprint == fp and row.status in ("synced", "removed"):
@@ -284,6 +288,9 @@ def apply(db: Session, entries: list[Entry], *, force: bool = False, recreate: b
                     except NotFoundExternally:
                         if not (moved or recreate):
                             raise                                       # deleted in their calendar: flagged below
+                    except ProviderError as exc:
+                        if exc.code != "invalid_id":                    # an id this calendar never issued (left by a provider switch): create
+                            raise
                 if not written:                                         # new, removed by us earlier, or not in the newly connected account
                     row.external_id, row.meeting_hosted = None, False   # kept empty if the create fails, so the next attempt creates too
                     row.external_id = provider.create(tokens, conn.calendar_id, body)

@@ -49,6 +49,7 @@ def _no_background_provider_notifications(monkeypatch):
     from app.services import provider_notifications
 
     monkeypatch.setattr(provider_notifications, "_dispatch", lambda fn, *args: None)
+    monkeypatch.setattr("app.services.event_notification_service.resolve_platform_admin_emails", lambda token=None: [])     # never the real directory
 
 
 @pytest.fixture(autouse=True)

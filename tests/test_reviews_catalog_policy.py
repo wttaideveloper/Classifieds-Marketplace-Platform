@@ -20,8 +20,8 @@ from app.core.dependencies import get_current_user, get_optional_current_user
 from app.db.database import Base, get_db
 from app.models.cart_model import Order, OrderItem
 from app.models.enterprise_model import Enterprise
-from app.models.product_model import Product, ProductReview
-from app.models.service_model import Service, ServiceReview
+from app.models.product_model import Product, ProductReview, ProductWishlistItem
+from app.models.service_model import Service, ServiceReview, ServiceWishlistItem
 from app.services import review_notifications
 
 TENANT, OTHER = uuid4(), uuid4()
@@ -54,7 +54,7 @@ def world(monkeypatch, dispatched):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine, tables=[
         Enterprise.__table__, Product.__table__, ProductReview.__table__, Service.__table__, ServiceReview.__table__,
-        Order.__table__, OrderItem.__table__,
+        Order.__table__, OrderItem.__table__, ProductWishlistItem.__table__, ServiceWishlistItem.__table__,
     ])
     sessions = sessionmaker(bind=engine)
     ids = {"ent": uuid4(), "product": uuid4(), "service": uuid4()}
