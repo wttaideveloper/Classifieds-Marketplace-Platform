@@ -48,7 +48,7 @@ These are the external dependencies that block everything else. Each takes calen
 - Publisher verification is recommended so the consent screen does not show "unverified".
 - Change notifications from Graph need a public HTTPS endpoint and a subscription that has to be renewed before it lapses.
 - Needs: Application (client) ID, client secret, redirect URLs.
-- Teams meetings through Graph require the provider to have a Teams licence. Personal Microsoft accounts have limited or no Teams meeting creation.
+- Teams meetings through Graph require the provider to have a Teams licence. Graph does not support creating online meetings for personal Microsoft accounts: Teams needs a work or school account (the Outlook calendar does not).
 
 ## 3. Libraries to add
 

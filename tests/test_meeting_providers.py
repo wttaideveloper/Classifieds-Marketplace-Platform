@@ -151,6 +151,38 @@ def test_teams_account_comes_from_graph_me():
     assert (account.email, account.name) == ("host@contoso.com", "Host")
 
 
+@pytest.mark.parametrize("configured,used", [("common", "organizations"), ("Common", "organizations"), ("contoso.onmicrosoft.com", "contoso.onmicrosoft.com")])
+def test_teams_sign_in_is_for_work_or_school_accounts(configured, used):
+    url = TeamsProvider("m", "s", configured, Session()).authorize_url("s", "r")
+
+    assert urlparse(url).path == f"/{used}/oauth2/v2.0/authorize"
+
+
+def test_teams_keeps_what_graph_said_and_explains_the_account_needed(caplog):
+    refusal = {"error": {"code": "AuthenticationError", "message": "Error authenticating with resource", "innerError": {"request-id": "req-123"}}}
+
+    with pytest.raises(ProviderError) as info:
+        TeamsProvider("m", "s", "common", Session(Resp(403, refusal))).create(TOKENS, SPEC)
+
+    assert "work or school account" in info.value.message and "Error authenticating with resource (403 AuthenticationError, request-id req-123)" in info.value.message
+    assert len(info.value.message) <= 500 and info.value.code == "provider_rejected" and info.value.retryable is False      # last_error holds 500
+    assert "403 AuthenticationError, request-id req-123" in caplog.text and "acc-1" not in caplog.text
+
+
+def test_teams_other_refusals_show_graphs_code_without_the_account_advice():
+    with pytest.raises(ProviderError) as info:
+        TeamsProvider("m", "s", "common", Session(Resp(400, {"error": {"code": "BadRequest", "message": "Invalid end time"}}))).create(TOKENS, SPEC)
+
+    assert info.value.message == "Microsoft said: Invalid end time (400 BadRequest)"
+
+
+def test_a_401_is_still_logged_before_asking_to_reconnect(caplog):
+    with pytest.raises(ProviderAuthError):
+        TeamsProvider("m", "s", "common", Session(Resp(401, {"error": {"code": "InvalidAuthenticationToken", "message": "Access token has expired"}}))).create(TOKENS, SPEC)
+
+    assert "401 InvalidAuthenticationToken" in caplog.text and "Access token has expired" in caplog.text
+
+
 # ---------------------------------------------------------------- failures, for every provider
 
 @pytest.mark.parametrize("provider", [ZoomProvider, GoogleMeetProvider, TeamsProvider])

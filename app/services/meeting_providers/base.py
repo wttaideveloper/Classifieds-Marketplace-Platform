@@ -9,9 +9,10 @@ from datetime import datetime
 
 
 class ProviderError(Exception):
-    def __init__(self, message: str, code: str = "provider_error", retryable: bool = False, auth: bool = False):
+    def __init__(self, message: str, code: str = "provider_error", retryable: bool = False, auth: bool = False, upstream: str | None = None):
         super().__init__(message)
         self.message, self.code, self.retryable, self.auth = message, code, retryable, auth
+        self.upstream = upstream      # the provider's own status, error code and request id, when it refused a call
 
 
 class ProviderAuthError(ProviderError):

@@ -93,6 +93,8 @@ class TestGraph:
             text = path.read_text(encoding="utf-8")
             if path.name.startswith(("b7e3d9a1c5f2", "w3e6f9a2c4d8")):
                 continue                                    # payment tables with their own `event_type` (webhooks) / `modules` (coupons): not the events table's
+            if path.name.startswith(("l1c5a8e3b7d0", "t9e4a7c2d5b1")):
+                continue                                    # usage_events and provider_notification_attempts have their own `event_type`
             for name in ("event_type", "modules"):
                 assert not re.search(rf"['\"]{name}['\"]", text), f"{path.name} already references '{name}'"
 

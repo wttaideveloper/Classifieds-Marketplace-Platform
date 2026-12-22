@@ -1,7 +1,8 @@
 """Microsoft Teams, through Microsoft Graph online meetings. Written from Microsoft's public documentation; not run against a live account.
 
 The app registration is multi-tenant. Some organisations need an administrator to approve the connection, and the connecting user needs a
-Teams licence (a personal Microsoft account cannot create Teams meetings).
+Teams licence. Graph does not support creating online meetings for a personal Microsoft account, so sign-in here is work or school only, even
+though the Outlook calendar (same app registration) accepts personal accounts.
 """
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
@@ -12,6 +13,8 @@ from app.services.meeting_providers.http import call
 
 GRAPH = "https://graph.microsoft.com/v1.0"
 SCOPES = "offline_access User.Read OnlineMeetings.ReadWrite"
+NEEDS_WORK_ACCOUNT = ("Microsoft would not create a Teams meeting for this account. Teams meetings need a Microsoft work or school account with a "
+                      "Teams licence (not a personal outlook.com or hotmail.com account). Reconnect Teams with such an account.")
 
 
 def _graph_time(dt: datetime) -> str:
@@ -24,7 +27,8 @@ class TeamsProvider(MeetingProvider):
     def __init__(self, client_id: str | None = None, client_secret: str | None = None, tenant: str | None = None, session=None):
         self.client_id = client_id if client_id is not None else settings.MICROSOFT_CLIENT_ID
         self.client_secret = client_secret if client_secret is not None else settings.MICROSOFT_CLIENT_SECRET
-        self.tenant = tenant or settings.MICROSOFT_TENANT or "common"
+        tenant = tenant or settings.MICROSOFT_TENANT or "common"
+        self.tenant = "organizations" if tenant.strip().lower() == "common" else tenant.strip()     # "common" also lets personal accounts in
         self.session = session
 
     @property
@@ -69,7 +73,13 @@ class TeamsProvider(MeetingProvider):
         return {"subject": spec.title[:200], "startDateTime": _graph_time(spec.start_utc), "endDateTime": _graph_time(spec.end_utc)}
 
     def create(self, tokens: Tokens, spec: MeetingSpec) -> MeetingResult:
-        body = call(self.session, "POST", f"{GRAPH}/me/onlineMeetings", headers=self._headers(tokens), json=self._body(spec))
+        try:
+            body = call(self.session, "POST", f"{GRAPH}/me/onlineMeetings", headers=self._headers(tokens), json=self._body(spec))
+        except ProviderError as exc:
+            if exc.code != "provider_rejected":
+                raise
+            explain = f"{NEEDS_WORK_ACCOUNT} " if "authenticating with resource" in exc.message.lower() else ""
+            raise ProviderError(f"{explain}Microsoft said: {exc.message} ({exc.upstream})", code=exc.code, upstream=exc.upstream)
         audio = body.get("audioConferencing") or {}
         dial_in = {"number": audio.get("tollNumber"), "conference_id": audio.get("conferenceId")} if audio.get("tollNumber") else None
         return MeetingResult(external_id=body["id"], join_url=body["joinWebUrl"], dial_in=dial_in)

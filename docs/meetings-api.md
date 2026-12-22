@@ -69,6 +69,8 @@ An event of another business is a plain 404, like the event detail. A training o
 3. The provider sends them to `GET /api/v1/meetings/oauth/callback/{provider}` (called by the provider, not by the app). It stores the connection and redirects to
    `{FRONTEND_URL}/settings/meetings?meeting_provider=zoom&meeting_connected=true`
    or `...&meeting_connected=false&reason=denied` (also `invalid_state`, `provider_unavailable`, `provider_rejected`, `provider_timeout`, `network_error`).
+
+**Microsoft Teams needs a work or school account** with a Teams licence: Graph does not support creating online meetings for a personal account (outlook.com, hotmail.com). Teams sign-in therefore uses Microsoft's `organizations` endpoint (when `MICROSOFT_TENANT` is `common`), so Microsoft itself refuses a personal account on its sign-in page. The Outlook **calendar** connection is separate and still accepts personal accounts. If Graph refuses a meeting, `last_error` carries its message, HTTP status, error code and request id.
 4. The app then calls `GET /meetings/providers` to show the account name.
 
 The `state` of the redirect is signed and expires after 10 minutes, so a forged or old callback is refused. Tokens are stored encrypted. They are never returned by an API, written to the logs or put in a notification.
