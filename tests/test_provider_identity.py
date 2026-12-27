@@ -1,5 +1,5 @@
 """Individual onboarding: LinkedIn, personal ID by country (encrypted, masked, unique), certification for professions without a licence, private
-documents with signed links and an access log, approval checks, the queue filter, notifications and expiry reminders, and the Stripe account request."""
+documents with signed links and an access log, approval checks, the queue filter, notifications and expiry reminders."""
 from contextlib import contextmanager
 from datetime import date, timedelta
 from urllib.parse import parse_qs, urlparse
@@ -9,8 +9,7 @@ import pytest
 
 from app.core.config import settings
 from app.models.physician_model import PhysicianApplication, ProviderDocument, ProviderDocumentAccess
-from app.services import kyc_crypto, payment_connections, provider_notifications
-from app.services.payment_gateways.stripe_gateway import form as stripe_form
+from app.services import kyc_crypto, provider_notifications
 from tests.test_physician_onboarding import FUTURE, P, form, new_user, ph, w  # noqa: F401
 
 PDF = b"%PDF-1.4 certificate"
@@ -320,17 +319,3 @@ def test_expiry_reminders_go_once_at_thirty_and_once_at_seven_days(on, sent):
     assert [run(d) for d in (40, 30, 29, 8, 7, 6, 0, -1)] == [0, 1, 0, 0, 1, 0, 0, 0]
     assert [n["category"] for n in sent["app"]] == ["provider_credential_expiring", "provider_credential_expiring_admin"] * 2
     assert "professional registration" in sent["app"][0]["message"] and sent["admin"] in sent["app"][1]["user_ids"]
-
-
-# ---------------------------------------------------------------- Stripe Connect
-
-def test_the_stripe_account_is_described_by_controller_properties_not_the_legacy_type(monkeypatch):
-    params = payment_connections.account_params("US", "t1")
-    sent = stripe_form(params)
-
-    assert "type" not in params
-    assert sent["controller[losses][payments]"] == "stripe" and sent["controller[fees][payer]"] == "account"
-    assert sent["controller[stripe_dashboard][type]"] == "full" and str(sent["capabilities[transfers][requested]"]).lower() == "true"
-    monkeypatch.setattr(settings, "STRIPE_CONNECT_LOSSES_COLLECTOR", "application")
-    other = payment_connections.account_params("US", "t1")["controller"]
-    assert other["losses"]["payments"] == "application" and other["stripe_dashboard"]["type"] == "express"

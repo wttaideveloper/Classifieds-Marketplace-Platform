@@ -1,12 +1,15 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
+from app.core.catalog_access import CatalogAccess, require_catalog_writer
 from app.core.dependencies import extract_access_token, get_current_user, require_roles
 from app.db.database import get_db
 from app.schemas.common_schema import DEFAULT_PAGE, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
+from app.models.enterprise_model import Enterprise
 from app.schemas.enterprise_schema import (
+    EligibleProvidersResponse,
     EnterpriseCreate,
     EnterpriseDetailResponse,
     EnterprisePaginatedResponse,
@@ -16,7 +19,7 @@ from app.schemas.enterprise_schema import (
     EnterpriseSetupState,
     EnterpriseUpdate,
 )
-from app.services import enterprise_onboarding
+from app.services import enterprise_onboarding, provider_eligibility
 from app.services.enterprise_service import (
     create_enterprise_service,
     delete_enterprise_service,
@@ -136,6 +139,26 @@ def get_enterprise(
         latitude=latitude,
         longitude=longitude,
     )
+
+
+@router.get(
+    "/{enterprise_id}/eligible-providers",
+    response_model=EligibleProvidersResponse,
+    summary="Who can be assigned as a Service provider",
+    description="For the owning Enterprise Admin and Super Admins. Use a provider's user_id as the Service's provider_user_id.",
+)
+def get_eligible_providers(
+    request: Request,
+    enterprise_id: UUID = Path(..., description="Unique identifier of the enterprise"),
+    db: Session = Depends(get_db),
+    access: CatalogAccess = Depends(require_catalog_writer),
+):
+    enterprise = db.query(Enterprise).filter(Enterprise.id == enterprise_id, Enterprise.is_deleted.is_(False)).first()
+    if access.role != "super_admin" and (enterprise is None or enterprise.tenant_id != access.tenant_id):
+        raise HTTPException(403, "Not authorized for this tenant")
+    if enterprise is None:
+        raise HTTPException(404, "Enterprise not found")
+    return provider_eligibility.eligible_providers(db, enterprise, extract_access_token(request))
 
 
 @router.put(

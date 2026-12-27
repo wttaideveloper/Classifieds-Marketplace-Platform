@@ -20,6 +20,7 @@ from app.schemas.notification_schema import (
 )
 from app.services.invigorate_auth_client import list_tenant_user_ids
 from app.services.notification_delivery_service import deliver_notification_to_users
+from app.services.notification_scope import is_platform_super_admin, require_recipients_in_business, sender_tenant
 
 logger = logging.getLogger(__name__)
 debug_logger = logging.getLogger("notification_debug")
@@ -42,6 +43,10 @@ def _parse_tenant_id(current_user: dict) -> UUID | None:
 def _require_super_admin(current_user: dict) -> None:
     if current_user.get("role") not in ("admin", "super_admin"):
         raise HTTPException(status_code=403, detail="Super admin access required.")
+
+
+# Written into a scheduled row by the server and read back when it is sent, so a request body may never set them.
+_SCHEDULE_KEYS = ("recipient_user_ids", "channels")
 
 
 def _require_tenant_admin(current_user: dict) -> None:
@@ -81,15 +86,13 @@ def _action_of(metadata) -> dict | None:
     return None
 
 
-def create_notification_service(db: Session, current_user: dict, payload: NotificationCreate):
+def create_notification_service(db: Session, current_user: dict, payload: NotificationCreate, access_token: str | None = None):
     debug_logger.info(
         "[NOTIF_DEBUG] POST /notifications (create) called by user_id=%s role=%s tenant_id_claim=%s payload_tenant_id=%s",
         current_user.get("id"), current_user.get("role"), current_user.get("tenant_id"), payload.tenant_id,
     )
     _require_tenant_admin(current_user)
-    tenant_id = payload.tenant_id or _parse_tenant_id(current_user)
-    if current_user.get("role") == "provider" and tenant_id != _parse_tenant_id(current_user):
-        raise HTTPException(status_code=403, detail="Cannot create notifications for another tenant.")
+    tenant_id = sender_tenant(db, current_user, payload.tenant_id, access_token)
 
     if tenant_id is None:
         # No tenant context to resolve recipients from (e.g. platform super admin) -
@@ -182,33 +185,47 @@ def get_notification_service(db: Session, current_user: dict, notification_id: U
     return notification_repo._map_notification(row)
 
 
+def _owned_notification(db: Session, current_user: dict, notification_id: UUID, access_token: str | None):
+    """The row a tenant user may change: their own business's (a Super Admin: any)."""
+    row = notification_repo.get_notification_by_id(db, notification_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    _require_tenant_admin(current_user)
+    sender_tenant(db, current_user, row.tenant_id, access_token)
+    if row.tenant_id is None and not is_platform_super_admin(current_user, access_token):
+        raise HTTPException(status_code=403, detail="Not authorized for this notification.")
+    return row
+
+
 def update_notification_service(
     db: Session,
     current_user: dict,
     notification_id: UUID,
     payload: NotificationUpdate,
+    access_token: str | None = None,
 ):
-    row = notification_repo.get_notification_by_id(db, notification_id)
-    if not row:
-        raise HTTPException(status_code=404, detail="Notification not found")
-    _require_tenant_admin(current_user)
-    if current_user.get("role") == "provider" and row.tenant_id != _parse_tenant_id(current_user):
-        raise HTTPException(status_code=403, detail="Not authorized for this notification.")
-    updated = notification_repo.update_notification(
-        db,
-        row,
-        payload.model_dump(exclude_unset=True),
-    )
+    row = _owned_notification(db, current_user, notification_id, access_token)
+    updates = payload.model_dump(exclude_unset=True)
+    stored = row.metadata_json or {}
+    if updates.get("metadata") is not None:
+        kept = {key: stored[key] for key in _SCHEDULE_KEYS if key in stored}
+        updates["metadata"] = {**{k: v for k, v in updates["metadata"].items() if k not in _SCHEDULE_KEYS}, **kept}
+    if (updates.get("status") or row.status) == "scheduled":
+        # Rows saved before recipients were checked can still name anyone: check again before it can go out.
+        require_recipients_in_business(db, current_user, row.tenant_id, _uuids(stored.get("recipient_user_ids")), access_token)
+    updated = notification_repo.update_notification(db, row, updates)
     return notification_repo._map_notification(updated)
 
 
-def delete_notification_service(db: Session, current_user: dict, notification_id: UUID):
-    row = notification_repo.get_notification_by_id(db, notification_id)
-    if not row:
-        raise HTTPException(status_code=404, detail="Notification not found")
-    _require_tenant_admin(current_user)
-    if current_user.get("role") == "provider" and row.tenant_id != _parse_tenant_id(current_user):
-        raise HTTPException(status_code=403, detail="Not authorized for this notification.")
+def _uuids(values) -> list[UUID]:
+    try:
+        return [UUID(str(value)) for value in values or []]
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="This notification's stored recipient list is not valid.")
+
+
+def delete_notification_service(db: Session, current_user: dict, notification_id: UUID, access_token: str | None = None):
+    row = _owned_notification(db, current_user, notification_id, access_token)
     notification_repo.delete_notification(db, row)
     return {"message": "Notification deleted successfully"}
 
@@ -237,6 +254,7 @@ def _dispatch_notification(
     )
     if not user_ids:
         raise HTTPException(status_code=400, detail="No recipients resolved for this notification.")
+    metadata = {key: value for key, value in (metadata or {}).items() if key not in _SCHEDULE_KEYS}
 
     row = notification_repo.create_notification(
         db,
@@ -297,13 +315,14 @@ def _dispatch_notification(
     }
 
 
-def send_notification_service(db: Session, current_user: dict, payload: SendNotificationRequest):
+def send_notification_service(db: Session, current_user: dict, payload: SendNotificationRequest, access_token: str | None = None):
     debug_logger.info(
         "[NOTIF_DEBUG] POST /notifications/send called by user_id=%s payload_user_ids=%s",
         current_user.get("id"), [str(u) for u in payload.user_ids],
     )
     _require_tenant_admin(current_user)
-    tenant_id = payload.tenant_id or _parse_tenant_id(current_user)
+    tenant_id = sender_tenant(db, current_user, payload.tenant_id, access_token)
+    require_recipients_in_business(db, current_user, tenant_id, payload.user_ids, access_token)
     return _dispatch_notification(
         db,
         current_user,
@@ -318,9 +337,10 @@ def send_notification_service(db: Session, current_user: dict, payload: SendNoti
     )
 
 
-def schedule_notification_service(db: Session, current_user: dict, payload: ScheduleNotificationRequest):
+def schedule_notification_service(db: Session, current_user: dict, payload: ScheduleNotificationRequest, access_token: str | None = None):
     _require_tenant_admin(current_user)
-    tenant_id = payload.tenant_id or _parse_tenant_id(current_user)
+    tenant_id = sender_tenant(db, current_user, payload.tenant_id, access_token)
+    require_recipients_in_business(db, current_user, tenant_id, payload.user_ids, access_token)
     return _dispatch_notification(
         db,
         current_user,
@@ -337,17 +357,14 @@ def schedule_notification_service(db: Session, current_user: dict, payload: Sche
     )
 
 
-def send_to_tenant_service(db: Session, current_user: dict, payload: SendToTenantRequest):
+def send_to_tenant_service(db: Session, current_user: dict, payload: SendToTenantRequest, access_token: str | None = None):
     debug_logger.info(
         "[NOTIF_DEBUG] POST /notifications/send-to-tenant called by user_id=%s tenant_id=%s",
         current_user.get("id"), payload.tenant_id,
     )
-    if current_user.get("role") == "provider":
-        own_tenant = _parse_tenant_id(current_user)
-        if own_tenant and own_tenant != payload.tenant_id:
-            raise HTTPException(status_code=403, detail="Cannot send to another tenant.")
-    else:
+    if current_user.get("role") != "provider":
         _require_super_admin(current_user)
+    sender_tenant(db, current_user, payload.tenant_id, access_token)
 
     user_ids = list_tenant_user_ids(payload.tenant_id)
     if not user_ids:
@@ -372,13 +389,14 @@ def send_to_tenant_service(db: Session, current_user: dict, payload: SendToTenan
     )
 
 
-def send_to_users_service(db: Session, current_user: dict, payload: SendToUsersRequest):
+def send_to_users_service(db: Session, current_user: dict, payload: SendToUsersRequest, access_token: str | None = None):
     debug_logger.info(
         "[NOTIF_DEBUG] POST /notifications/send-to-users called by user_id=%s payload_user_ids=%s",
         current_user.get("id"), [str(u) for u in payload.user_ids],
     )
     _require_tenant_admin(current_user)
-    tenant_id = payload.tenant_id or _parse_tenant_id(current_user)
+    tenant_id = sender_tenant(db, current_user, payload.tenant_id, access_token)
+    require_recipients_in_business(db, current_user, tenant_id, payload.user_ids, access_token)
     return _dispatch_notification(
         db,
         current_user,
@@ -393,13 +411,14 @@ def send_to_users_service(db: Session, current_user: dict, payload: SendToUsersR
     )
 
 
-def send_to_groups_service(db: Session, current_user: dict, payload: SendToGroupsRequest):
+def send_to_groups_service(db: Session, current_user: dict, payload: SendToGroupsRequest, access_token: str | None = None):
     debug_logger.info(
         "[NOTIF_DEBUG] POST /notifications/send-to-groups called by user_id=%s payload_group_user_ids=%s",
         current_user.get("id"), [str(u) for u in payload.group_user_ids],
     )
     _require_tenant_admin(current_user)
-    tenant_id = payload.tenant_id or _parse_tenant_id(current_user)
+    tenant_id = sender_tenant(db, current_user, payload.tenant_id, access_token)
+    require_recipients_in_business(db, current_user, tenant_id, payload.group_user_ids, access_token)
     return _dispatch_notification(
         db,
         current_user,

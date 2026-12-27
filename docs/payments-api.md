@@ -115,7 +115,7 @@ Someone else's payment, refund or invoice always answers 404, exactly as if it d
 | `GET /currencies/rates` | public | current rates: 1 base currency = this many of each |
 | `GET /currencies/convert?amount=&from=&to=` | public | convert, rounded to the target's decimals |
 | `GET` / `PUT /currencies/preference` | signed in | my preferred currency |
-| `POST /currencies`, `PATCH /currencies/{code}`, `GET /currencies/admin/all` | Super Admin | add, switch on/off, set min/max, list all |
+| `POST /currencies`, `PATCH /currencies/{code}`, `GET /currencies/admin/all` | Super Admin | add, switch on/off, set min/max, list all. Switching off gives 409 `CURRENCY_HAS_UNSETTLED_BALANCE` (with `unpaid_payments`, `open_settlements`) while money in that currency has not been paid out |
 | `POST /currencies/rates` | Super Admin | set a rate by hand (`pinned: true` keeps the automatic refresh away) |
 | `POST /currencies/rates/refresh` | Super Admin | fetch the latest rates now |
 | `GET /currencies/rates/history` | Super Admin | every rate ever set |
@@ -200,6 +200,19 @@ Commission is the platform's share of the **pre-tax** amount (the business's own
 **Netting per currency.** By default everything is converted into the payout currency. With `net_by_currency` on, nothing is converted: a business is settled once for each currency its customers paid in (gross, commission, fees and net all in that currency), so `POST /settlements/run` can create several settlements for one business and returns them in `settlements` (`settlement` is the first). The per-payment `fixed_fee` and `min_payout` are set in the payout currency and converted into each one. The platform turns it on for everyone with `net_by_currency` in `PUT /billing/policy`, or for one business with `net_by_currency` in `PUT /settlements/config` (`null` = follow the policy; `effective_net_by_currency` shows what applies). Needs `alembic upgrade head`.
 
 **The money itself is not moved by this system.** It creates the settlement and finance records the transfer reference (`/pay`). Connecting an automatic payout (RazorpayX, Stripe Connect) is a separate piece of work.
+
+### Connecting a business's Stripe account (`/billing/gateway-connections/stripe`)
+
+| Route | Who | |
+|---|---|---|
+| `POST /billing/gateway-connections/stripe` `{country, contact_email?, tenant_id?}` | Enterprise Admin, Super Admin (`tenant_id`) | creates the connected account once and returns `{provider, status, onboarding_url, expires_at}` (`expires_at`: seconds since 1970) |
+| `POST /billing/gateway-connections/stripe/refresh` `{country, tenant_id?}` | same | reads it from Stripe: `{id, provider, status, account_id, requirements_due}`; `status` is `active` once it can receive transfers |
+
+* Accounts are created with Stripe **Accounts v2** (`POST /v2/core/accounts`, `Stripe-Version: STRIPE_CONNECT_API_VERSION`) as a *recipient* of transfers, with the Express Dashboard.
+* **The platform pays the Stripe fees and carries these accounts' negative balances.** For a transfer-only account Stripe allows no other combination, so the old `STRIPE_CONNECT_LOSSES_COLLECTOR` setting is no longer read.
+* `contact_email` defaults to the business's email, then to the signed-in Enterprise Admin's. With neither: `422 CONTACT_EMAIL_REQUIRED`.
+* Accounts connected earlier (Accounts v1) keep their id; their link and status are read the old way if v2 refuses them.
+* Stripe refusals are returned as `502` with Stripe's message.
 
 ## 9. Reports and finance (`/payment-reports`, `/finance`)
 

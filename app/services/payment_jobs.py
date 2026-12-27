@@ -49,7 +49,7 @@ def run_jobs(db: Session, which: tuple[str, ...] = JOBS, *, access_token: str | 
             elif job == "settlements":
                 out[job] = settlement_service.run_due(db, scheduled=scheduled)
                 from app.services import payment_payouts
-                out[job]["payouts"] = payment_payouts.run_due(db)
+                out[job]["payouts"] = payment_payouts.run_due(db, access_token=access_token)
             elif job == "clearing":
                 from app.services import payment_clearing
                 out[job] = payment_clearing.run_due(db)

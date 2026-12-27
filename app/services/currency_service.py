@@ -11,11 +11,11 @@ from uuid import UUID
 
 import requests
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models.payment_model import Currency, CurrencyPreference, ExchangeRate
+from app.models.payment_model import Currency, CurrencyPreference, ExchangeRate, MerchantSettlement, Payment
 from app.services import finance_audit, platform_settings
 from app.utils.money import default_decimals, quantize, to_decimal
 
@@ -139,6 +139,8 @@ def update_currency(db: Session, actor, code: str, payload) -> Currency:
         changes["min_amount"] = changes["max_amount"] = None
     if row.code == base_currency() and changes.get("is_active") is False:
         raise HTTPException(status_code=409, detail="The base currency cannot be switched off")
+    if row.is_active and changes.get("is_active") is False:
+        _require_paid_out(db, row.code)
     _check_limits(changes.get("min_amount", row.min_amount), changes.get("max_amount", row.max_amount))
     for key, value in changes.items():
         setattr(row, key, value)
@@ -146,6 +148,19 @@ def update_currency(db: Session, actor, code: str, payload) -> Currency:
     db.commit()
     db.refresh(row)
     return row
+
+
+def _require_paid_out(db: Session, code: str) -> None:
+    """Refuses (409) while money taken or due in this currency has not been paid out to the business: a paid payment in it that is not
+    in a paid settlement, or an unfinished settlement in it. Fully refunded payments and the platform's own sales owe nobody."""
+    payments = (db.query(func.count(Payment.id)).outerjoin(MerchantSettlement, MerchantSettlement.id == Payment.settlement_id)
+                .filter(Payment.tenant_id.isnot(None), Payment.charge_currency == code, Payment.status.in_(("succeeded", "partially_refunded")),
+                        or_(Payment.settlement_id.is_(None), MerchantSettlement.status != "paid")).scalar())
+    settlements = (db.query(func.count(MerchantSettlement.id))
+                   .filter(MerchantSettlement.currency == code, MerchantSettlement.status.notin_(("paid", "cancelled"))).scalar())
+    if payments or settlements:
+        raise _err(409, f"{code} cannot be switched off yet: money in it has not been paid out ({payments} payments, {settlements} settlements)",
+                   "CURRENCY_HAS_UNSETTLED_BALANCE", currency=code, unpaid_payments=payments, open_settlements=settlements)
 
 
 def check_amount_limits(db: Session, code: str, amount: Decimal) -> None:

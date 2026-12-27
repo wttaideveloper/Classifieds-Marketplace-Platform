@@ -109,6 +109,8 @@ class BankMethodBody(StrictBody):
 class ConnectionBody(StrictBody):
     tenant_id: UUID | None = None
     country: str = Field(pattern=r"^[A-Z]{2}$")
+    contact_email: str | None = Field(None, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
+                                      description="Stripe's contact for the account. Default: the business's email, else the signed-in Enterprise Admin's")
 
 
 class PayoutReconcile(StrictBody):

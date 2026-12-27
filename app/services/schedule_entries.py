@@ -170,6 +170,10 @@ def booking_sync_entry(db: Session, booking) -> Entry:
 # ---------------------------------------------------------------- events
 
 def event_entries(db: Session, event) -> list[Entry]:
+    """One entry per scheduled session, or one for the whole Event when it has no sessions.
+
+    When it has sessions and none is scheduled (no usable date and start time), the business's calendar gets the whole Event instead, if the Event's own
+    dates are valid. That fallback is for the business only: it has no `uid` and no attendees, so no customer is invited from it."""
     from app.models.event_aux_models import EventRegistration
     from app.services import event_holds
     from app.services import meeting_service as ms
@@ -204,16 +208,20 @@ def event_entries(db: Session, event) -> list[Entry]:
                              active=active_event, uid=f"event-{event.id}-{sid}@invigorate", location=place, organizer_name=org, label=title,
                              merchant_description="\n".join([registered] + _meeting_lines(link, passcode, note)), merchant_location=place or link, time_zone=zone,
                              meeting_ref=("event_session", event.id, sid), customer_description=_join_note(online, "event"), attendees=people(sid)))
-        return out
+        if out:
+            return out
+    fallback = bool(sessions)
     begins = ms._utc(event.start_date, event)
     if begins is None:
         return []
     ends = ms._utc(event.end_date, event) if event.end_date else None
+    if fallback and ends is not None and ends <= begins:
+        return []
     return [Entry(resource_type="event", resource_id=event.id, scope="", tenant_id=tenant, title=event.title or "Event", start_utc=begins, end_utc=ends or begins + timedelta(hours=1),
-                  active=active_event, uid=f"event-{event.id}@invigorate", location=place, organizer_name=org, label=event.title or "Event",
+                  active=active_event, uid="" if fallback else f"event-{event.id}@invigorate", location=place, organizer_name=org, label=event.title or "Event",
                   merchant_description="\n".join([registered] + _meeting_lines(*whole)), merchant_location=place or whole[0], time_zone=zone,
                   meeting_ref=("event", event.id, ""), customer_description=_join_note(online, "event"),
-                  attendees=people(None))]
+                  attendees=[] if fallback else people(None))]
 
 
 # ---------------------------------------------------------------- trainings

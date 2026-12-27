@@ -464,10 +464,14 @@ def get_checkout(db: Session, actor, payment_id: UUID) -> tuple[Payment, dict]:
         raise _err(409, f"This payment is {STATUS_LABELS[payment.status].lower()}")
     if payment.expires_at is not None and payment.expires_at <= _now():
         raise _err(409, "This payment has expired. Start a new one")
-    params = (payment.extra or {}).get("client_params", {})
-    if payment.provider == "stripe" and settings.STRIPE_PUBLISHABLE_KEY:
-        params = {**params, "publishable_key": settings.STRIPE_PUBLISHABLE_KEY}
-    return payment, params
+    return payment, (payment.extra or {}).get("client_params", {})
+
+
+def with_publishable_key(payment: Payment, params: dict) -> dict:
+    """Stripe.js also needs the publishable key. It is added when answering, not stored, so a changed key is used at once."""
+    if params and payment.provider == "stripe" and settings.STRIPE_PUBLISHABLE_KEY:
+        return {**params, "publishable_key": settings.STRIPE_PUBLISHABLE_KEY}
+    return params
 
 
 # ---------------------------------------------------------------- the state machine

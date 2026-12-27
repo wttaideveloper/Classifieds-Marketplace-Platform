@@ -14,6 +14,10 @@ from app.services import payment_service, payment_view
 router = APIRouter(tags=["Payments"])
 
 
+def _checkout_response(db: Session, payment, checkout: dict, actor: PayActor) -> CheckoutResponse:
+    return CheckoutResponse(payment=payment_view.payment_response(db, payment, actor), checkout=payment_service.with_publishable_key(payment, checkout))
+
+
 @router.post("/quote", response_model=QuoteResponse, summary="Price of a payment before the customer confirms it",
              description="Shows the items, the tax per component, the exchange rate and the amount in the currency the customer will pay in. "
                          "`gateway` is the one POST /payments will use, so the app can show only that payment method. "
@@ -30,7 +34,7 @@ def quote_payment(payload: PaymentRequest = Body(...), db: Session = Depends(get
 def create_payment(request: Request, payload: PaymentRequest = Body(...), idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
                    db: Session = Depends(get_db), actor: PayActor = Depends(get_pay_actor)):
     payment, checkout = payment_service.create_payment(db, actor, payload, idempotency_key, access_token=actor.token)
-    return CheckoutResponse(payment=payment_view.payment_response(db, payment, actor), checkout=checkout)
+    return _checkout_response(db, payment, checkout, actor)
 
 
 @router.get("/gateway/status", summary="The payment gateway and whether it works (Super Admin, Enterprise Admin)",
@@ -89,7 +93,7 @@ def get_payment(payment_id: UUID = Path(...), db: Session = Depends(get_db), act
             description="Gives the person who is paying what the gateway's SDK needs, for a payment that is waiting (for example one a business asked them to make).")
 def get_checkout(payment_id: UUID, db: Session = Depends(get_db), actor: PayActor = Depends(get_pay_actor)):
     payment, params = payment_service.get_checkout(db, actor, payment_id)
-    return CheckoutResponse(payment=payment_view.payment_response(db, payment, actor), checkout=params)
+    return _checkout_response(db, payment, params, actor)
 
 
 @router.post("/{payment_id}/verify", response_model=PaymentResponse, summary="Verify a payment with the gateway",
@@ -114,7 +118,7 @@ def retry_payment(payment_id: UUID, payload: RetryRequest = Body(default_factory
             payment, checkout = payment_service.retry_payment(db, actor, payment_id, payload, access_token=actor.token)
     else:
         payment, checkout = payment_service.retry_payment(db, actor, payment_id, payload, access_token=actor.token)
-    return CheckoutResponse(payment=payment_view.payment_response(db, payment, actor), checkout=checkout)
+    return _checkout_response(db, payment, checkout, actor)
 
 
 @router.post("/{payment_id}/cancel", response_model=PaymentResponse, summary="Cancel a payment",

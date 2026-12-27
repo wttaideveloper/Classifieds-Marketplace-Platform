@@ -1,9 +1,9 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Path, Query, status
+from fastapi import APIRouter, Body, Depends, Path, Query, Request, status
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_user
+from app.core.dependencies import extract_access_token, get_current_user
 from app.db.database import get_db
 from app.schemas.common_schema import DEFAULT_PAGE, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from app.schemas.notification_schema import (
@@ -41,11 +41,12 @@ router = APIRouter(tags=["Platform Notifications"])
     summary="Create Notification",
 )
 def create_notification(
+    request: Request,
     payload: NotificationCreate = Body(...),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return create_notification_service(db, current_user, payload)
+    return create_notification_service(db, current_user, payload, extract_access_token(request))
 
 
 @router.get(
@@ -94,12 +95,13 @@ def get_notification(
     summary="Update Notification",
 )
 def update_notification(
+    request: Request,
     notification_id: UUID = Path(...),
     payload: NotificationUpdate = Body(...),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return update_notification_service(db, current_user, notification_id, payload)
+    return update_notification_service(db, current_user, notification_id, payload, extract_access_token(request))
 
 
 @router.delete(
@@ -107,11 +109,12 @@ def update_notification(
     summary="Delete Notification",
 )
 def delete_notification(
+    request: Request,
     notification_id: UUID = Path(...),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return delete_notification_service(db, current_user, notification_id)
+    return delete_notification_service(db, current_user, notification_id, extract_access_token(request))
 
 
 @router.post(
@@ -120,11 +123,12 @@ def delete_notification(
     summary="Send Notification Immediately",
 )
 def send_notification(
+    request: Request,
     payload: SendNotificationRequest = Body(...),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return send_notification_service(db, current_user, payload)
+    return send_notification_service(db, current_user, payload, extract_access_token(request))
 
 
 @router.post(
@@ -133,11 +137,12 @@ def send_notification(
     summary="Schedule Notification",
 )
 def schedule_notification(
+    request: Request,
     payload: ScheduleNotificationRequest = Body(...),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return schedule_notification_service(db, current_user, payload)
+    return schedule_notification_service(db, current_user, payload, extract_access_token(request))
 
 
 @router.post(
@@ -146,11 +151,12 @@ def schedule_notification(
     summary="Send Notification To Tenant",
 )
 def send_to_tenant(
+    request: Request,
     payload: SendToTenantRequest = Body(...),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return send_to_tenant_service(db, current_user, payload)
+    return send_to_tenant_service(db, current_user, payload, extract_access_token(request))
 
 
 @router.post(
@@ -159,11 +165,12 @@ def send_to_tenant(
     summary="Send Notification To Selected Users",
 )
 def send_to_users(
+    request: Request,
     payload: SendToUsersRequest = Body(...),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return send_to_users_service(db, current_user, payload)
+    return send_to_users_service(db, current_user, payload, extract_access_token(request))
 
 
 @router.post(
@@ -172,11 +179,12 @@ def send_to_users(
     summary="Send Notification To User Group",
 )
 def send_to_groups(
+    request: Request,
     payload: SendToGroupsRequest = Body(...),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    return send_to_groups_service(db, current_user, payload)
+    return send_to_groups_service(db, current_user, payload, extract_access_token(request))
 
 
 @router.get(

@@ -73,7 +73,7 @@ def remove_bank(id: UUID, db: Session = Depends(get_db), actor: PayActor = Depen
 @router.post("/gateway-connections/stripe")
 def connect_stripe(body: ConnectionBody, db: Session = Depends(get_db), actor: PayActor = Depends(require_merchant_or_admin)):
     from app.services.payment_connections import connect
-    return connect(db, actor, body.tenant_id, body.country)
+    return connect(db, actor, body.tenant_id, body.country, body.contact_email)
 
 
 @router.post("/gateway-connections/stripe/refresh")

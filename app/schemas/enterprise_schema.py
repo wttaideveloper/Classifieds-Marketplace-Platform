@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
@@ -364,3 +365,18 @@ class EnterpriseSetupState(BaseModel):
 class EnterpriseSetupResult(BaseModel):
     created: bool = Field(..., description="False when the business already had its Enterprise (returned unchanged; nothing in the request was applied).")
     enterprise: EnterpriseResponse
+
+
+class EligibleProvider(BaseModel):
+    user_id: UUID = Field(description="Send this as the Service's provider_user_id")
+    name: str | None = None
+    eligibility: Literal["individual_provider", "team_member"]
+
+
+class EligibleProvidersResponse(BaseModel):
+    enterprise_id: UUID
+    tenant_id: UUID
+    business_type: Literal["individual_provider", "organisation"]
+    providers: list[EligibleProvider]
+    ineligible_reason: Literal["PROVIDER_SUSPENDED", "PROVIDER_NOT_APPROVED", "ENTERPRISE_INACTIVE"] | None = None
+    team_members_checked: bool = Field(True, description="False: the member list could not be read, so only the individual provider is listed")

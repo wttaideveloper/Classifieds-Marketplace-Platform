@@ -204,8 +204,9 @@ class Settings(BaseSettings):
     PROVIDER_IDENTITY_INDUSTRY_TYPE: str = "healthcare"
     PROVIDER_IDENTITY_COMPANY_SIZE: str = "1-10"
     PROVIDER_IDENTITY_PLAN: str = "starter"
-    # Stripe Connect account creation: who carries a connected account's negative balances. "stripe" (full Stripe Dashboard) or "application" (Express).
-    STRIPE_CONNECT_LOSSES_COLLECTOR: Literal["stripe", "application"] = "stripe"
+    # Stripe Connect uses Accounts v2; this version is sent on those requests only, so other Stripe calls are unaffected.
+    STRIPE_CONNECT_API_VERSION: str = "2026-12-16.endive"
+    STRIPE_CONNECT_LOSSES_COLLECTOR: str = ""               # no longer read (Accounts v2 allows only the platform here). Kept so old .env files still load
     NOTIFICATION_TOP_CATEGORIES: str = ""                   # comma list: categories shown as a banner at the top of the screen (empty = built-in defaults)
     NOTIFICATION_BOTTOM_CATEGORIES: str = ""                # comma list: categories shown at the bottom of the screen
     FEEDBACK_PROMPT_SNOOZE_HOURS: int = 24                  # a dismissed feedback pop-up is not shown again for this long

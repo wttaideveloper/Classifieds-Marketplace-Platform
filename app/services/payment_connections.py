@@ -1,10 +1,22 @@
-"""Connected enterprise payout accounts; customer charges remain on the platform."""
+"""Connected enterprise payout accounts; customer charges remain on the platform.
+
+Accounts are created with Stripe Accounts v2 (POST /v2/core/accounts) as recipients: they only receive transfers from the platform's balance. For that
+Stripe allows one combination: Express Dashboard, with the platform collecting the fees and carrying the account's losses.
+"""
+import hashlib
+import json
+from datetime import datetime
+
 from fastapi import HTTPException
 from app.core.config import settings
+from app.models.enterprise_model import Enterprise
 from app.models.payment_model import GatewayConnection
 from app.services import finance_audit, payment_policy
 from app.services.payment_gateways import get_gateway
 from app.services.payment_gateways.base import GatewayError
+
+# v2 refusals that mean "this account was not set up through Accounts v2"
+OLD_ACCOUNT_CODES = ('v1_account_instead_of_v2_account', 'configs_must_match_to_use_account_links')
 
 
 def tenant(actor, tenant_id):
@@ -17,20 +29,46 @@ def tenant(actor, tenant_id):
     return actor.tenant_id
 
 
-def account_params(country, tenant_id):
-    """Stripe no longer accepts the legacy `type` field: the account is described by its controller properties instead. Only the transfers capability is
-    asked for (customer charges stay on the platform). Stripe does not allow the Express dashboard when it carries the losses, hence "full" there."""
-    if settings.STRIPE_CONNECT_LOSSES_COLLECTOR == 'application':
-        controller = {'losses': {'payments': 'application'}, 'fees': {'payer': 'application'},
-                      'stripe_dashboard': {'type': 'express'}, 'requirement_collection': 'stripe'}
-    else:
-        controller = {'losses': {'payments': 'stripe'}, 'fees': {'payer': 'account'},
-                      'stripe_dashboard': {'type': 'full'}, 'requirement_collection': 'stripe'}
-    return {'controller': controller, 'country': country, 'capabilities': {'transfers': {'requested': True}},
-            'metadata': {'tenant_id': str(tenant_id)}}
+def account_params(country, tenant_id, contact_email, display_name=None):
+    params = {'contact_email': contact_email, 'dashboard': 'express', 'identity': {'country': country},
+              'configuration': {'recipient': {'capabilities': {'stripe_balance': {'stripe_transfers': {'requested': True}}}}},
+              'defaults': {'responsibilities': {'fees_collector': 'application', 'losses_collector': 'application'}},
+              'metadata': {'tenant_id': str(tenant_id)}}
+    if display_name:
+        params['display_name'] = display_name
+    return params
 
 
-def connect(db, actor, tenant_id, country):
+def _new_account(db, actor, tenant_id, country, supplied_email):
+    business = db.query(Enterprise).filter(Enterprise.tenant_id == tenant_id, Enterprise.is_deleted.is_(False)).order_by(Enterprise.created_at).first()
+    # A Super Admin's own address is never used: it is not the business's.
+    email = supplied_email or (business.business_email if business else None) or (None if actor.is_super_admin else actor.email)
+    if not email or '@' not in email:
+        raise HTTPException(422, {'code': 'CONTACT_EMAIL_REQUIRED', 'message': 'Send contact_email: Stripe needs one to create the account'})
+    name = (business.business_short_name or business.business_legal_name) if business else None
+    return account_params(country, tenant_id, email.strip(), name)
+
+
+def _onboarding_link(gateway, account_id, *, just_created):
+    urls = {'refresh_url': settings.FRONTEND_URL, 'return_url': settings.FRONTEND_URL}
+    try:
+        return gateway._call('POST', '/core/account_links', {'account': account_id, 'use_case': {'type': 'account_onboarding', 'account_onboarding': urls}},
+                             v2=True)
+    except GatewayError as refused:
+        if just_created or refused.code not in OLD_ACCOUNT_CODES:
+            raise
+        try:                                                    # an account connected before Accounts v2
+            return gateway._call('POST', '/account_links', {'account': account_id, 'type': 'account_onboarding', **urls})
+        except GatewayError:
+            raise refused
+
+
+def _epoch(value):
+    """expires_at as seconds since 1970, as this API has always returned it (v2 sends an ISO timestamp)."""
+    return int(datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()) if isinstance(value, str) else value
+
+
+def connect(db, actor, tenant_id, country, contact_email=None):
     tenant_id = tenant(actor, tenant_id)
     if not actor.is_super_admin and not payment_policy.read(db)['enterprise_gateway_selection']:
         raise HTTPException(403, 'Enterprise gateway selection is locked')
@@ -41,19 +79,39 @@ def connect(db, actor, tenant_id, country):
         db.flush()
     gateway = get_gateway('stripe')
     try:
-        if not row.account_id:
-            # the key names what is sent: Stripe replays a stored error for a reused key, and refuses it with different parameters
-            account = gateway._call('POST', '/accounts', account_params(country, tenant_id),
-                                    f'account-{tenant_id}-{country}-{settings.STRIPE_CONNECT_LOSSES_COLLECTOR}')
+        just_created = not row.account_id
+        if just_created:
+            params = _new_account(db, actor, tenant_id, country, contact_email)
+            # the key names what is sent: Stripe refuses a reused key with different parameters
+            digest = hashlib.sha256(json.dumps(params, sort_keys=True).encode()).hexdigest()[:24]
+            account = gateway._call('POST', '/core/accounts', params, f'account-v2-{tenant_id}-{digest}', v2=True)
             row.account_id = account['id']
             db.commit()
-        link = gateway._call('POST', '/account_links', {'account': row.account_id, 'type': 'account_onboarding',
-                'refresh_url': settings.FRONTEND_URL, 'return_url': settings.FRONTEND_URL})
+        link = _onboarding_link(gateway, row.account_id, just_created=just_created)
     except GatewayError as exc:
         raise HTTPException(502, exc.message) from exc
     finance_audit.record(db, actor, 'gateway_onboarding', 'gateway_connection', row.id, tenant_id=tenant_id)
     db.commit()
-    return {'provider': 'stripe', 'status': row.status, 'onboarding_url': link['url'], 'expires_at': link.get('expires_at')}
+    return {'provider': 'stripe', 'status': row.status, 'onboarding_url': link['url'], 'expires_at': _epoch(link.get('expires_at'))}
+
+
+def _transfer_state(gateway, account_id):
+    """(can receive transfers, what the business still has to give Stripe)."""
+    try:
+        account = gateway._call('GET', f'/core/accounts/{account_id}', {'include': ['configuration.recipient', 'requirements']}, v2=True)
+    except GatewayError as exc:
+        if exc.code != 'v1_account_instead_of_v2_account':
+            raise
+        account = {}
+    recipient = (account.get('configuration') or {}).get('recipient') or {}
+    state = (((recipient.get('capabilities') or {}).get('stripe_balance') or {}).get('stripe_transfers') or {}).get('status')
+    if state is None:                                           # an account connected before Accounts v2
+        old = gateway._call('GET', f'/accounts/{account_id}')
+        return old.get('capabilities', {}).get('transfers') == 'active', old.get('requirements', {}).get('currently_due', [])
+    entries = (account.get('requirements') or {}).get('entries') or []
+    due = [entry.get('description') for entry in entries
+           if entry.get('awaiting_action_from') == 'user' and (entry.get('minimum_deadline') or {}).get('status') in ('currently_due', 'past_due')]
+    return state == 'active', due
 
 
 def refresh(db, actor, tenant_id):
@@ -62,10 +120,9 @@ def refresh(db, actor, tenant_id):
     if not row or not row.account_id:
         raise HTTPException(404, 'Gateway connection not found')
     try:
-        account = get_gateway('stripe')._call('GET', f'/accounts/{row.account_id}')
+        active, due = _transfer_state(get_gateway('stripe'), row.account_id)
     except GatewayError as exc:
         raise HTTPException(502, exc.message) from exc
-    row.status = 'active' if account.get('capabilities', {}).get('transfers') == 'active' else 'pending'
+    row.status = 'active' if active else 'pending'
     db.commit()
-    return {'id': row.id, 'provider': row.provider, 'status': row.status, 'account_id': row.account_id,
-            'requirements_due': account.get('requirements', {}).get('currently_due', [])}
+    return {'id': row.id, 'provider': row.provider, 'status': row.status, 'account_id': row.account_id, 'requirements_due': due}

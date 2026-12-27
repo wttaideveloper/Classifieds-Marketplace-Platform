@@ -79,7 +79,10 @@ booking.
 **What is synced:**
 - 1:1 appointments.
 - Group slots, as one entry with the booked count.
-- Event sessions, or the whole Event when it has no sessions.
+- Event sessions, or the whole Event when it has no sessions. A session is *scheduled* when it has a `session_date` and a 24-hour `start_time`; unscheduled
+  sessions get no entry. When **none** is scheduled, the whole Event is written instead (it must be published, with a start date and an end date, if any,
+  after it). Scheduling a session later replaces that entry with the session entries. This fallback is for the business's calendar only: customers are not
+  invited from it.
 - Training sessions: standalone live sessions and the curriculum's scheduled Live and Venue lessons (`resource_type: "training_lesson"`). A Venue lesson
   needs a date and time; its location is the lesson's `venue` and `address`, else the Training's. It has no meeting.
 - Not the Training's whole period: only dated sessions and lessons (the `.ics` file and the platform calendar do show the period).

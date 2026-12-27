@@ -147,7 +147,8 @@ def update_preferred_currency(payload: PreferenceBody = Body(...), db: Session =
 
 
 @router.patch("/{code}", response_model=CurrencyResponse, summary="Change a currency (Super Admin)",
-              description="Switch it on or off, rename it, or set its smallest and largest single payment. The number of decimals is fixed once created.")
+              description="Switch it on or off, rename it, or set its smallest and largest single payment. The number of decimals is fixed once created. "
+                          "Switching off is refused with 409 `CURRENCY_HAS_UNSETTLED_BALANCE` while money in that currency has not been paid out to a business.")
 def change_currency(code: str = Path(..., min_length=3, max_length=3), payload: CurrencyUpdate = Body(...), db: Session = Depends(get_db),
                     actor: PayActor = Depends(require_super_admin)):
     return _currency(svc.update_currency(db, actor, code, payload))

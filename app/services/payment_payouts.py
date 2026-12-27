@@ -2,7 +2,7 @@
 from datetime import datetime
 from fastapi import HTTPException
 from app.models.payment_model import GatewayConnection, MerchantSettlement, Payment, PayoutAttempt, Refund, SettlementItem
-from app.services import currency_service, finance_audit, payment_eligibility, payment_policy
+from app.services import currency_service, finance_audit, payment_eligibility, payment_notifications, payment_policy
 from app.services.payment_gateways import get_gateway
 from app.services.payment_gateways.base import GatewayError
 from app.utils.money import to_minor
@@ -25,7 +25,7 @@ def verify_eligible(db, settlement):
     return payments
 
 
-def transfer(db, actor, id):
+def transfer(db, actor, id, *, access_token=None):
     row = db.query(MerchantSettlement).filter_by(id=id).populate_existing().with_for_update().first()
     if not row:
         raise HTTPException(404, 'Settlement not found')
@@ -47,10 +47,10 @@ def transfer(db, actor, id):
     key = f'payout-{attempt.id}'
     finance_audit.record(db, actor, 'payout_requested', 'settlement', row.id, after={'request_id': key}, tenant_id=row.tenant_id)
     db.commit()  # Persist intent before the external side effect; never blindly retry an ambiguous transfer.
-    return _submit(db, actor, row, attempt, key)
+    return _submit(db, actor, row, attempt, key, access_token)
 
 
-def _submit(db, actor, row, attempt, key):
+def _submit(db, actor, row, attempt, key, access_token=None):
     gateway = get_gateway('stripe')
     try:
         result = gateway._call('POST', '/transfers', {'amount': to_minor(row.net_amount, currency_service.decimals_for(db, row.currency)),
@@ -67,6 +67,7 @@ def _submit(db, actor, row, attempt, key):
     finance_audit.record(db, actor, 'payout_transferred', 'settlement', row.id,
                          after={'reference': result['id'], 'destination': attempt.destination}, tenant_id=row.tenant_id)
     db.commit()
+    payment_notifications.notify_settlement_completed(row.id, access_token=access_token or getattr(actor, 'token', None))
     return {'id': attempt.id, 'status': attempt.status, 'reference': attempt.gateway_reference}
 
 
@@ -107,17 +108,18 @@ def reconcile(db, actor, id, reference):
     finance_audit.record(db, actor, 'payout_reconciled', 'settlement', settlement.id,
                          after={'status': attempt.status, 'reference': result['id']}, tenant_id=settlement.tenant_id)
     db.commit()
+    payment_notifications.notify_settlement_completed(settlement.id, access_token=getattr(actor, 'token', None))  # sends only if paid, once
     return {'id': attempt.id, 'status': attempt.status, 'reference': attempt.gateway_reference}
 
 
-def run_due(db):
+def run_due(db, *, access_token=None):
     if payment_policy.read(db)['settlement_mode'] != 'automatic':
         return {'transferred': 0, 'skipped': 0}
     ids = [id for (id,) in db.query(MerchantSettlement.id).filter_by(status='pending').limit(100)]
     result = {'transferred': 0, 'skipped': 0}
     for id in ids:
         try:
-            outcome = transfer(db, None, id)
+            outcome = transfer(db, None, id, access_token=access_token)
             result['transferred' if outcome['status'] == 'transferred' else 'skipped'] += 1
         except HTTPException:
             db.rollback()

@@ -22,6 +22,7 @@ from app.services.payment_gateways.base import (
 )
 
 BASE_URL = "https://api.stripe.com/v1"
+BASE_URL_V2 = "https://api.stripe.com/v2"      # Accounts v2 (Connect): JSON bodies, and every request names its API version
 INTENT_STATUS = {
     "requires_payment_method": REQUIRES_PAYMENT_METHOD, "requires_confirmation": REQUIRES_PAYMENT_METHOD, "requires_action": REQUIRES_ACTION,
     "processing": PROCESSING, "requires_capture": AUTHORIZED, "succeeded": SUCCEEDED, "canceled": CANCELLED,
@@ -77,14 +78,18 @@ class StripeGateway(PaymentGateway):
     def health_check(self) -> None:
         self._call("GET", "/balance")
 
-    def _call(self, method: str, path: str, payload: dict | None = None, idempotency_key: str | None = None) -> dict:
+    def _call(self, method: str, path: str, payload: dict | None = None, idempotency_key: str | None = None, *, v2: bool = False) -> dict:
         if not self.secret_key:
             raise GatewayError("Stripe is not configured (STRIPE_SECRET_KEY)", code="not_configured")
         headers = {"Authorization": f"Bearer {self.secret_key}"}
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
+        body_args = {"data": form(payload or {}) if method != "GET" else None}
+        if v2:
+            headers["Stripe-Version"] = settings.STRIPE_CONNECT_API_VERSION
+            body_args = {"json": payload} if method != "GET" else {}
         try:
-            response = self.session.request(method, f"{BASE_URL}{path}", data=form(payload or {}) if method != "GET" else None,
+            response = self.session.request(method, f"{BASE_URL_V2 if v2 else BASE_URL}{path}", **body_args,
                                             params=form(payload or {}) if method == "GET" else None, headers=headers,
                                             timeout=settings.PAYMENT_GATEWAY_TIMEOUT_SECONDS)
         except requests.Timeout as exc:

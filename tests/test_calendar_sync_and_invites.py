@@ -263,6 +263,115 @@ def test_event_and_training_sessions_reach_the_calendar_and_their_attendees(cal)
     assert cal.fake.calls[-1][0] == "delete"                                                                 # the cancelled event leaves the calendar
 
 
+# ---------------------------------------------------------------- an Event whose sessions have no schedule
+
+UNSCHEDULED = [{"id": "s1", "title": "Opening", "session_date": "2030-01-01"}]                     # a date but no start time
+
+
+def scheduled(start, sid="s2", title="Workshop"):
+    return {"id": sid, "title": title, "session_date": start.date().isoformat(), "start_time": "10:00", "end_time": "11:00"}
+
+
+def make_event(cal, sessions, **extra):  # noqa: F811
+    start = datetime.utcnow().replace(microsecond=0) + timedelta(days=5)
+    values = dict(tenant_id=cal.tenant, enterprise_id=cal.ent.id, title="Wellness Week", description="", category="x", start_date=start,
+                  end_date=start + timedelta(days=2), time_zone="UTC", delivery_mode="in_person", pricing_type="free", ticket_types=[], status="published",
+                  organiser_name="Calm Clinic", sessions=sessions)
+    event = Event(**{**values, **extra})
+    cal.db.add(event)
+    cal.db.flush()
+    cal.db.add(EventRegistration(event_id=event.id, participant_name="Ann", participant_email="ann@example.test", status="confirmed", qr_code=uuid4().hex[:12]))
+    cal.db.commit()
+    return event
+
+
+def items(cal):  # noqa: F811
+    """(type, session id, status) of every calendar item."""
+    return sorted((i.resource_type, i.scope, i.status) for i in cal.db.query(CalendarSyncItem).all())
+
+
+def change(cal, event, **values):  # noqa: F811
+    for key, value in values.items():
+        setattr(event, key, value)
+    cal.db.commit()
+    scheduling_sync._event(cal.db, event.id)
+
+
+@pytest.mark.parametrize("sessions", [
+    UNSCHEDULED,
+    [{"id": "s1", "title": "Opening"}],
+    [{"id": "s1", "session_date": "2030-01-01", "start_time": "soon"}, {"id": "s2", "start_time": "10:00"}],
+])
+def test_an_event_with_no_scheduled_session_is_written_as_the_whole_event(cal, sessions):
+    connect(cal)
+    event = make_event(cal, sessions)
+    scheduling_sync._event(cal.db, event.id)
+    assert items(cal) == [("event", "", "synced")]
+    assert [(c[0], c[2], c[3]) for c in cal.fake.calls] == [("create", "Wellness Week", event.start_date)]
+
+
+def test_one_scheduled_session_keeps_the_calendar_to_sessions_only(cal):
+    connect(cal)
+    event = make_event(cal, [])
+    change(cal, event, sessions=[*UNSCHEDULED, scheduled(event.start_date)])
+    assert items(cal) == [("event_session", "s2", "synced")]
+
+
+def test_repeating_the_sync_and_resyncing_never_duplicates_the_whole_event(cal):
+    connect(cal)
+    event = make_event(cal, UNSCHEDULED)
+    scheduling_sync._event(cal.db, event.id)
+    scheduling_sync._event(cal.db, event.id)
+    for _ in range(2):
+        resynced = cal.as_user(cal.people.admin).post(f"{SYNC}/resync")
+        assert resynced.status_code == 200 and resynced.json()["created"] == 0 and resynced.json()["failed"] == 0, resynced.text
+    assert [c[0] for c in cal.fake.calls].count("create") == 1
+    assert items(cal) == [("event", "", "synced")]
+
+
+def test_scheduling_a_session_later_replaces_the_whole_event_and_back_again(cal):
+    connect(cal)
+    event = make_event(cal, UNSCHEDULED)
+    scheduling_sync._event(cal.db, event.id)
+
+    change(cal, event, sessions=[scheduled(event.start_date)])
+    assert items(cal) == [("event", "", "removed"), ("event_session", "s2", "synced")]
+    assert ("delete", "evt-1") in cal.fake.calls
+
+    change(cal, event, sessions=list(UNSCHEDULED))                                     # its schedule is taken away again
+    assert items(cal) == [("event", "", "synced"), ("event_session", "s2", "removed")]
+    assert ("delete", "evt-2") in cal.fake.calls
+
+    change(cal, event, status="cancelled")
+    assert items(cal) == [("event", "", "removed"), ("event_session", "s2", "removed")]
+    assert ("delete", "evt-3") in cal.fake.calls
+
+
+@pytest.mark.parametrize("extra", [{"start_date": None}, {"end_date": datetime(2001, 1, 1)}, {"status": "draft"}])
+def test_the_whole_event_needs_valid_dates_and_to_be_published(cal, extra):
+    connect(cal)
+    event = make_event(cal, UNSCHEDULED, **extra)
+    scheduling_sync._event(cal.db, event.id)
+    assert items(cal) == [] and cal.fake.calls == []
+
+
+def test_the_whole_event_fallback_sends_customers_nothing(cal, monkeypatch):
+    connect(cal)
+    event = make_event(cal, UNSCHEDULED)
+    scheduling_sync._event(cal.db, event.id)
+    assert cal.mails == []
+
+    # An invitation that failed while the Event had no sessions is not sent again from the business's fallback entry.
+    change(cal, event, sessions=[])
+    assert [m["method"] for m in cal.mails] == ["REQUEST"]
+    row = cal.db.query(CalendarInvite).one()
+    row.status = "failed"
+    cal.db.commit()
+    change(cal, event, sessions=list(UNSCHEDULED))
+    assert calendar_invites.retry_failed(cal.db) == {"retried": 0, "sent": 0}
+    assert len(cal.mails) == 1
+
+
 # ---------------------------------------------------------------- the adapters (fake HTTP)
 
 class Http:

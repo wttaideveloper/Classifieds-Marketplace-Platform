@@ -6,7 +6,7 @@ The last result is kept in pay_platform_settings ("gateway_health"). Only a CHAN
     payment_gateway_disconnected        it refused us or is not configured (keys missing, wrong or revoked)
     payment_gateway_restored            it works again
 
-Every gateway in use is checked: the platform default (PAYMENT_GATEWAY) and each gateway the Super Admin assigned to a business
+Every gateway in use is checked: the platform default (the payment policy's gateway, else PAYMENT_GATEWAY) and each gateway the Super Admin assigned to a business
 (payment_routing). The stored value keeps the platform default's result at the top level (as before) and every gateway's under
 "by_provider". An Enterprise Admin sees the status of the gateway their own business uses.
 """
@@ -26,9 +26,11 @@ KEY = "gateway_health"
 
 
 def current(db: Session, provider: str | None = None) -> dict:
+    from app.services import payment_routing
+
     platform_settings.sync(db)
     stored = platform_settings.get(KEY) or {}
-    provider = provider or settings.PAYMENT_GATEWAY
+    provider = provider or payment_routing.for_tenant(db, None)[0]
     if stored.get("provider") != provider:
         stored = (stored.get("by_provider") or {}).get(provider) or {}
     return {"provider": provider, "status": stored.get("status") or "unknown", "checked_at": stored.get("checked_at"), "since": stored.get("since"),
@@ -39,7 +41,7 @@ def status_for_admins(db: Session, actor) -> dict:
     """What an admin may see: the gateway's name and whether it works. Never a key, secret or webhook secret."""
     from app.services import payment_routing
 
-    provider, source = payment_routing.for_tenant(db, actor.tenant_id) if not actor.is_super_admin and getattr(actor, "tenant_id", None) else         (settings.PAYMENT_GATEWAY, payment_routing.SOURCE_PLATFORM)
+    provider, source = payment_routing.for_tenant(db, None if actor.is_super_admin else getattr(actor, "tenant_id", None))
     state = current(db, provider)
     label = {"ok": "Active", "connection_failed": "Connection Issue", "disconnected": "Connection Issue", "unknown": "Not checked yet"}[state["status"]]
     out = {"provider": state["provider"], "environment": "test" if state["provider"] == "test" else ("production" if settings.ENVIRONMENT == "production" else "sandbox"),
@@ -57,9 +59,10 @@ def check(db: Session, *, access_token: str | None = None) -> dict:
     from app.services import payment_routing
 
     now = datetime.utcnow().replace(microsecond=0).isoformat()
-    checked = {name: _check_one(db, name, now) for name in payment_routing.in_use(db)}
+    names = payment_routing.in_use(db)                              # the platform default comes first
+    checked = {name: _check_one(db, name, now) for name in names}
     results = {name: value for name, (value, _) in checked.items()}
-    default = results[settings.PAYMENT_GATEWAY]
+    default = results[names[0]]
     platform_settings.put(db, KEY, {**default, "by_provider": results}, None)
     db.commit()
     for value, previous in checked.values():                     # told only after the new state is saved
