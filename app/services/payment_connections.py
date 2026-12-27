@@ -1,7 +1,11 @@
 """Connected enterprise payout accounts; customer charges remain on the platform.
 
-Accounts are created with Stripe Accounts v2 (POST /v2/core/accounts) as recipients: they only receive transfers from the platform's balance. For that
-Stripe allows one combination: Express Dashboard, with the platform collecting the fees and carrying the account's losses.
+Accounts are created with Stripe Accounts v2 (POST /v2/core/accounts) and must be able to receive transfers from the platform's balance (a
+"recipient"). Who carries their losses (STRIPE_CONNECT_LOSSES_COLLECTOR) follows the platform's Connect settings, and decides the rest:
+
+* "stripe": full Dashboard, Stripe collects its fees, and the account is also a merchant (card_payments): Stripe does not offer this to a
+  recipient-only account.
+* "application": Express Dashboard, the platform collects the fees and carries the losses, recipient only.
 """
 import hashlib
 import json
@@ -30,13 +34,14 @@ def tenant(actor, tenant_id):
 
 
 def account_params(country, tenant_id, contact_email, display_name=None):
-    params = {'contact_email': contact_email, 'dashboard': 'express', 'identity': {'country': country},
-              'configuration': {'recipient': {'capabilities': {'stripe_balance': {'stripe_transfers': {'requested': True}}}}},
-              'defaults': {'responsibilities': {'fees_collector': 'application', 'losses_collector': 'application'}},
-              'metadata': {'tenant_id': str(tenant_id)}}
-    if display_name:
-        params['display_name'] = display_name
-    return params
+    losses = settings.STRIPE_CONNECT_LOSSES_COLLECTOR
+    configuration = {'recipient': {'capabilities': {'stripe_balance': {'stripe_transfers': {'requested': True}}}}}
+    if losses == 'stripe':
+        configuration['merchant'] = {'capabilities': {'card_payments': {'requested': True}}}
+    return {'contact_email': contact_email, 'display_name': display_name or contact_email,
+            'dashboard': 'full' if losses == 'stripe' else 'express', 'identity': {'country': country}, 'configuration': configuration,
+            'defaults': {'responsibilities': {'fees_collector': losses, 'losses_collector': losses}},
+            'metadata': {'tenant_id': str(tenant_id)}}
 
 
 def _new_account(db, actor, tenant_id, country, supplied_email):

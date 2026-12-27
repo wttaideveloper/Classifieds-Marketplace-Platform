@@ -208,8 +208,13 @@ Commission is the platform's share of the **pre-tax** amount (the business's own
 | `POST /billing/gateway-connections/stripe` `{country, contact_email?, tenant_id?}` | Enterprise Admin, Super Admin (`tenant_id`) | creates the connected account once and returns `{provider, status, onboarding_url, expires_at}` (`expires_at`: seconds since 1970) |
 | `POST /billing/gateway-connections/stripe/refresh` `{country, tenant_id?}` | same | reads it from Stripe: `{id, provider, status, account_id, requirements_due}`; `status` is `active` once it can receive transfers |
 
-* Accounts are created with Stripe **Accounts v2** (`POST /v2/core/accounts`, `Stripe-Version: STRIPE_CONNECT_API_VERSION`) as a *recipient* of transfers, with the Express Dashboard.
-* **The platform pays the Stripe fees and carries these accounts' negative balances.** For a transfer-only account Stripe allows no other combination, so the old `STRIPE_CONNECT_LOSSES_COLLECTOR` setting is no longer read.
+* Accounts are created with Stripe **Accounts v2** (`POST /v2/core/accounts`, `Stripe-Version: STRIPE_CONNECT_API_VERSION`) as a *recipient* of transfers.
+* `STRIPE_CONNECT_LOSSES_COLLECTOR` says who carries these accounts' negative balances. It **must match the platform's Connect settings in the Stripe Dashboard**, or Stripe refuses the account:
+
+| Value | Account that is created |
+|---|---|
+| `stripe` (default) | full Dashboard, Stripe collects its fees, `merchant` (`card_payments`) as well as `recipient`, so onboarding asks the business for merchant details too |
+| `application` | Express Dashboard, the platform pays the fees and carries the losses, `recipient` only |
 * `contact_email` defaults to the business's email, then to the signed-in Enterprise Admin's. With neither: `422 CONTACT_EMAIL_REQUIRED`.
 * Accounts connected earlier (Accounts v1) keep their id; their link and status are read the old way if v2 refuses them.
 * Stripe refusals are returned as `502` with Stripe's message.

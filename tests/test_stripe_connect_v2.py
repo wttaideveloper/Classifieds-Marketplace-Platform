@@ -63,7 +63,7 @@ def existing(w, account_id="acct_old"):
     w.db.commit()
 
 
-def test_the_account_is_created_with_accounts_v2_as_a_recipient(connect):
+def test_the_account_is_created_with_accounts_v2_with_stripe_carrying_the_losses(connect):
     stripe = connect.use()
 
     resp = post(connect)
@@ -76,12 +76,24 @@ def test_the_account_is_created_with_accounts_v2_as_a_recipient(connect):
     assert account["headers"]["Stripe-Version"] == "2026-12-16.endive" and link["headers"]["Stripe-Version"] == "2026-12-16.endive"
     assert account["headers"]["Idempotency-Key"].startswith(f"account-v2-{TENANT_A}-")
     assert account["json"] == {
-        "contact_email": "calm@example.test", "display_name": "Calm Clinic", "dashboard": "express", "identity": {"country": "US"},
-        "configuration": {"recipient": {"capabilities": {"stripe_balance": {"stripe_transfers": {"requested": True}}}}},
-        "defaults": {"responsibilities": {"fees_collector": "application", "losses_collector": "application"}},
+        "contact_email": "calm@example.test", "display_name": "Calm Clinic", "dashboard": "full", "identity": {"country": "US"},
+        "configuration": {"recipient": {"capabilities": {"stripe_balance": {"stripe_transfers": {"requested": True}}}},
+                          "merchant": {"capabilities": {"card_payments": {"requested": True}}}},
+        "defaults": {"responsibilities": {"fees_collector": "stripe", "losses_collector": "stripe"}},
         "metadata": {"tenant_id": str(TENANT_A)}}
     assert link["json"] == {"account": "acct_new", "use_case": {"type": "account_onboarding", "account_onboarding": {
         "refresh_url": settings.FRONTEND_URL, "return_url": settings.FRONTEND_URL}}}
+
+
+def test_a_platform_that_carries_the_losses_itself_creates_a_recipient_only_express_account(connect, monkeypatch):
+    monkeypatch.setattr(settings, "STRIPE_CONNECT_LOSSES_COLLECTOR", "application")
+    stripe = connect.use()
+
+    assert post(connect).status_code == 200
+
+    sent = stripe.calls[0][2]["json"]
+    assert sent["dashboard"] == "express" and list(sent["configuration"]) == ["recipient"]
+    assert sent["defaults"] == {"responsibilities": {"fees_collector": "application", "losses_collector": "application"}}
 
 
 def test_a_contact_email_in_the_request_wins_and_the_key_follows_what_is_sent(connect):
