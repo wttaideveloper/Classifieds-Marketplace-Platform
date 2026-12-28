@@ -33,6 +33,8 @@ class PayLine:
     quantity: int = 1
     category: str = "service"
     tax_class: str | None = None      # a product's own tax class. A tax rule whose applies_to is this class replaces the category rule for the line
+    item_type: str | None = None      # "product" | "service" with item_id: whose commission override applies
+    item_id: UUID | None = None
 
 
 def clean_tax_class(value) -> str | None:
@@ -147,7 +149,8 @@ def _cart_order(db: Session, actor, body) -> Payable:
         raise _forbidden()
     if order.status != "pending":
         raise HTTPException(status_code=409, detail=f"This order is {order.status}, so it cannot be paid")
-    lines = [PayLine(i.product_name, to_decimal(i.unit_price), int(i.quantity), "product", clean_tax_class(getattr(i.product, "tax_class", None))) for i in order.items]
+    lines = [PayLine(i.product_name, to_decimal(i.unit_price), int(i.quantity), "product", clean_tax_class(getattr(i.product, "tax_class", None)),
+                     "product", i.product_id) for i in order.items]
     if not lines:
         raise HTTPException(status_code=409, detail="This order has no items")
     if abs(sum((l.unit_amount * l.quantity for l in lines), Decimal(0)) - to_decimal(order.total)) > Decimal("0.01"):
@@ -221,7 +224,7 @@ def _service_order(db: Session, actor, body) -> Payable:
         purchase_type="service_order", purchase_id=str(booking.id), tenant_id=booking.tenant_id, payer_user_id=booking.customer_user_id,
         payer_email=booking.customer_email or actor.email, payer_name=booking.customer_name, currency=_currency(booking.currency, getattr(service, "currency", None)),
         lines=[PayLine(f"{name} ({booking.reference or str(booking.id)[:8]})", (amount / participants).quantize(Decimal("0.0001")), participants, "service",
-                      clean_tax_class(getattr(service, "tax_class", None)))],
+                      clean_tax_class(getattr(service, "tax_class", None)), "service", booking.service_id)],
         description=f"Booking {booking.reference or str(booking.id)[:8]}: {name}", country=country, state=state,
     )
 

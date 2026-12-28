@@ -209,6 +209,26 @@ def test_the_admin_adds_and_connects_apple_calendar_and_the_password_stays_secre
     assert dav.db.query(CalendarConnection).one().access_token is None
 
 
+def test_a_refused_sign_in_says_where_and_which_password_was_sent_without_showing_it(dav, caplog):
+    made = add(dav, password="wxyz-wxyz-wxyz-wxyz").json()
+    url = f"{INT}/custom/{made['integration_id']}/test"
+
+    with caplog.at_level("WARNING", logger="app.services.caldav_calendar"):
+        saved = owner(dav).post(url).json()
+    assert saved["code"] == "AUTHENTICATION_FAILED"
+    assert saved["diagnostics"] == {"password_source": "saved", "username_is_email": True, "password_is_app_specific_format": True,
+                                    "step": "sign_in", "host": "caldav.icloud.com", "http_status": 401}
+    masked = owner(dav).post(url, json={"secrets": {"password": "********"}}).json()      # a screen that sends its placeholder back
+    assert masked["diagnostics"]["password_source"] == "request" and masked["diagnostics"]["password_is_app_specific_format"] is False
+
+    history = json.dumps(owner(dav).get(f"{INT}/custom/{made['integration_id']}/activity").json())
+    everything = caplog.text + history + json.dumps([saved, masked])
+    assert "status=401" in caplog.text and "wxyz" not in everything and "********" not in everything
+    assert "clinic@" not in caplog.text + history
+    dav.server.password = "wxyz-wxyz-wxyz-wxyz"
+    assert owner(dav).post(url).json()["diagnostics"] is None
+
+
 def test_what_cannot_be_added(dav):
     other = {"preset": "other"}
     assert code(add(dav, **other, config={"server_url": "http://dav.example.com", "username": "u"})) == "URL_NOT_ALLOWED"

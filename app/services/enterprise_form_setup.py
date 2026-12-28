@@ -18,6 +18,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.catalog_access import resolve_catalog_role
@@ -283,7 +284,11 @@ def edit(db: Session, user: dict, access_token: str | None, enterprise_id: UUID,
     custom = {k: v for k, v in cleaned.items() if k not in REGISTRY_BY_KEY}
     if custom and row is not None:
         row.custom_values = {k: v for k, v in {**(row.custom_values or {}), **custom}.items() if v is not None}
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:          # the email was taken between the check above and the save
+        db.rollback()
+        raise _err(409, "BUSINESS_EMAIL_IN_USE", "That business email already belongs to an Enterprise. Use a different one.")
     after = _values_of(enterprise, row, sections)
     changed = [k for k in cleaned if before.get(k) != after.get(k)]
     if changed:

@@ -9,7 +9,7 @@ from app.schemas.invoice_schema import InvoiceResponse
 from app.schemas.payment_schema import PaymentResponse, QuoteResponse, RiskOut
 from app.schemas.refund_schema import RefundResponse
 from app.schemas.settlement_schema import SettlementConfigResponse, SettlementItemResponse, SettlementResponse
-from app.services import currency_service, payment_service, refund_service
+from app.services import currency_service, payment_service, refund_service, service_fee
 from app.utils.money import quantize, to_decimal
 
 
@@ -19,14 +19,14 @@ def _q(db: Session, value, code: str):
 
 
 def _tax_summary(db: Session, *, source: str | None, provider: str | None, calculation_id, lines: list, currency: str, tax, subtotal, discount, total,
-                 exempt: bool, reverse: bool) -> dict:
+                 exempt: bool, reverse: bool, fee=0) -> dict:
     from app.services import tax_engine
 
     return {"tax_source": source or "manual", "provider": provider or "manual", "calculation_id": calculation_id,
             "tax_lines": [{**l, "amount": _q(db, l.get("amount"), currency) if l.get("amount") is not None else None,
                            "taxable_amount": _q(db, l.get("taxable_amount"), currency) if l.get("taxable_amount") is not None else None} for l in lines],
             "tax_total": _q(db, tax, currency), "subtotal": _q(db, subtotal, currency), "discount": _q(db, discount or 0, currency),
-            "grand_total": _q(db, total, currency), "currency": currency, "tax_exempt": bool(exempt), "reverse_charge": bool(reverse)}
+            "grand_total": _q(db, total, currency), "service_fee": _q(db, fee or 0, currency), "currency": currency, "tax_exempt": bool(exempt), "reverse_charge": bool(reverse)}
 
 
 def payment_tax(db: Session, payment: Payment) -> dict:
@@ -37,7 +37,19 @@ def payment_tax(db: Session, payment: Payment) -> dict:
     discount = ((payment.extra or {}).get("coupon") or {}).get("charge_discount") or 0
     return _tax_summary(db, source=details.get("tax_source"), provider=details.get("provider"), calculation_id=details.get("calculation_id"), lines=lines,
                         currency=payment.charge_currency, tax=payment.charge_tax, subtotal=payment.charge_subtotal, discount=discount, total=payment.charge_total,
-                        exempt=details.get("is_exempt"), reverse=details.get("reverse_charge"))
+                        exempt=details.get("is_exempt"), reverse=details.get("reverse_charge"), fee=payment.service_fee)
+
+
+def _fee_fields(db: Session, details: dict | None, item_fee, fee, fee_tax, currency: str) -> dict:
+    """The service fee of a quote or payment. `details` is what was kept when it was worked out."""
+    details = details or {}
+    fee = to_decimal(fee or 0)
+    return {
+        "service_fee_amount": item_fee, "charge_service_fee": _q(db, fee, currency), "charge_service_fee_tax": _q(db, fee_tax or 0, currency),
+        "service_fee_refundable": bool(details.get("refundable")) if fee else None,
+        "service_fee_breakdown": {"label": details.get("label"), "rate_percent": details.get("rate_percent"), "fixed_amount": details.get("fixed_amount"),
+                                  "taxable": bool(details.get("taxable")), "source": details.get("source")} if fee else None,
+    }
 
 
 def customer_names(db: Session, payments: list[Payment]) -> dict:
@@ -101,7 +113,10 @@ def payment_response(db: Session, payment: Payment, actor, names: dict | None = 
         charge_total=_q(db, payment.charge_total, payment.charge_currency), exchange_rate=payment.exchange_rate,
         base_currency=payment.base_currency, base_total=_q(db, payment.base_total, payment.base_currency),
         refunded_amount=_q(db, payment.refunded_amount, payment.charge_currency),
-        refundable_amount=_q(db, max(to_decimal(payment.charge_total) - to_decimal(payment.refunded_amount), Decimal(0)) if paid else Decimal(0), payment.charge_currency),
+        refundable_amount=_q(db, max(service_fee.refundable_total(payment) - to_decimal(payment.refunded_amount), Decimal(0)) if paid else Decimal(0),
+                             payment.charge_currency),
+        **_fee_fields(db, payment.service_fee_details, _q(db, (payment.service_fee_details or {}).get("item_amount") or 0, payment.item_currency),
+                      payment.service_fee, payment.service_fee_tax, payment.charge_currency),
         method_brand=payment.method_brand, method_last4=payment.method_last4, failure_code=payment.failure_code, failure_message=payment.failure_message,
         next_action=payment.next_action if payment.status == "requires_action" else None, invoice_id=payment.invoice_id, lines=payment.lines or [],
         tax_breakdown=details.get("breakdown") or [], reverse_charge=bool(details.get("reverse_charge")), is_tax_exempt=bool(details.get("is_exempt")),
@@ -115,15 +130,17 @@ def payment_response(db: Session, payment: Payment, actor, names: dict | None = 
 def quote_response(db: Session, pricing, payable, billing: dict | None = None) -> QuoteResponse:
     from app.services import tax_engine
 
-    calc = pricing.calc
+    calc, fee = pricing.calc, pricing.fee
+    subtotal_item, tax_item, total_item = payment_service.item_currency_amounts(pricing)
     expires = payment_service.quote_expires_at(db, pricing)
     updated = currency_service.rate_updated_at(db, payable.currency, pricing.charge_currency)
     row = currency_service.get_currency(db, pricing.charge_currency)
     return QuoteResponse(
         gateway=payment_service.gateway_for(db, payable)[0],
         purchase_type=payable.purchase_type, purchase_id=payable.purchase_id, description=payable.description, item_currency=payable.currency,
-        charge_currency=pricing.charge_currency, exchange_rate=pricing.rate, rate_updated_at=updated, subtotal_amount=calc["subtotal"], tax_amount=calc["tax_total"],
-        total_amount=calc["total"], charge_subtotal=pricing.subtotal, charge_tax=pricing.tax, charge_total=pricing.total, base_currency=pricing.base_currency,
+        charge_currency=pricing.charge_currency, exchange_rate=pricing.rate, rate_updated_at=updated, subtotal_amount=subtotal_item, tax_amount=tax_item,
+        total_amount=total_item,
+        **_fee_fields(db, fee.details if fee else None, fee.net_item if fee else Decimal(0), fee.net if fee else 0, fee.tax if fee else 0, pricing.charge_currency), charge_subtotal=pricing.subtotal, charge_tax=pricing.tax, charge_total=pricing.total, base_currency=pricing.base_currency,
         base_total=pricing.base_total, prices_include_tax=payable.prices_include_tax, is_tax_exempt=calc["is_exempt"], reverse_charge=calc["reverse_charge"],
         note=calc["note"], warnings=pricing.warnings, lines=pricing.lines, tax_breakdown=pricing.breakdown,
         min_amount=row.min_amount if row else None, max_amount=row.max_amount if row else None,
@@ -132,7 +149,8 @@ def quote_response(db: Session, pricing, payable, billing: dict | None = None) -
         if pricing.coupon is not None else None,
         tax=_tax_summary(db, source=calc.get("tax_source"), provider=calc.get("provider"), calculation_id=calc.get("calculation_id"),
                          lines=tax_engine.tax_lines(pricing.breakdown), currency=pricing.charge_currency, tax=pricing.tax, subtotal=pricing.subtotal,
-                         discount=pricing.charge_discount, total=pricing.total, exempt=calc.get("is_exempt"), reverse=calc.get("reverse_charge")),
+                         discount=pricing.charge_discount, total=pricing.total, exempt=calc.get("is_exempt"), reverse=calc.get("reverse_charge"),
+                         fee=fee.net if fee else 0),
         quote_expires_at=expires, quote_key=payment_service.quote_key(payable, billing or pricing.billing, pricing, expires),
     )
 
@@ -141,7 +159,8 @@ def refund_response(db: Session, refund: Refund, actor) -> RefundResponse:
     return RefundResponse(
         id=refund.id, payment_id=refund.payment_id, tenant_id=refund.tenant_id, status=refund.status, status_label=refund_service.STATUS_LABELS.get(refund.status, refund.status),
         refund_type=refund.refund_type, amount=_q(db, refund.amount, refund.currency), currency=refund.currency, reason=refund.reason, destination=refund.destination, bank_reference=refund.bank_reference,
-        tax_refunded=_q(db, refund.tax_refunded, refund.currency), decision_reason=refund.decision_reason, decided_at=refund.decided_at, approved_at=refund.approved_at, completed_at=refund.completed_at,
+        tax_refunded=_q(db, refund.tax_refunded, refund.currency),
+        refunded_service_fee_amount=_q(db, refund.service_fee_refunded or 0, refund.currency), decision_reason=refund.decision_reason, decided_at=refund.decided_at, approved_at=refund.approved_at, completed_at=refund.completed_at,
         sla_due_at=refund.sla_due_at, is_overdue=bool(refund.status in refund_service.OPEN_STATES and refund.sla_due_at and refund.sla_due_at < datetime.utcnow()),
         escalated_at=refund.escalated_at, failure_reason=refund.failure_reason, credit_note_id=refund.credit_note_id, requested_by_role=refund.requested_by_role,
         created_at=refund.created_at, actions=refund_service.actions_for(db, actor, refund),
@@ -228,6 +247,15 @@ def config_response(config, db: Session | None = None) -> SettlementConfigRespon
 
         enterprise = db.query(Enterprise).filter(Enterprise.tenant_id == config.tenant_id, Enterprise.is_deleted.is_(False)).order_by(Enterprise.created_at).first()
         out.base_currency = enterprise.base_currency if enterprise is not None else None
+        from app.services import service_fee
+
+        policy = service_fee.read(db)
+        out.effective_buyer_service_fee_enabled = bool(policy["enabled"])
+        out.effective_buyer_service_fee_percent = _pct(policy["percent"])
+        out.effective_buyer_service_fee_fixed = to_decimal(policy["fixed"])
+        out.effective_buyer_service_fee_currency = policy["currency"] or currency_service.base_currency()
+        out.effective_buyer_service_fee_label = policy["label"]
+        out.buyer_service_fee_taxable = bool(policy["buyer_service_fee_taxable"])
     if out.base_currency and out.bank_currency:
         out.payout_matches_base_currency = out.base_currency == out.bank_currency
     return out
@@ -236,6 +264,7 @@ def config_response(config, db: Session | None = None) -> SettlementConfigRespon
 def settlement_item_response(db: Session, item, settlement) -> SettlementItemResponse:
     out = SettlementItemResponse.model_validate(item)
     out.charge_amount = _q(db, item.charge_amount, item.charge_currency)
-    for name in ("gross", "commission", "fee", "fixed_fee", "net"):
-        setattr(out, name, _q(db, getattr(item, name), settlement.currency))
+    for name in ("gross", "commission", "fee", "fixed_fee", "net", "service_fee"):
+        setattr(out, name, _q(db, getattr(item, name) or 0, settlement.currency))
+    out.commission_percent = _pct(item.commission_percent)
     return out

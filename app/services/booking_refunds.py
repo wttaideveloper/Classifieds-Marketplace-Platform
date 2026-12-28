@@ -72,10 +72,17 @@ def settle_approved_refund(db: Session, purchase_type: str, order, *, reason: st
     return result
 
 
+def _most(payment) -> Decimal:
+    from app.services import service_fee
+
+    return service_fee.refundable_total(payment)
+
+
 def refund_purchase(db: Session, purchase_type: str, purchase_id, *, reason: str, amount: Decimal | None = None) -> dict | None:
     """Sends the refund of an online payment. Returns {refund_id, status, amount, currency}, or None when nothing was paid online."""
     from app.models.payment_model import Refund
-    from app.services import payment_notifications, refund_service
+    from app.services import currency_service, payment_notifications, refund_service
+    from app.utils.money import quantize
 
     cancel_open_attempts(db, purchase_type, purchase_id)
     try:
@@ -83,12 +90,17 @@ def refund_purchase(db: Session, purchase_type: str, purchase_id, *, reason: str
         if payment is None:
             return None
         left = refund_service.refundable(db, payment)
+        if amount is not None:                          # a refundable service fee goes back in the same share as the price
+            from app.services import service_fee
+
+            amount = service_fee.refund_with_fee(payment, Decimal(str(amount)), service_fee.items_total(payment))
+            amount = quantize(amount, currency_service.decimals_for(db, payment.charge_currency))
         value = min(Decimal(str(amount)), left) if amount is not None else left
         if value <= 0:
             return None
         now = datetime.utcnow()
         refund = Refund(payment_id=payment.id, tenant_id=payment.tenant_id, requested_by=None, requested_by_role="system", amount=value,
-                        currency=payment.charge_currency, refund_type="full" if value >= Decimal(str(payment.charge_total)) else "partial",
+                        currency=payment.charge_currency, refund_type="full" if value >= _most(payment) else "partial",
                         reason=reason[:500], status="approved", destination="original", approved_at=now, decided_at=now, decided_by="system",
                         sla_due_at=now + timedelta(hours=settings.REFUND_SLA_HOURS))
         db.add(refund)

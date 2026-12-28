@@ -77,6 +77,13 @@ class SettlementConfigResponse(BaseModel):
     payment_gateway_configured: bool | None = Field(None, description="Whether the server has the keys of the effective gateway")
     last_run_at: datetime | None = None
     updated_at: datetime | None = None
+    # the platform's service fee, read only: set with PUT /finance/service-fee-policy
+    effective_buyer_service_fee_enabled: bool = False
+    effective_buyer_service_fee_percent: Money | None = None
+    effective_buyer_service_fee_fixed: Money | None = None
+    effective_buyer_service_fee_currency: str | None = None
+    effective_buyer_service_fee_label: str | None = None
+    buyer_service_fee_taxable: bool = False
 
 
 class SettlementResponse(BaseModel):
@@ -122,6 +129,10 @@ class SettlementItemResponse(BaseModel):
     net: Money
     exchange_rate: Money | None = Field(None, description="1 charge currency = this many payout currency, as used for this item (exact, from the rate snapshot)")
     fee_source: Literal["gateway", "estimated"] | None = Field(None, description="gateway = the fee the gateway reported, converted; estimated = GATEWAY_FEE_PERCENT")
+    service_fee: Money = Field(Decimal(0), description="The buyer's service fee and its tax in this payment: the platform's, not in gross or net. Negative on a refund")
+    commission_percent: Money | None = Field(None, description="The commission rate used; blended when the lines differ")
+    commission_source: str | None = Field(None, description="product | service | enterprise | platform_default | mixed")
+    commission_lines: list[dict] | None = Field(None, description="Per order line: description, item_type, item_id, commission_percent, commission_amount, commission_source")
 
 
 class SettlementDetailResponse(SettlementResponse):

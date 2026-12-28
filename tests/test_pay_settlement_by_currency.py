@@ -51,9 +51,10 @@ def test_each_currency_is_settled_on_its_own_without_converting(world):
 
 
 def test_the_fixed_fee_and_minimum_follow_into_each_currency(world):
+    # set before the sales: the fixed fee is saved on each payment when it is made
+    world.as_user(world.people.root).put(f"{API}/config", params={"tenant_id": str(TENANT_A)}, json={"fixed_fee": "100", "min_payout": "1000"})
     two_currency_sales(world)
     by_currency(world)
-    world.as_user(world.people.root).put(f"{API}/config", params={"tenant_id": str(TENANT_A)}, json={"fixed_fee": "100", "min_payout": "1000"})
 
     dry = run(world, dry_run=True)["settlements"]
 

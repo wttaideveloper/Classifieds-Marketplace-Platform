@@ -30,7 +30,7 @@ ROUTERS = [
     ("payment_module", "/billing"),
     ("currency", "/currencies"), ("tax", "/tax"), ("payment", "/payments"), ("payment_method", "/payment-methods"),
     ("invoice", "/invoices"), ("refund", "/refunds"), ("settlement", "/settlements"), ("payment_report", "/payment-reports"),
-    ("finance", "/finance"), ("coupon", "/coupons"),
+    ("finance", "/finance"), ("coupon", "/coupons"), ("pricing_policy", "/finance"), ("wise", "/finance"),
 ]
 PAY_TABLES = [m.__table__ for m in vars(payment_model).values() if isinstance(m, type) and issubclass(m, Base) and m is not Base]
 

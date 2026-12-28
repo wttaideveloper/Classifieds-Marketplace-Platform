@@ -3,9 +3,10 @@
 For each business, on its schedule (daily, weekly or monthly), every paid payment and completed refund that is not yet settled is
 gathered into one settlement, in the business's payout currency:
 
-    gross       what customers paid (tax included), converted to the payout currency; a refund counts as a negative item
-    commission  the platform's share of the pre-tax amount (the business's own rate, else PLATFORM_COMMISSION_PERCENT); a refund
-                gives its share back
+    gross       what customers paid for the items (tax included), converted to the payout currency; a refund counts as a negative item.
+                The buyer's service fee and its tax are the platform's and are left out (`service_fee` on the item shows how much)
+    commission  the platform's share of the pre-tax amount, at the rates saved on the payment (product / service, else the business's,
+                else PLATFORM_COMMISSION_PERCENT: commission_service); a refund gives its share back
     fee         the gateway's fee on each payment, actual when the gateway reported it, otherwise estimated (GATEWAY_FEE_PERCENT)
     fixed fee   an optional per-payment charge agreed with the business
     net         gross - commission - fee - fixed fee: what is paid out
@@ -28,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.payment_model import MerchantSettlement, Payment, Refund, SettlementConfig, SettlementItem
-from app.services import currency_service, finance_audit, invoice_service, payment_notifications
+from app.services import commission_service, currency_service, finance_audit, invoice_service, payment_notifications, service_fee
 from app.utils.money import quantize, to_decimal
 
 logger = logging.getLogger(__name__)
@@ -166,6 +167,10 @@ def plans(db: Session, tenant_id: UUID, now: datetime) -> list[dict]:
     return [_plan(db, config, tenant_id, now, [p for p in payments if p.charge_currency == code], [r for r in refunds if r.currency == code], code) for code in codes]
 
 
+def _source(config: SettlementConfig) -> str:
+    return "enterprise" if config.commission_percent is not None else "platform_default"
+
+
 def _plan(db: Session, config: SettlementConfig, tenant_id: UUID, now: datetime, payments: list[Payment], refunds: list[Refund], payout: str) -> dict:
     decimals = currency_service.decimals_for(db, payout)
     rates = _Rates(db, payout)
@@ -177,30 +182,47 @@ def _plan(db: Session, config: SettlementConfig, tenant_id: UUID, now: datetime,
 
     for payment in payments:
         rate = rates.rate(payment.charge_currency)
-        gross = quantize(to_decimal(payment.charge_total) * rate, decimals)
+        platform_fee = quantize(service_fee.fee_total(payment) * rate, decimals)
+        gross = quantize(to_decimal(payment.charge_total) * rate, decimals) - platform_fee
         pre_tax = quantize(to_decimal(payment.charge_subtotal) * rate, decimals)
-        commission = quantize(pre_tax * pct / 100, decimals)
-        fee = quantize(to_decimal(payment.gateway_fee) * rate, decimals) if payment.gateway_fee is not None else quantize(gross * fee_pct / 100, decimals)
+        saved = commission_service.for_payment(db, payment, rate=rate, payout=payout, decimals=decimals, pre_tax=pre_tax)
+        commission = saved["commission"] if saved else quantize(pre_tax * pct / 100, decimals)
+        own_fixed = saved["fixed"] if saved else fixed
+        if payment.gateway_fee is not None:           # the business carries the gateway fee on its own part; the platform on the service fee's
+            share = service_fee.items_total(payment) / to_decimal(payment.charge_total)
+            fee = quantize(to_decimal(payment.gateway_fee) * share * rate, decimals)
+        else:
+            fee = quantize(gross * fee_pct / 100, decimals)
         item = {"kind": "payment", "payment_id": payment.id, "refund_id": None, "charge_currency": payment.charge_currency, "charge_amount": to_decimal(payment.charge_total),
-                "gross": gross, "commission": commission, "fee": fee, "fixed_fee": fixed, "net": gross - commission - fee - fixed, "exchange_rate": rate,
-                "fee_source": "gateway" if payment.gateway_fee is not None else "estimated"}
+                "gross": gross, "commission": commission, "fee": fee, "fixed_fee": own_fixed, "net": gross - commission - fee - own_fixed, "exchange_rate": rate,
+                "fee_source": "gateway" if payment.gateway_fee is not None else "estimated", "service_fee": platform_fee,
+                "commission_percent": saved["percent"] if saved else pct, "commission_source": saved["source"] if saved else _source(config),
+                "commission_lines": saved["lines"] if saved else None}
         items.append(item)
         totals["gross"] += gross
         totals["commission"] += commission
         totals["fee"] += fee
-        totals["fixed"] += fixed
-        totals["tax"] += quantize(to_decimal(payment.charge_tax) * rate, decimals)
+        totals["fixed"] += own_fixed
+        totals["tax"] += quantize((to_decimal(payment.charge_tax) - to_decimal(payment.service_fee_tax or 0)) * rate, decimals)
     for refund in refunds:
         rate = rates.rate(refund.currency)
-        gross = quantize(to_decimal(refund.amount) * rate, decimals)
-        pre_tax = quantize((to_decimal(refund.amount) - to_decimal(refund.tax_refunded)) * rate, decimals)
-        commission = quantize(pre_tax * pct / 100, decimals)
+        fee_tax = to_decimal(refund.service_fee_tax_refunded or 0)
+        fee_part = to_decimal(refund.service_fee_refunded or 0) + fee_tax
+        item_amount, item_tax = to_decimal(refund.amount) - fee_part, to_decimal(refund.tax_refunded) - fee_tax
+        gross = quantize(item_amount * rate, decimals)
+        pre_tax = quantize((item_amount - item_tax) * rate, decimals)
+        paid = db.get(Payment, refund.payment_id)
+        saved = commission_service.for_payment(db, paid, rate=rate, payout=payout, decimals=decimals,
+                                               pre_tax=quantize(to_decimal(paid.charge_subtotal) * rate, decimals)) if paid is not None else None
+        used = saved["percent"] if saved else pct
+        commission = quantize(pre_tax * used / 100, decimals)
         items.append({"kind": "refund", "payment_id": refund.payment_id, "refund_id": refund.id, "charge_currency": refund.currency, "charge_amount": to_decimal(refund.amount),
                       "gross": -gross, "commission": -commission, "fee": Decimal(0), "fixed_fee": Decimal(0), "net": -(gross - commission), "exchange_rate": rate,
-                      "fee_source": None})
+                      "fee_source": None, "service_fee": -quantize(fee_part * rate, decimals), "commission_percent": used,
+                      "commission_source": saved["source"] if saved else _source(config), "commission_lines": None})
         totals["refunds"] += gross
         totals["commission"] -= commission
-        totals["tax"] -= quantize(to_decimal(refund.tax_refunded) * rate, decimals)
+        totals["tax"] -= quantize(item_tax * rate, decimals)
 
     net = totals["gross"] - totals["refunds"] - totals["commission"] - totals["fee"] - totals["fixed"]
     base = currency_service.base_currency()

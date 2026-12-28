@@ -209,7 +209,7 @@ def find_approved(db: Session, user_id: UUID, country: str, id_types: tuple[str,
 
 
 def record_transactions(db: Session, payment: Payment, calc: dict, *, charge_per_item: Decimal, sign: int = 1,
-                        refund_id: UUID | None = None, share: Decimal = Decimal(1)) -> list[TaxTransaction]:
+                        refund_id: UUID | None = None, share: Decimal = Decimal(1), platform: bool = False) -> list[TaxTransaction]:
     """One TaxTransaction per tax component, in the item and the charge currency. A refund records the same rows negated
     (and scaled by `share`, the part of the payment refunded). Called once a payment has succeeded, so the table holds
     realised tax only."""
@@ -222,7 +222,7 @@ def record_transactions(db: Session, payment: Payment, calc: dict, *, charge_per
             amount = quantize(to_decimal(tax["tax_amount"]) * share, item_decimals) * sign
             taxable = quantize(to_decimal(tax["taxable_amount"]) * share, item_decimals) * sign
             row = TaxTransaction(
-                payment_id=payment.id, refund_id=refund_id, tenant_id=payment.tenant_id, tax_rule_id=UUID(str(tax["rule_id"])) if tax.get("rule_id") else None,
+                payment_id=payment.id, refund_id=refund_id, tenant_id=None if platform else payment.tenant_id, tax_rule_id=UUID(str(tax["rule_id"])) if tax.get("rule_id") else None,
                 rule_version=tax.get("rule_version"), tax_type=tax["tax_type"], name=tax["name"],
                 country=((tax.get("jurisdiction") or {}).get("country") or jurisdiction.get("country") or "")[:2].upper(),
                 state=(tax.get("jurisdiction") or {}).get("state") or jurisdiction.get("state"), rate=to_decimal(tax["rate"]),

@@ -67,6 +67,7 @@ def payment_report(db: Session, actor, *, tenant_id=None, date_from=None, date_t
         "item_currency": p.item_currency, "item_total": _q(db, p.total_amount, p.item_currency), "charge_currency": p.charge_currency,
         "charge_subtotal": _q(db, p.charge_subtotal, p.charge_currency), "charge_tax": _q(db, p.charge_tax, p.charge_currency),
         "charge_total": _q(db, p.charge_total, p.charge_currency), "exchange_rate": to_decimal(p.exchange_rate), "base_currency": p.base_currency,
+        "service_fee": _q(db, p.service_fee or 0, p.charge_currency), "service_fee_tax": _q(db, p.service_fee_tax or 0, p.charge_currency),
         "base_total": _q(db, p.base_total, p.base_currency), "gateway_fee": _q(db, p.gateway_fee, p.charge_currency),
         "refunded_amount": _q(db, p.refunded_amount, p.charge_currency),
         "method": f"{p.method_brand or ''} {p.method_last4 or ''}".strip() or None, "failure_code": p.failure_code, "invoice_number": invoices.get(p.id),

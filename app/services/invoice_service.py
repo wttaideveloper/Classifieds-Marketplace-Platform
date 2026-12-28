@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.models.enterprise_model import Enterprise
 from app.models.payment_model import Invoice, InvoiceSequence, InvoiceTemplate, MerchantTaxProfile, Payment
-from app.services import currency_service, finance_audit, invoice_pdf, payment_notifications
+from app.services import currency_service, finance_audit, invoice_pdf, payment_notifications, service_fee
 from app.utils.money import quantize, to_decimal
 
 DOC_PREFIX = {"credit_note": "CN", "debit_note": "DN"}
@@ -146,10 +146,20 @@ def issue_for_payment(db: Session, payment: Payment) -> Invoice:
             "taxes": [{"name": t["name"], "rate": str(t["rate"]), "amount": str(t.get("tax_amount_charge", "0")), "reverse_charge": t.get("reverse_charge", False)}
                       for t in line.get("taxes", [])],
         })
+    fee = to_decimal(payment.service_fee or 0)
+    if fee:                                             # the platform's fee, its own line, so that subtotal + tax = total
+        details = payment.service_fee_details or {}
+        fee_tax = to_decimal(payment.service_fee_tax or 0)
+        lines.append({
+            "description": details.get("label") or "Service fee", "category": "service_fee", "quantity": 1, "unit_price": format(fee, "f"), "net": format(fee, "f"),
+            "tax": format(fee_tax, "f"), "gross": format(fee + fee_tax, "f"),
+            "taxes": [{"name": r["name"], "rate": str(r["rate"]), "amount": str(r["tax_amount"]), "reverse_charge": False}
+                      for r in (payment.tax_details or {}).get("breakdown", []) if r.get("service_fee")],
+        })
     invoice = Invoice(
         doc_type="invoice", number=number, series_key=series, tenant_id=payment.tenant_id, customer_user_id=payment.customer_user_id, payment_id=payment.id,
         status="issued", currency=payment.charge_currency, item_currency=payment.item_currency, base_currency=payment.base_currency, exchange_rate=rate,
-        base_rate=payment.base_rate, subtotal=payment.charge_subtotal, tax_total=payment.charge_tax, total=payment.charge_total, base_total=payment.base_total,
+        base_rate=payment.base_rate, subtotal=to_decimal(payment.charge_subtotal) + fee, tax_total=payment.charge_tax, total=payment.charge_total, base_total=payment.base_total,
         lines=lines, tax_breakdown=(payment.tax_details or {}).get("breakdown", []), billing=payment.billing, supplier=_supplier(db, payment.tenant_id),
         notes=_notes(payment), template_id=template["id"], issued_at=_now(), created_by="system", tax_snapshot=snapshot_of(payment),
     )
@@ -166,15 +176,21 @@ def issue_credit_note(db: Session, payment: Payment, refund) -> Invoice:
         parent = issue_for_payment(db, payment)
     decimals = currency_service.decimals_for(db, payment.charge_currency)
     amount = to_decimal(refund.amount)
-    share = amount / to_decimal(payment.charge_total)
-    tax_part = min(quantize(to_decimal(payment.charge_tax) * share, decimals), amount)
+    tax_part = min(to_decimal(refund.tax_refunded), amount)
     subtotal = amount - tax_part
-    breakdown, left = [], tax_part
+    fee_amount = to_decimal(refund.service_fee_refunded or 0) + to_decimal(refund.service_fee_tax_refunded or 0)
+    fee_tax = to_decimal(refund.service_fee_tax_refunded or 0)
     rows = list(parent.tax_breakdown or [])
-    for position, row in enumerate(rows):
-        portion = left if position == len(rows) - 1 else min(left, quantize(to_decimal(row["tax_amount"]) * share, decimals))
-        left -= portion
-        breakdown.append({**row, "tax_amount": format(portion, "f"), "taxable_amount": format(quantize(to_decimal(row["taxable_amount"]) * share, decimals), "f")})
+    breakdown = []
+    # the items' tax rows and the service fee's are reversed separately, each by its own share
+    for fee_rows, total_tax, share in ((False, tax_part - fee_tax, (amount - fee_amount) / service_fee.items_total(payment)),
+                                       (True, fee_tax, fee_amount / service_fee.fee_total(payment) if fee_amount else Decimal(0))):
+        group = [row for row in rows if bool(row.get("service_fee")) is fee_rows]
+        left = total_tax
+        for position, row in enumerate(group):
+            portion = left if position == len(group) - 1 else min(left, quantize(to_decimal(row["tax_amount"]) * share, decimals))
+            left -= portion
+            breakdown.append({**row, "tax_amount": format(portion, "f"), "taxable_amount": format(quantize(to_decimal(row["taxable_amount"]) * share, decimals), "f")})
     series, number = next_number(db, payment.tenant_id, DOC_PREFIX["credit_note"], _now().year)
     note = Invoice(
         doc_type="credit_note", number=number, series_key=series, tenant_id=payment.tenant_id, customer_user_id=payment.customer_user_id, payment_id=payment.id,

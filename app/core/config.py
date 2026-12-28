@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -301,6 +302,11 @@ class Settings(BaseSettings):
     RAZORPAY_KEY_SECRET: str = ""
     RAZORPAY_WEBHOOK_SECRET: str = ""
     STRIPE_SECRET_KEY: str = ""
+    # Wise: the platform's own Business account, for converting its balances (docs/wise-service-fee-commission.md). The token is never returned by any API.
+    WISE_API_TOKEN: str = ""
+    WISE_PROFILE_ID: str = ""                    # empty: the only business profile of the token
+    WISE_MODE: Literal["sandbox", "live"] = "sandbox"
+    WISE_API_BASE_URL: str = ""                  # empty: Wise's address for WISE_MODE
     # Stripe Tax: its own key when set, else STRIPE_SECRET_KEY. The provider, mode and fallback are set with PUT /tax/provider-config.
     STRIPE_TAX_SECRET_KEY: str = ""
     TAX_REGISTRATION_EXPIRY_NOTICE_DAYS: int = 30           # Finance is told this many days before a tax registration expires
@@ -550,6 +556,16 @@ class Settings(BaseSettings):
             self.SOCKETIO_PATH = "/api/socket.io"
         else:
             self.SOCKETIO_PATH = self.normalize_socketio_path(self.SOCKETIO_PATH)
+        return self
+
+    @model_validator(mode="after")
+    def validate_enterprise_form_date(self):
+        text = self.ENTERPRISE_FORM_REQUIRED_FROM.strip()
+        if text:
+            try:
+                datetime.fromisoformat(text.replace("Z", "+00:00"))       # a typing mistake must not silently switch the setup gate off
+            except ValueError:
+                raise ValueError("ENTERPRISE_FORM_REQUIRED_FROM must be an ISO date or time, for example 2027-01-15T00:00:00Z, or empty")
         return self
 
     @model_validator(mode="after")

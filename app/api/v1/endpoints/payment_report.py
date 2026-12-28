@@ -41,7 +41,7 @@ def payment_report(tenant_id: UUID | None = Query(None, description="Super Admin
     report = svc.payment_report(db, actor, tenant_id=tenant_id, date_from=date_from, date_to=date_to, status=status, currency=currency, page=page, page_size=page_size)
     return _out(report, format, ["payment_id", "created_at", "captured_at", "status", "tenant_id", "customer_email", "purchase_type", "purchase_id", "attempt_no", "provider",
                                  "item_currency", "item_total", "charge_currency", "charge_subtotal", "charge_tax", "charge_total", "exchange_rate", "base_currency", "base_total",
-                                 "gateway_fee", "refunded_amount", "method", "failure_code", "invoice_number"], "payment-report")
+                                 "gateway_fee", "refunded_amount", "method", "failure_code", "invoice_number", "service_fee", "service_fee_tax"], "payment-report")
 
 
 @router.get("/refunds", summary="Refund report", responses={200: {"model": RefundReportOut, "description": "One row per refund, newest first."}},

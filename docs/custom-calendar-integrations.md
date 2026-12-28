@@ -94,6 +94,23 @@ customer invitations do not depend on the business calendar.
   "retryable": false, "calendars_found": 0, "tested_at": "2026-12-28T10:15:00" }
 ```
 
+A failed test also has `diagnostics` (it is `null` when the test passes). It never holds the user name or password:
+
+```json
+"diagnostics": { "password_source": "saved", "username_is_email": true, "password_is_app_specific_format": true,
+                 "step": "sign_in", "host": "caldav.icloud.com", "http_status": 401 }
+```
+
+| Field | Meaning |
+|---|---|
+| `password_source` | `saved`, or `request` when `secrets.password` was sent with the test |
+| `username_is_email` | The user name has an `@` |
+| `password_is_app_specific_format` | iCloud only: the password looks like `xxxx-xxxx-xxxx-xxxx` (lower-case letters) |
+| `step` | `sign_in`, `find_calendar_home` or `list_calendars` |
+| `host`, `http_status` | Which server answered, and what. Absent when no server answered |
+
+`AUTHENTICATION_FAILED` means the server answered 401.
+
 Other errors: `{"detail": {"code": "...", "message": "...", "errors": [{"field": "...", "message": "..."}]}}` (`errors` only for field problems). A
 malformed request body gets the usual 422 list, without repeating what was sent.
 

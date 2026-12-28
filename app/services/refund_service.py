@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.payment_model import Payment, Refund
-from app.services import currency_service, finance_audit, invoice_service, payment_notifications, payment_payables, tax_service
+from app.services import currency_service, finance_audit, invoice_service, payment_notifications, payment_payables, service_fee, tax_service
 from app.services.payment_gateways import base as gw
 from app.services.payment_gateways import get_gateway
 from app.utils.money import quantize, to_decimal, to_minor
@@ -46,10 +46,31 @@ def _manages(actor, tenant_id) -> bool:
     return actor.is_super_admin or (actor.role == "merchant" and tenant_id is not None and tenant_id == actor.tenant_id)
 
 
-def refundable(db: Session, payment: Payment) -> Decimal:
-    """What can still be asked back: the payment less what was refunded and what is already being refunded."""
+def refundable(db: Session, payment: Payment, *, include_fee: bool = False) -> Decimal:
+    """What can still be asked back: the payment less what was refunded and what is already being refunded. A non-refundable service fee is held
+    back, unless `include_fee` (money received by mistake goes back in full)."""
     reserved = sum((to_decimal(r.amount) for r in db.query(Refund).filter(Refund.payment_id == payment.id, Refund.status.in_(OPEN_STATES)).all()), Decimal(0))
-    return to_decimal(payment.charge_total) - to_decimal(payment.refunded_amount) - reserved
+    most = to_decimal(payment.charge_total) if include_fee else service_fee.refundable_total(payment)
+    return most - to_decimal(payment.refunded_amount) - reserved
+
+
+def _split(db: Session, payment: Payment, refund: Refund, decimals: int) -> tuple[Decimal, Decimal]:
+    """(service fee, its tax) inside this refund. A refundable fee goes back in proportion to the money returned; a non-refundable one only when
+    the refund is more than everything else. Worked out cumulatively, so the parts of several refunds add up exactly."""
+    total = service_fee.fee_total(payment)
+    if not total:
+        return Decimal(0), Decimal(0)
+    before = [r for r in db.query(Refund).filter(Refund.payment_id == payment.id, Refund.status == "completed", Refund.id != refund.id).all()]
+    had_fee = sum((to_decimal(r.service_fee_refunded or 0) for r in before), Decimal(0))
+    had_tax = sum((to_decimal(r.service_fee_tax_refunded or 0) for r in before), Decimal(0))
+    returned = to_decimal(payment.refunded_amount) + to_decimal(refund.amount)
+    if service_fee.is_refundable(payment):
+        due = quantize(total * min(returned / to_decimal(payment.charge_total), Decimal(1)), decimals)
+    else:
+        due = max(returned - service_fee.items_total(payment), Decimal(0))
+    tax_due = quantize(to_decimal(payment.service_fee_tax) * due / total, decimals)
+    tax = tax_due - had_tax
+    return due - had_fee - had_tax - tax, tax
 
 
 # ---------------------------------------------------------------- asking
@@ -98,7 +119,7 @@ def request_refund(db: Session, actor, body, *, access_token: str | None = None)
 
     refund = Refund(
         payment_id=payment.id, tenant_id=payment.tenant_id, requested_by=actor.user_uuid, requested_by_role=actor.role, amount=amount, currency=payment.charge_currency,
-        refund_type="full" if amount == to_decimal(payment.charge_total) else "partial", reason=reason, status="requested", destination=destination,
+        refund_type="full" if amount == service_fee.refundable_total(payment) else "partial", reason=reason, status="requested", destination=destination,
         bank_reference=body.bank_reference, sla_due_at=_now() + timedelta(hours=settings.REFUND_SLA_HOURS),
     )
     db.add(refund)
@@ -134,7 +155,7 @@ def decide_refund(db: Session, actor, refund_id: UUID, action: str, reason: str 
 
 
 def _approve_and_process(db: Session, refund: Refund, payment: Payment, actor, *, note: str | None, access_token: str | None) -> None:
-    if payment.purchase_type == "cart_order" and refund.amount + to_decimal(payment.refunded_amount) >= to_decimal(payment.charge_total):
+    if payment.purchase_type == "cart_order" and refund.amount + to_decimal(payment.refunded_amount) >= service_fee.refundable_total(payment):
         from app.models.cart_model import Order
         from app.services.order_service import restock
         order = db.query(Order).filter_by(id=UUID(payment.purchase_id)).with_for_update().first()
@@ -190,14 +211,20 @@ def complete(db: Session, refund: Refund, payment: Payment, *, access_token: str
     if refund.status == "completed":
         return
     decimals = currency_service.decimals_for(db, payment.charge_currency)
+    fee_part, fee_tax_part = _split(db, payment, refund, decimals)        # before this refund is counted on the payment
+    refund.service_fee_refunded, refund.service_fee_tax_refunded = fee_part, fee_tax_part
     refund.status, refund.completed_at, refund.failure_reason = "completed", _now(), None
     payment.refunded_amount = to_decimal(payment.refunded_amount) + to_decimal(refund.amount)
-    fully = payment.refunded_amount >= to_decimal(payment.charge_total)
+    fully = payment.refunded_amount >= service_fee.refundable_total(payment)
     payment.status = "refunded" if fully else "partially_refunded"
-    share = to_decimal(refund.amount) / to_decimal(payment.charge_total)
-    refund.tax_refunded = quantize(to_decimal(payment.charge_tax) * share, decimals)
+    share = (to_decimal(refund.amount) - fee_part - fee_tax_part) / service_fee.items_total(payment)      # of the items
+    refund.tax_refunded = quantize((to_decimal(payment.charge_tax) - to_decimal(payment.service_fee_tax or 0)) * share, decimals) + fee_tax_part
     calc = (payment.tax_details or {}).get("calc") or {}
     tax_service.record_transactions(db, payment, calc, charge_per_item=to_decimal(payment.exchange_rate), sign=-1, refund_id=refund.id, share=share)
+    fee_calc = (payment.service_fee_details or {}).get("calc")
+    if fee_calc and fee_part + fee_tax_part:
+        tax_service.record_transactions(db, payment, fee_calc, charge_per_item=to_decimal(payment.exchange_rate), sign=-1, refund_id=refund.id,
+                                        share=(fee_part + fee_tax_part) / service_fee.fee_total(payment), platform=True)
     from app.services import tax_engine
 
     tax_engine.reverse_for_refund(db, payment, refund)    # Stripe Tax: full or partial reversal (retried by the finance job on failure)
@@ -235,7 +262,7 @@ def complete_manual(db: Session, actor, refund_id: UUID, bank_reference: str, *,
 
 def refund_system(db: Session, payment: Payment, reason: str) -> Refund:
     """An automatic full refund of what is left (money received by mistake, a duplicate payment). Needs no approval."""
-    left = refundable(db, payment)
+    left = refundable(db, payment, include_fee=True)
     if left <= 0:
         raise _err(409, "There is nothing left to refund")
     refund = Refund(payment_id=payment.id, tenant_id=payment.tenant_id, requested_by=None, requested_by_role="system", amount=left, currency=payment.charge_currency,

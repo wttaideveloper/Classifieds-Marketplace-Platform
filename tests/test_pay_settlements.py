@@ -98,8 +98,9 @@ def test_a_settlement_takes_commission_and_fees_and_lists_every_item(world):
 
 def test_the_business_commission_and_a_fixed_fee_override_the_defaults(world):
     setup(world)
-    sale(world)
+    # set before the sale: the rates are saved on each payment when it is made
     world.as_user(world.people.root).put(f"{API}/config", params={"tenant_id": str(TENANT_A)}, json={"commission_percent": "5", "fixed_fee": "10"})
+    sale(world)
 
     out = run(world)["settlement"]
 

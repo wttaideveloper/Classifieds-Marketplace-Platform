@@ -1,0 +1,5222 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "Marketplace - configurable Enterprise setup forms",
+  "version": "2026-12-28"
+ },
+ "paths": {
+  "/api/v1/enterprises/form-configuration/admin/field-registry": {
+   "get": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "The built-in Enterprise fields",
+    "operationId": "field_registry_api_v1_enterprises_form_configuration_admin_field_registry_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         "type": "array",
+         "title": "Response Field Registry Api V1 Enterprises Form Configuration Admin Field Registry Get"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ]
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin": {
+   "get": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "List Enterprise forms",
+    "operationId": "list_forms_api_v1_enterprises_form_configuration_admin_get",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "status",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "description": "draft, published, retired or active",
+       "title": "Status"
+      },
+      "description": "draft, published, retired or active"
+     },
+     {
+      "name": "search",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Search"
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "default": 1,
+       "title": "Page"
+      }
+     },
+     {
+      "name": "page_size",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 1,
+       "default": 20,
+       "title": "Page Size"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/FormConfigurationSummary"
+         },
+         "title": "Response List Forms Api V1 Enterprises Form Configuration Admin Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Create an Enterprise form (draft)",
+    "operationId": "create_form_api_v1_enterprises_form_configuration_admin_post",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FormConfigurationCreate"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FormConfigurationDetail"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}": {
+   "get": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "One form, with its draft and latest published version",
+    "operationId": "get_form_api_v1_enterprises_form_configuration_admin__config_id__get",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FormConfigurationDetail"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Edit a form's name or draft",
+    "description": "Published versions never change. Sections can also be edited one operation at a time with the `.../common/...` builder routes.",
+    "operationId": "update_form_api_v1_enterprises_form_configuration_admin__config_id__put",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FormConfigurationUpdate"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FormConfigurationDetail"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Delete a form that was never published",
+    "operationId": "delete_form_api_v1_enterprises_form_configuration_admin__config_id__delete",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Delete Form Api V1 Enterprises Form Configuration Admin  Config Id  Delete"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/publish": {
+   "post": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Publish the draft as a new version",
+    "operationId": "publish_form_api_v1_enterprises_form_configuration_admin__config_id__publish_post",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FormVersion"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/activate": {
+   "post": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Make a published form assignable",
+    "description": "Activating a global form makes it the default and deactivates the previous default.",
+    "operationId": "activate_form_api_v1_enterprises_form_configuration_admin__config_id__activate_post",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FormConfigurationSummary"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/deactivate": {
+   "post": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Stop new assignments of a form",
+    "operationId": "deactivate_form_api_v1_enterprises_form_configuration_admin__config_id__deactivate_post",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FormConfigurationSummary"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/retire": {
+   "post": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Retire a form for good",
+    "description": "Businesses already given it keep it: their setup, details and editing use the version saved for them.",
+    "operationId": "retire_form_api_v1_enterprises_form_configuration_admin__config_id__retire_post",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FormConfigurationSummary"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/versions": {
+   "get": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Version history",
+    "operationId": "versions_api_v1_enterprises_form_configuration_admin__config_id__versions_get",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/FormVersion"
+         },
+         "title": "Response Versions Api V1 Enterprises Form Configuration Admin  Config Id  Versions Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/versions/{version_id}": {
+   "get": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "One version",
+    "operationId": "version_api_v1_enterprises_form_configuration_admin__config_id__versions__version_id__get",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     },
+     {
+      "name": "version_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Version Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FormVersion"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/audit": {
+   "get": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Audit history of a form",
+    "operationId": "audit_api_v1_enterprises_form_configuration_admin__config_id__audit_get",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/app__schemas__enterprise_form_schema__FormAuditEntry"
+         },
+         "title": "Response Audit Api V1 Enterprises Form Configuration Admin  Config Id  Audit Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-assignments": {
+   "get": {
+    "tags": [
+     "Enterprise Form Assignment (Super Admin)"
+    ],
+    "summary": "Who is waiting for a form, and who has one",
+    "description": "`status=awaiting_assignment` is the pending list: businesses that opened setup and were told to wait, oldest first.",
+    "operationId": "list_assignments_api_v1_enterprises_form_assignments_get",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "status",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "pattern": "^(awaiting_assignment|assigned|completed)$"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Status"
+      }
+     },
+     {
+      "name": "page",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "default": 1,
+       "title": "Page"
+      }
+     },
+     {
+      "name": "page_size",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 1,
+       "default": 20,
+       "title": "Page Size"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AssignmentPage"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-assignments/basic": {
+   "post": {
+    "tags": [
+     "Enterprise Form Assignment (Super Admin)"
+    ],
+    "summary": "Keep the basic form for businesses approved earlier",
+    "description": "For the one-time migration: list the tenants approved before forms were required. Anything already assigned or set up is skipped.",
+    "operationId": "register_basic_api_v1_enterprises_form_assignments_basic_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RegisterBasicRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RegisterBasicResult"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ]
+   }
+  },
+  "/api/v1/enterprises/form-assignments/{tenant_id}": {
+   "get": {
+    "tags": [
+     "Enterprise Form Assignment (Super Admin)"
+    ],
+    "summary": "One business's assignment and its history",
+    "operationId": "get_assignment_api_v1_enterprises_form_assignments__tenant_id__get",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "tenant_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Tenant Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AssignmentDetail"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "Enterprise Form Assignment (Super Admin)"
+    ],
+    "summary": "Assign or reassign a business's setup form",
+    "description": "Call after approving the tenant, with `data.tenant.id` of the approval answer. Safe to retry: the same form again keeps the saved version. Can be changed until setup is completed. Errors (`detail.code`): SETUP_ALREADY_COMPLETED, ENTERPRISE_ALREADY_EXISTS, FORM_NOT_ASSIGNABLE, NO_DEFAULT_FORM (409), FORM_NOT_FOUND (404). Marketplace does not check the tenant id with Auth.",
+    "operationId": "assign_api_v1_enterprises_form_assignments__tenant_id__put",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "tenant_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "description": "The tenant id from the approval answer",
+       "title": "Tenant Id"
+      },
+      "description": "The tenant id from the approval answer"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AssignFormRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Assignment"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/me/setup-form": {
+   "get": {
+    "tags": [
+     "Enterprise Setup Forms"
+    ],
+    "summary": "The setup form of my business",
+    "description": "What the setup screen renders. `state` is that of GET /enterprises/me.",
+    "operationId": "setup_form_api_v1_enterprises_me_setup_form_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupForm"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ]
+   },
+   "post": {
+    "tags": [
+     "Enterprise Setup Forms"
+    ],
+    "summary": "Set up my business's Enterprise from its form (tenant owner, once; safe to retry)",
+    "description": "201 when created; 200 with `created: false` when the business already had one. Errors (`detail.code`): INVALID_VALUES (422, with `errors[{field, code, message}]`), FORM_VERSION_MISMATCH, FORM_ASSIGNMENT_PENDING, BUSINESS_EMAIL_IN_USE (409), OWNER_REQUIRED, TENANT_NOT_ACTIVE (403), TENANT_LOOKUP_FAILED (503).",
+    "operationId": "submit_setup_api_v1_enterprises_me_setup_form_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SetupSubmit"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/EnterpriseSetupResult"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ]
+   }
+  },
+  "/api/v1/enterprises/{enterprise_id}/form-details": {
+   "get": {
+    "tags": [
+     "Enterprise Setup Forms"
+    ],
+    "summary": "An Enterprise's details with its form",
+    "description": "The owner or an Enterprise Admin of that business, or a Super Admin. Custom values are returned only here.",
+    "operationId": "form_details_api_v1_enterprises__enterprise_id__form_details_get",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "enterprise_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Enterprise Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FormDetails"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "tags": [
+     "Enterprise Setup Forms"
+    ],
+    "summary": "Edit an Enterprise's details with its form version",
+    "description": "Changes only the fields sent. Works after the form is deactivated or retired. Errors as for setup.",
+    "operationId": "edit_form_details_api_v1_enterprises__enterprise_id__form_details_patch",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "enterprise_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Enterprise Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FormDetailsUpdate"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/FormDetails"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/{enterprise_id}/form-details/history": {
+   "get": {
+    "tags": [
+     "Enterprise Setup Forms"
+    ],
+    "summary": "What was set up and changed, by whom",
+    "operationId": "form_history_api_v1_enterprises__enterprise_id__form_details_history_get",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "enterprise_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Enterprise Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/app__schemas__enterprise_form_schema__HistoryEntry"
+         },
+         "title": "Response Form History Api V1 Enterprises  Enterprise Id  Form Details History Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/me": {
+   "get": {
+    "tags": [
+     "Enterprise",
+     "Enterprise"
+    ],
+    "summary": "My business's Enterprise: its state, and what the one-time setup screen can prefill",
+    "operationId": "get_my_enterprise_api_v1_enterprises_me_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/EnterpriseSetupState"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ]
+   }
+  },
+  "/api/v1/enterprises/me/setup": {
+   "post": {
+    "tags": [
+     "Enterprise",
+     "Enterprise"
+    ],
+    "summary": "Set up my business's Enterprise (tenant owner, once; safe to retry)",
+    "description": "Creates the Enterprise for the signed-in owner's own business. The business comes from the session, never from the body. 201 when it was created; 200 with `created: false` when the business already had one (returned unchanged). Errors carry `detail.code`: OWNER_REQUIRED, TENANT_NOT_ACTIVE, MULTIPLE_ENTERPRISES, ENTERPRISE_DEACTIVATED, BUSINESS_EMAIL_IN_USE (409), TENANT_LOOKUP_FAILED (503, retry).",
+    "operationId": "setup_my_enterprise_api_v1_enterprises_me_setup_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EnterpriseSetupRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/EnterpriseSetupResult"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ]
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/common/field-types": {
+   "get": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "The field types a Enterprise form can have",
+    "description": "Each type with its renderer, whether it takes options, the file types it can be limited to and every validation rule it accepts. Includes the module types `datetime` and `toggle`.",
+    "operationId": "field_types_api_v1_enterprises_form_configuration_admin__config_id__common_field_types_get",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "type": "object",
+          "additionalProperties": true
+         },
+         "title": "Response Field Types Api V1 Enterprises Form Configuration Admin  Config Id  Common Field Types Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/common/sections": {
+   "post": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Add a section to a Enterprise form",
+    "description": "At `position` or at the end. Changes the **draft** (a published configuration forks a new draft first); events and trainings keep the version they were made with until it is published. Send `base_etag` (the `etag` of the builder view you loaded) to refuse a change over someone else's: 409 `VERSION_CONFLICT` with `current_etag`. Every change withdraws a submitted review and is written to the configuration's audit log (`GET .../{config_id}/audit`, action `common_<action>`). Same auth as the existing form configuration routes.",
+    "operationId": "add_section_api_v1_enterprises_form_configuration_admin__config_id__common_sections_post",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CommonSectionCreate"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CommonFormChange"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/common/sections/order": {
+   "put": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Reorder the sections",
+    "description": "Send every section id once, in the new order (422 `INVALID_ORDER`). Changes the **draft** (a published configuration forks a new draft first); events and trainings keep the version they were made with until it is published. Send `base_etag` (the `etag` of the builder view you loaded) to refuse a change over someone else's: 409 `VERSION_CONFLICT` with `current_etag`. Every change withdraws a submitted review and is written to the configuration's audit log (`GET .../{config_id}/audit`, action `common_<action>`). Same auth as the existing form configuration routes.",
+    "operationId": "reorder_sections_api_v1_enterprises_form_configuration_admin__config_id__common_sections_order_put",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CommonOrder"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CommonFormChange"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/common/sections/{section_id}": {
+   "patch": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Edit a section's title or description",
+    "description": "Changes the **draft** (a published configuration forks a new draft first); events and trainings keep the version they were made with until it is published. Send `base_etag` (the `etag` of the builder view you loaded) to refuse a change over someone else's: 409 `VERSION_CONFLICT` with `current_etag`. Every change withdraws a submitted review and is written to the configuration's audit log (`GET .../{config_id}/audit`, action `common_<action>`). Same auth as the existing form configuration routes.",
+    "operationId": "edit_section_api_v1_enterprises_form_configuration_admin__config_id__common_sections__section_id__patch",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "section_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Section Id"
+      }
+     },
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CommonSectionEdit"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CommonFormChange"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Delete a section",
+    "description": "An empty section is deleted. One with fields needs `move_to` (409 `SECTION_NOT_EMPTY`, or `SECTION_HAS_PROTECTED_FIELDS` when it holds a protected field). The last section cannot be deleted. Changes the **draft** (a published configuration forks a new draft first); events and trainings keep the version they were made with until it is published. Send `base_etag` (the `etag` of the builder view you loaded) to refuse a change over someone else's: 409 `VERSION_CONFLICT` with `current_etag`. Every change withdraws a submitted review and is written to the configuration's audit log (`GET .../{config_id}/audit`, action `common_<action>`). Same auth as the existing form configuration routes.",
+    "operationId": "delete_section_api_v1_enterprises_form_configuration_admin__config_id__common_sections__section_id__delete",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "section_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Section Id"
+      }
+     },
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     },
+     {
+      "name": "move_to",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Move To"
+      }
+     },
+     {
+      "name": "base_etag",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Base Etag"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CommonFormChange"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/common/fields": {
+   "post": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Add a field to a Enterprise form",
+    "description": "A custom field with an explicit `type` (short_text, rich_text, long_text, dropdown, radio, checkbox, number, date, time, reference_url, additional_images, supporting_document, video, tags, datetime, toggle), its `renderer`, validation, options and `visibility` (`published` or `enterprise_admin_only`). `change.field_id` is the new field. 409 `DUPLICATE_KEY`, `DUPLICATE_LABEL` (in the section), `KEY_RESERVED` (a built-in field's key). Changes the **draft** (a published configuration forks a new draft first); events and trainings keep the version they were made with until it is published. Send `base_etag` (the `etag` of the builder view you loaded) to refuse a change over someone else's: 409 `VERSION_CONFLICT` with `current_etag`. Every change withdraws a submitted review and is written to the configuration's audit log (`GET .../{config_id}/audit`, action `common_<action>`). Same auth as the existing form configuration routes.",
+    "operationId": "add_field_api_v1_enterprises_form_configuration_admin__config_id__common_fields_post",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CommonFieldCreate"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CommonFormChange"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/common/fields/{field_id}": {
+   "patch": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Edit a field",
+    "description": "`patch` has only what changes. A custom field: label, placeholder, help_text, required, enabled, validation, options, visibility (key and type never change: `KEY_IMMUTABLE`, `TYPE_IMMUTABLE`). A built-in field: label, placeholder, help_text, required, enabled only (409 `CORE_FIELD` otherwise); a protected one cannot be switched off or made optional (409 `PROTECTED_FIELD`). Changes the **draft** (a published configuration forks a new draft first); events and trainings keep the version they were made with until it is published. Send `base_etag` (the `etag` of the builder view you loaded) to refuse a change over someone else's: 409 `VERSION_CONFLICT` with `current_etag`. Every change withdraws a submitted review and is written to the configuration's audit log (`GET .../{config_id}/audit`, action `common_<action>`). Same auth as the existing form configuration routes.",
+    "operationId": "edit_field_api_v1_enterprises_form_configuration_admin__config_id__common_fields__field_id__patch",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "field_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Field Id"
+      }
+     },
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CommonFieldEdit"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CommonFormChange"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Delete a custom field",
+    "description": "A built-in field cannot be deleted (409 `CORE_FIELD`: switch it off; `PROTECTED_FIELD` for a domain-required one). Values already saved for the field stay with the records but are no longer shown or checked. Changes the **draft** (a published configuration forks a new draft first); events and trainings keep the version they were made with until it is published. Send `base_etag` (the `etag` of the builder view you loaded) to refuse a change over someone else's: 409 `VERSION_CONFLICT` with `current_etag`. Every change withdraws a submitted review and is written to the configuration's audit log (`GET .../{config_id}/audit`, action `common_<action>`). Same auth as the existing form configuration routes.",
+    "operationId": "delete_field_api_v1_enterprises_form_configuration_admin__config_id__common_fields__field_id__delete",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "field_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Field Id"
+      }
+     },
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     },
+     {
+      "name": "base_etag",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Base Etag"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CommonFormChange"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/common/fields/{field_id}/duplicate": {
+   "post": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Duplicate a custom field",
+    "description": "A copy right after the original: key `<key>_copy`, label `<label> (copy)`, new id. A built-in field cannot be duplicated. Changes the **draft** (a published configuration forks a new draft first); events and trainings keep the version they were made with until it is published. Send `base_etag` (the `etag` of the builder view you loaded) to refuse a change over someone else's: 409 `VERSION_CONFLICT` with `current_etag`. Every change withdraws a submitted review and is written to the configuration's audit log (`GET .../{config_id}/audit`, action `common_<action>`). Same auth as the existing form configuration routes.",
+    "operationId": "duplicate_field_api_v1_enterprises_form_configuration_admin__config_id__common_fields__field_id__duplicate_post",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "field_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Field Id"
+      }
+     },
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     },
+     {
+      "name": "base_etag",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Base Etag"
+      }
+     }
+    ],
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CommonFormChange"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/common/fields/{field_id}/move": {
+   "post": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Move a field to another section",
+    "description": "To `section_id` at `position` (1-based) or the end. Changes the **draft** (a published configuration forks a new draft first); events and trainings keep the version they were made with until it is published. Send `base_etag` (the `etag` of the builder view you loaded) to refuse a change over someone else's: 409 `VERSION_CONFLICT` with `current_etag`. Every change withdraws a submitted review and is written to the configuration's audit log (`GET .../{config_id}/audit`, action `common_<action>`). Same auth as the existing form configuration routes.",
+    "operationId": "move_field_api_v1_enterprises_form_configuration_admin__config_id__common_fields__field_id__move_post",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "field_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Field Id"
+      }
+     },
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CommonFieldMove"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CommonFormChange"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/common/sections/{section_id}/fields/order": {
+   "put": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Reorder the fields of a section",
+    "description": "Send every field id of the section once. Changes the **draft** (a published configuration forks a new draft first); events and trainings keep the version they were made with until it is published. Send `base_etag` (the `etag` of the builder view you loaded) to refuse a change over someone else's: 409 `VERSION_CONFLICT` with `current_etag`. Every change withdraws a submitted review and is written to the configuration's audit log (`GET .../{config_id}/audit`, action `common_<action>`). Same auth as the existing form configuration routes.",
+    "operationId": "reorder_fields_api_v1_enterprises_form_configuration_admin__config_id__common_sections__section_id__fields_order_put",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "section_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Section Id"
+      }
+     },
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CommonOrder"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CommonFormChange"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/common/review": {
+   "get": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Review the draft before publishing",
+    "description": "Every problem the publish check finds (`problems`), what the draft changes against the published version (`changes`: fields added, removed, changed), and whether it was submitted. Nothing is saved.",
+    "operationId": "review_api_v1_enterprises_form_configuration_admin__config_id__common_review_get",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CommonReview"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/common/submit": {
+   "post": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "Submit the reviewed draft for publishing",
+    "description": "The review checkpoint (422 `FORM_NOT_READY` with `errors` if the draft has problems). Any edit afterwards withdraws it. With FORM_REQUIRE_REVIEW on, the existing publish route needs a submitted draft (409 `REVIEW_REQUIRED`); with it off (the default) submitting is optional.",
+    "operationId": "submit_api_v1_enterprises_form_configuration_admin__config_id__common_submit_post",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CommonSubmit"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CommonReview"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/enterprises/form-configuration/admin/{config_id}/common": {
+   "get": {
+    "tags": [
+     "Enterprise Form Configuration (Super Admin)"
+    ],
+    "summary": "An Enterprise form in the common contract (builder view)",
+    "description": "The Super Admin's form builder view in the common contract: every section and field of the draft (or of `version_id`, or the latest published version), including switched-off ones, with explicit field types, renderers, visibility and protected (`system`) flags. Same auth as the existing form configuration routes.",
+    "operationId": "enterprise_builder_view_api_v1_enterprises_form_configuration_admin__config_id__common_get",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "config_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid",
+       "title": "Config Id"
+      }
+     },
+     {
+      "name": "version_id",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "format": "uuid"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Version Id"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CommonFormView"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "AssignFormRequest": {
+    "properties": {
+     "form": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "default",
+         "basic"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Form",
+      "description": "default = the active global form. basic = the built-in four fields (setup as it was before)."
+     },
+     "configuration_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Configuration Id",
+      "description": "A specialized form (active and published)"
+     },
+     "use_latest_version": {
+      "type": "boolean",
+      "title": "Use Latest Version",
+      "description": "Only when the business already has this form: move it to the latest published version.",
+      "default": false
+     },
+     "business_name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 255
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Name",
+      "description": "Shown in the pending list. Optional."
+     },
+     "contact_email": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 255
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contact Email"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "AssignFormRequest",
+    "description": "Choose ONE of `form` or `configuration_id`.",
+    "examples": [
+     {
+      "business_name": "Calm Clinic",
+      "form": "default"
+     },
+     {
+      "configuration_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+     }
+    ]
+   },
+   "AssignedForm": {
+    "properties": {
+     "configuration_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Configuration Id"
+     },
+     "version_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Version Id",
+      "description": "The version this business uses, also after the form is changed, deactivated or retired"
+     },
+     "version": {
+      "type": "integer",
+      "title": "Version"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "status": {
+      "type": "string",
+      "title": "Status"
+     },
+     "is_active": {
+      "type": "boolean",
+      "title": "Is Active"
+     }
+    },
+    "type": "object",
+    "required": [
+     "configuration_id",
+     "version_id",
+     "version",
+     "name",
+     "status",
+     "is_active"
+    ],
+    "title": "AssignedForm"
+   },
+   "Assignment": {
+    "properties": {
+     "tenant_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Tenant Id"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "awaiting_assignment",
+       "assigned",
+       "completed"
+      ],
+      "title": "Status"
+     },
+     "form_type": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "basic",
+         "form"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Form Type",
+      "description": "null while awaiting assignment"
+     },
+     "form": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/AssignedForm"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "enterprise_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Enterprise Id"
+     },
+     "business_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Name"
+     },
+     "contact_email": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contact Email"
+     },
+     "requested_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Requested At",
+      "description": "When the business first opened setup and was told to wait"
+     },
+     "assigned_by": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Assigned By"
+     },
+     "assigned_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Assigned At"
+     },
+     "completed_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Completed At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "tenant_id",
+     "status"
+    ],
+    "title": "Assignment"
+   },
+   "AssignmentDetail": {
+    "properties": {
+     "tenant_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Tenant Id"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "awaiting_assignment",
+       "assigned",
+       "completed"
+      ],
+      "title": "Status"
+     },
+     "form_type": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "basic",
+         "form"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Form Type",
+      "description": "null while awaiting assignment"
+     },
+     "form": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/AssignedForm"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "enterprise_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Enterprise Id"
+     },
+     "business_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Name"
+     },
+     "contact_email": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Contact Email"
+     },
+     "requested_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Requested At",
+      "description": "When the business first opened setup and was told to wait"
+     },
+     "assigned_by": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Assigned By"
+     },
+     "assigned_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Assigned At"
+     },
+     "completed_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Completed At"
+     },
+     "history": {
+      "items": {
+       "$ref": "#/components/schemas/app__schemas__enterprise_form_schema__HistoryEntry"
+      },
+      "type": "array",
+      "title": "History"
+     }
+    },
+    "type": "object",
+    "required": [
+     "tenant_id",
+     "status"
+    ],
+    "title": "AssignmentDetail"
+   },
+   "AssignmentPage": {
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/Assignment"
+      },
+      "type": "array",
+      "title": "Items"
+     },
+     "total": {
+      "type": "integer",
+      "title": "Total"
+     },
+     "page": {
+      "type": "integer",
+      "title": "Page"
+     },
+     "page_size": {
+      "type": "integer",
+      "title": "Page Size"
+     }
+    },
+    "type": "object",
+    "required": [
+     "items",
+     "total",
+     "page",
+     "page_size"
+    ],
+    "title": "AssignmentPage"
+   },
+   "CommonFieldCreate": {
+    "properties": {
+     "section_id": {
+      "type": "string",
+      "title": "Section Id"
+     },
+     "position": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 1.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Position"
+     },
+     "field": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Field",
+      "description": "key, label, type (short_text, rich_text, long_text, dropdown, radio, checkbox, number, date, time, reference_url, additional_images, supporting_document, video, tags, datetime, toggle) and optionally placeholder, help_text, required, enabled, validation, options, visibility"
+     },
+     "base_etag": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Base Etag"
+     }
+    },
+    "type": "object",
+    "required": [
+     "section_id",
+     "field"
+    ],
+    "title": "CommonFieldCreate"
+   },
+   "CommonFieldEdit": {
+    "properties": {
+     "patch": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Patch",
+      "description": "Only what changes. For a built-in field only label, placeholder, help_text, required and enabled"
+     },
+     "base_etag": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Base Etag"
+     }
+    },
+    "type": "object",
+    "required": [
+     "patch"
+    ],
+    "title": "CommonFieldEdit"
+   },
+   "CommonFieldMove": {
+    "properties": {
+     "section_id": {
+      "type": "string",
+      "title": "Section Id"
+     },
+     "position": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 1.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Position"
+     },
+     "base_etag": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Base Etag"
+     }
+    },
+    "type": "object",
+    "required": [
+     "section_id"
+    ],
+    "title": "CommonFieldMove"
+   },
+   "CommonFormChange": {
+    "properties": {
+     "configuration_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Configuration Id"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "scope": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Scope"
+     },
+     "status": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Status",
+      "description": "The configuration's status (builder view only)"
+     },
+     "is_active": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Is Active"
+     },
+     "version_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Version Id"
+     },
+     "version": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Version"
+     },
+     "version_status": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Version Status",
+      "description": "draft or published (builder view only)"
+     },
+     "audience": {
+      "type": "string",
+      "enum": [
+       "public",
+       "enterprise_admin",
+       "super_admin"
+      ],
+      "title": "Audience"
+     },
+     "definition": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Definition"
+     },
+     "field_count": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Field Count"
+     },
+     "etag": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Etag",
+      "description": "A hash of this version's content (builder view), also the `ETag` header. Send it back as `base_etag` or `If-Match` to refuse a change over someone else's"
+     },
+     "lifecycle": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "draft",
+         "in_review",
+         "inactive",
+         "active",
+         "retired"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Lifecycle",
+      "description": "The same words for every module"
+     },
+     "available_actions": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Available Actions"
+     },
+     "description": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Description",
+      "description": "The form's description (builder view)"
+     },
+     "assignments": {
+      "anyOf": [
+       {
+        "items": {
+         "additionalProperties": true,
+         "type": "object"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Assignments",
+      "description": "A selective form's businesses: [{tenant_id, enterprise_id, business_name}] (builder view)"
+     },
+     "published_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Published At",
+      "description": "When the version was published (public view)"
+     },
+     "review_status": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "draft",
+         "submitted"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Review Status",
+      "description": "submitted = reviewed and ready to publish, with no edit since (builder view)"
+     },
+     "change": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Change",
+      "description": "What just changed: action, summary and, for a new or copied field, `field_id`"
+     }
+    },
+    "type": "object",
+    "required": [
+     "audience",
+     "definition",
+     "change"
+    ],
+    "title": "CommonFormChange"
+   },
+   "CommonFormView": {
+    "properties": {
+     "configuration_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Configuration Id"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "scope": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Scope"
+     },
+     "status": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Status",
+      "description": "The configuration's status (builder view only)"
+     },
+     "is_active": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Is Active"
+     },
+     "version_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Version Id"
+     },
+     "version": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Version"
+     },
+     "version_status": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Version Status",
+      "description": "draft or published (builder view only)"
+     },
+     "audience": {
+      "type": "string",
+      "enum": [
+       "public",
+       "enterprise_admin",
+       "super_admin"
+      ],
+      "title": "Audience"
+     },
+     "definition": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Definition"
+     },
+     "field_count": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Field Count"
+     },
+     "etag": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Etag",
+      "description": "A hash of this version's content (builder view), also the `ETag` header. Send it back as `base_etag` or `If-Match` to refuse a change over someone else's"
+     },
+     "lifecycle": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "draft",
+         "in_review",
+         "inactive",
+         "active",
+         "retired"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Lifecycle",
+      "description": "The same words for every module"
+     },
+     "available_actions": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Available Actions"
+     },
+     "description": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Description",
+      "description": "The form's description (builder view)"
+     },
+     "assignments": {
+      "anyOf": [
+       {
+        "items": {
+         "additionalProperties": true,
+         "type": "object"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Assignments",
+      "description": "A selective form's businesses: [{tenant_id, enterprise_id, business_name}] (builder view)"
+     },
+     "published_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Published At",
+      "description": "When the version was published (public view)"
+     },
+     "review_status": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "draft",
+         "submitted"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Review Status",
+      "description": "submitted = reviewed and ready to publish, with no edit since (builder view)"
+     }
+    },
+    "type": "object",
+    "required": [
+     "audience",
+     "definition"
+    ],
+    "title": "CommonFormView",
+    "description": "A form in the common contract. `definition.sections[].fields[]` have id, key, label, type, renderer, placeholder, help_text, required, enabled, order, validation, options, visibility (and system,\nkind, core_key, composite_config, module_type where they apply, depending on the audience)."
+   },
+   "CommonOrder": {
+    "properties": {
+     "ids": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "minItems": 1,
+      "title": "Ids"
+     },
+     "base_etag": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Base Etag"
+     }
+    },
+    "type": "object",
+    "required": [
+     "ids"
+    ],
+    "title": "CommonOrder"
+   },
+   "CommonReview": {
+    "properties": {
+     "configuration_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Configuration Id"
+     },
+     "version_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Version Id"
+     },
+     "version": {
+      "type": "integer",
+      "title": "Version"
+     },
+     "etag": {
+      "type": "string",
+      "title": "Etag"
+     },
+     "ready": {
+      "type": "boolean",
+      "title": "Ready"
+     },
+     "problems": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Problems"
+     },
+     "warnings": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Warnings"
+     },
+     "changes": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Changes"
+     },
+     "section_count": {
+      "type": "integer",
+      "title": "Section Count"
+     },
+     "field_count": {
+      "type": "integer",
+      "title": "Field Count"
+     },
+     "review_status": {
+      "type": "string",
+      "enum": [
+       "draft",
+       "submitted"
+      ],
+      "title": "Review Status"
+     },
+     "review_required_to_publish": {
+      "type": "boolean",
+      "title": "Review Required To Publish"
+     }
+    },
+    "type": "object",
+    "required": [
+     "configuration_id",
+     "version_id",
+     "version",
+     "etag",
+     "ready",
+     "changes",
+     "section_count",
+     "field_count",
+     "review_status",
+     "review_required_to_publish"
+    ],
+    "title": "CommonReview"
+   },
+   "CommonSectionCreate": {
+    "properties": {
+     "title": {
+      "type": "string",
+      "maxLength": 120,
+      "minLength": 1,
+      "title": "Title"
+     },
+     "description": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 300
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Description"
+     },
+     "visibility": {
+      "type": "string",
+      "enum": [
+       "published",
+       "enterprise_admin_only"
+      ],
+      "title": "Visibility",
+      "description": "enterprise_admin_only: the section and everything in it is for Enterprise Admins only",
+      "default": "published"
+     },
+     "position": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 1.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Position"
+     },
+     "base_etag": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Base Etag"
+     }
+    },
+    "type": "object",
+    "required": [
+     "title"
+    ],
+    "title": "CommonSectionCreate"
+   },
+   "CommonSectionEdit": {
+    "properties": {
+     "title": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 120,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Title"
+     },
+     "description": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 300
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Description"
+     },
+     "visibility": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "published",
+         "enterprise_admin_only"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Visibility"
+     },
+     "enabled": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Enabled",
+      "description": "false switches the whole section off"
+     },
+     "base_etag": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Base Etag"
+     }
+    },
+    "type": "object",
+    "title": "CommonSectionEdit"
+   },
+   "CommonSubmit": {
+    "properties": {
+     "base_etag": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Base Etag"
+     }
+    },
+    "type": "object",
+    "title": "CommonSubmit"
+   },
+   "EnterpriseResponse": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Id"
+     },
+     "tenant_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tenant Id"
+     },
+     "business_short_name": {
+      "type": "string",
+      "title": "Business Short Name"
+     },
+     "business_legal_name": {
+      "type": "string",
+      "title": "Business Legal Name"
+     },
+     "business_description": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Description"
+     },
+     "business_email": {
+      "type": "string",
+      "title": "Business Email"
+     },
+     "business_phone": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Phone"
+     },
+     "registered_address": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Registered Address"
+     },
+     "business_address": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Address"
+     },
+     "communication_address": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Communication Address"
+     },
+     "website": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Website"
+     },
+     "logo_url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Logo Url"
+     },
+     "banner_url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Banner Url"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "draft",
+       "active",
+       "inactive"
+      ],
+      "title": "Status"
+     },
+     "suite_unit": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Suite Unit"
+     },
+     "business_images": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Images"
+     },
+     "registration_number": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Registration Number"
+     },
+     "business_category": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Category"
+     },
+     "website_url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Website Url"
+     },
+     "year_founded": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Year Founded"
+     },
+     "primary_contact_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Primary Contact Name"
+     },
+     "primary_contact_title": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Primary Contact Title"
+     },
+     "secondary_email": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Secondary Email"
+     },
+     "secondary_phone": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Secondary Phone"
+     },
+     "brand_color": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Brand Color"
+     },
+     "tagline": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tagline"
+     },
+     "base_currency": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Base Currency"
+     },
+     "created_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Created At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "business_short_name",
+     "business_legal_name",
+     "business_email",
+     "status"
+    ],
+    "title": "EnterpriseResponse"
+   },
+   "EnterpriseSetupPrefill": {
+    "properties": {
+     "business_short_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Short Name"
+     },
+     "business_legal_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Legal Name"
+     },
+     "business_email": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Email"
+     },
+     "primary_contact_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Primary Contact Name"
+     }
+    },
+    "type": "object",
+    "title": "EnterpriseSetupPrefill"
+   },
+   "EnterpriseSetupRequest": {
+    "properties": {
+     "business_short_name": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Business Short Name",
+      "description": "Short display name."
+     },
+     "business_legal_name": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Business Legal Name",
+      "description": "Registered legal name."
+     },
+     "business_email": {
+      "type": "string",
+      "format": "email",
+      "title": "Business Email",
+      "description": "Primary contact email. Must not belong to another Enterprise."
+     },
+     "base_currency": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 3,
+        "minLength": 3
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Base Currency",
+      "description": "Optional now; can be set later. Must be an enabled currency."
+     },
+     "business_phone": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 30
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Phone"
+     },
+     "business_category": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Category"
+     },
+     "business_description": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Business Description"
+     },
+     "website": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Website"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "business_short_name",
+     "business_legal_name",
+     "business_email"
+    ],
+    "title": "EnterpriseSetupRequest",
+    "description": "What the tenant owner confirms on the one-time setup screen. The tenant is NEVER taken from here: it comes from the owner's session.",
+    "example": {
+     "base_currency": "INR",
+     "business_email": "owner@testershop.com",
+     "business_legal_name": "Tester Shop Pvt Ltd",
+     "business_short_name": "Tester Shop"
+    }
+   },
+   "EnterpriseSetupResult": {
+    "properties": {
+     "created": {
+      "type": "boolean",
+      "title": "Created",
+      "description": "False when the business already had its Enterprise (returned unchanged; nothing in the request was applied)."
+     },
+     "enterprise": {
+      "$ref": "#/components/schemas/EnterpriseResponse"
+     }
+    },
+    "type": "object",
+    "required": [
+     "created",
+     "enterprise"
+    ],
+    "title": "EnterpriseSetupResult"
+   },
+   "EnterpriseSetupState": {
+    "properties": {
+     "state": {
+      "type": "string",
+      "title": "State"
+     },
+     "form_type": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "basic",
+         "form"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Form Type",
+      "description": "While setup_required: basic = POST /enterprises/me/setup still works; form = use GET and POST /enterprises/me/setup-form"
+     },
+     "setup_allowed": {
+      "type": "boolean",
+      "title": "Setup Allowed",
+      "description": "True only when state is setup_required and the caller is the tenant owner.",
+      "default": false
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reason",
+      "description": "A short code explaining why setup is not allowed, when it is not."
+     },
+     "tenant": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/EnterpriseSetupTenant"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "enterprise": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/EnterpriseResponse"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "enterprises": {
+      "items": {
+       "$ref": "#/components/schemas/EnterpriseResponse"
+      },
+      "type": "array",
+      "title": "Enterprises"
+     },
+     "prefill": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/EnterpriseSetupPrefill"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "type": "object",
+    "required": [
+     "state"
+    ],
+    "title": "EnterpriseSetupState",
+    "description": "Where the signed-in owner's business stands.\n\nstate: ready (exactly one Enterprise: use `enterprise`) | setup_required (show the setup screen) |\nawaiting_form_assignment (the platform has not chosen this business's setup form yet) |\ntenant_not_active (Auth has not approved/activated the tenant: nothing to set up yet) | multiple (several Enterprises: `enterprises` lists them,\nthe API never picks one) | deactivated (the business's only Enterprise was deactivated: contact support)."
+   },
+   "EnterpriseSetupTenant": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Id"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "status": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Status",
+      "description": "The tenant's status as Auth reports it."
+     }
+    },
+    "type": "object",
+    "required": [
+     "id"
+    ],
+    "title": "EnterpriseSetupTenant"
+   },
+   "FieldValidation": {
+    "properties": {
+     "min_length": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Min Length"
+     },
+     "max_length": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Max Length"
+     },
+     "min": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Min"
+     },
+     "max": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Max"
+     },
+     "pattern": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Pattern"
+     }
+    },
+    "type": "object",
+    "title": "FieldValidation"
+   },
+   "FormConfigurationCreate": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Name"
+     },
+     "description": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Description"
+     },
+     "scope": {
+      "type": "string",
+      "enum": [
+       "global",
+       "selective"
+      ],
+      "title": "Scope",
+      "description": "global: can be the default form. selective: a specialized one.",
+      "default": "selective"
+     },
+     "sections": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/app__schemas__training_form_config_schema__FormSectionInput"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Sections",
+      "description": "Leave out to start from every built-in field (only the basic four switched on), then use the builder routes."
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "name"
+    ],
+    "title": "FormConfigurationCreate",
+    "example": {
+     "name": "Clinic onboarding",
+     "scope": "selective"
+    }
+   },
+   "FormConfigurationDetail": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "description": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Description"
+     },
+     "scope": {
+      "type": "string",
+      "title": "Scope"
+     },
+     "is_default": {
+      "type": "boolean",
+      "title": "Is Default",
+      "description": "The form `default` means when assigning"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "draft",
+       "published",
+       "retired"
+      ],
+      "title": "Status"
+     },
+     "is_active": {
+      "type": "boolean",
+      "title": "Is Active",
+      "description": "Only an active published form can be newly assigned"
+     },
+     "current_version": {
+      "type": "integer",
+      "title": "Current Version"
+     },
+     "published_version_number": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Published Version Number"
+     },
+     "created_by": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Created By"
+     },
+     "created_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Created At"
+     },
+     "updated_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Updated At"
+     },
+     "published_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Published At"
+     },
+     "draft_version": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/FormVersion"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "published_version": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/FormVersion"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "etag": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Etag",
+      "description": "Send as If-Match to refuse a change over someone else's"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "scope",
+     "is_default",
+     "status",
+     "is_active",
+     "current_version"
+    ],
+    "title": "FormConfigurationDetail"
+   },
+   "FormConfigurationSummary": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "description": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Description"
+     },
+     "scope": {
+      "type": "string",
+      "title": "Scope"
+     },
+     "is_default": {
+      "type": "boolean",
+      "title": "Is Default",
+      "description": "The form `default` means when assigning"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "draft",
+       "published",
+       "retired"
+      ],
+      "title": "Status"
+     },
+     "is_active": {
+      "type": "boolean",
+      "title": "Is Active",
+      "description": "Only an active published form can be newly assigned"
+     },
+     "current_version": {
+      "type": "integer",
+      "title": "Current Version"
+     },
+     "published_version_number": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Published Version Number"
+     },
+     "created_by": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Created By"
+     },
+     "created_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Created At"
+     },
+     "updated_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Updated At"
+     },
+     "published_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Published At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "scope",
+     "is_default",
+     "status",
+     "is_active",
+     "current_version"
+    ],
+    "title": "FormConfigurationSummary"
+   },
+   "FormConfigurationUpdate": {
+    "properties": {
+     "name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 255,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "description": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Description"
+     },
+     "sections": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/app__schemas__training_form_config_schema__FormSectionInput"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Sections",
+      "description": "Replaces the draft's sections. On a published form this starts a new draft."
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "FormConfigurationUpdate"
+   },
+   "FormDetails": {
+    "properties": {
+     "enterprise_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Enterprise Id"
+     },
+     "tenant_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tenant Id"
+     },
+     "form": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/AssignedForm"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "null = an Enterprise set up without an assigned form: the built-in fields"
+     },
+     "definition": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Definition"
+     },
+     "values": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Values"
+     },
+     "updated_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Updated At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "enterprise_id",
+     "definition",
+     "values"
+    ],
+    "title": "FormDetails"
+   },
+   "FormDetailsUpdate": {
+    "properties": {
+     "version_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Version Id",
+      "description": "Optional check: 409 FORM_VERSION_MISMATCH if the details use another version"
+     },
+     "values": {
+      "additionalProperties": true,
+      "type": "object",
+      "minProperties": 1,
+      "title": "Values",
+      "description": "Only the fields to change; null clears one. {field key: value}. Keys are the `key` of each field in `definition`. Text, dropdown and radio: a string. number: a number. checkbox and tags: a list. date: YYYY-MM-DD. toggle: true/false. reference_url: {url, label?}. Files and images: a list of {url, name, size, content_type}."
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "values"
+    ],
+    "title": "FormDetailsUpdate",
+    "example": {
+     "values": {
+      "business_phone": "+91 98450 00000"
+     }
+    }
+   },
+   "FormVersion": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Id"
+     },
+     "configuration_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Configuration Id"
+     },
+     "version": {
+      "type": "integer",
+      "title": "Version"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "draft",
+       "published"
+      ],
+      "title": "Status"
+     },
+     "sections": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Sections"
+     },
+     "created_by": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Created By"
+     },
+     "created_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Created At"
+     },
+     "published_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Published At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "configuration_id",
+     "version",
+     "status",
+     "sections"
+    ],
+    "title": "FormVersion"
+   },
+   "HTTPValidationError": {
+    "properties": {
+     "detail": {
+      "items": {
+       "$ref": "#/components/schemas/ValidationError"
+      },
+      "type": "array",
+      "title": "Detail"
+     }
+    },
+    "type": "object",
+    "title": "HTTPValidationError"
+   },
+   "RegisterBasicRequest": {
+    "properties": {
+     "tenant_ids": {
+      "items": {
+       "type": "string",
+       "format": "uuid"
+      },
+      "type": "array",
+      "maxItems": 500,
+      "minItems": 1,
+      "title": "Tenant Ids"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "tenant_ids"
+    ],
+    "title": "RegisterBasicRequest"
+   },
+   "RegisterBasicResult": {
+    "properties": {
+     "registered": {
+      "items": {
+       "type": "string",
+       "format": "uuid"
+      },
+      "type": "array",
+      "title": "Registered"
+     },
+     "skipped": {
+      "items": {
+       "$ref": "#/components/schemas/SkippedTenant"
+      },
+      "type": "array",
+      "title": "Skipped"
+     }
+    },
+    "type": "object",
+    "required": [
+     "registered",
+     "skipped"
+    ],
+    "title": "RegisterBasicResult"
+   },
+   "SetupForm": {
+    "properties": {
+     "state": {
+      "type": "string",
+      "title": "State",
+      "description": "The same words as GET /enterprises/me"
+     },
+     "setup_allowed": {
+      "type": "boolean",
+      "title": "Setup Allowed"
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reason"
+     },
+     "enterprise_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Enterprise Id",
+      "description": "When state is ready: use GET /enterprises/{id}/form-details"
+     },
+     "form": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/AssignedForm"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "null = the basic built-in form"
+     },
+     "definition": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Definition",
+      "description": "sections[].fields[] with key, label, type, renderer, required, placeholder, help_text, validation, options, visibility. Only while setup_required."
+     },
+     "prefill": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Prefill"
+     }
+    },
+    "type": "object",
+    "required": [
+     "state",
+     "setup_allowed"
+    ],
+    "title": "SetupForm"
+   },
+   "SetupSubmit": {
+    "properties": {
+     "version_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Version Id",
+      "description": "`form.version_id` from GET .../setup-form (null for the basic form). 409 FORM_VERSION_MISMATCH if it changed."
+     },
+     "values": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Values",
+      "description": "{field key: value}. Keys are the `key` of each field in `definition`. Text, dropdown and radio: a string. number: a number. checkbox and tags: a list. date: YYYY-MM-DD. toggle: true/false. reference_url: {url, label?}. Files and images: a list of {url, name, size, content_type}."
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "values"
+    ],
+    "title": "SetupSubmit",
+    "example": {
+     "values": {
+      "business_email": "owner@testershop.com",
+      "business_legal_name": "Tester Shop Pvt Ltd",
+      "business_short_name": "Tester Shop",
+      "licence_number": "KA-1234"
+     },
+     "version_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+    }
+   },
+   "SkippedTenant": {
+    "properties": {
+     "tenant_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Tenant Id"
+     },
+     "reason": {
+      "type": "string",
+      "enum": [
+       "SETUP_ALREADY_COMPLETED",
+       "ALREADY_ASSIGNED",
+       "ENTERPRISE_ALREADY_EXISTS"
+      ],
+      "title": "Reason"
+     }
+    },
+    "type": "object",
+    "required": [
+     "tenant_id",
+     "reason"
+    ],
+    "title": "SkippedTenant"
+   },
+   "ValidationError": {
+    "properties": {
+     "loc": {
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "integer"
+        }
+       ]
+      },
+      "type": "array",
+      "title": "Location"
+     },
+     "msg": {
+      "type": "string",
+      "title": "Message"
+     },
+     "type": {
+      "type": "string",
+      "title": "Error Type"
+     },
+     "input": {
+      "title": "Input"
+     },
+     "ctx": {
+      "type": "object",
+      "title": "Context"
+     }
+    },
+    "type": "object",
+    "required": [
+     "loc",
+     "msg",
+     "type"
+    ],
+    "title": "ValidationError"
+   },
+   "app__schemas__enterprise_form_schema__FormAuditEntry": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Id"
+     },
+     "version_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Version Id"
+     },
+     "actor_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Actor Id"
+     },
+     "action": {
+      "type": "string",
+      "title": "Action"
+     },
+     "before": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Before"
+     },
+     "after": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "After"
+     },
+     "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "title": "Created At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "action",
+     "created_at"
+    ],
+    "title": "FormAuditEntry"
+   },
+   "app__schemas__enterprise_form_schema__HistoryEntry": {
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "assigned",
+       "reassigned",
+       "setup",
+       "edited"
+      ],
+      "title": "Action"
+     },
+     "actor_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Actor Id"
+     },
+     "before": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Before"
+     },
+     "after": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "After"
+     },
+     "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "title": "Created At"
+     }
+    },
+    "type": "object",
+    "required": [
+     "action",
+     "created_at"
+    ],
+    "title": "HistoryEntry"
+   },
+   "app__schemas__training_form_config_schema__FieldOption": {
+    "properties": {
+     "value": {
+      "type": "string",
+      "title": "Value"
+     },
+     "label": {
+      "type": "string",
+      "title": "Label"
+     },
+     "position": {
+      "type": "integer",
+      "title": "Position",
+      "default": 1
+     },
+     "parent_value": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Parent Value",
+      "description": "For a subcategory field's options: the parent category option's value this belongs to. Enterprise Admin's subcategory dropdown should filter to options whose parent_value matches the selected category; the server also enforces this pairing on submit."
+     }
+    },
+    "type": "object",
+    "required": [
+     "value",
+     "label"
+    ],
+    "title": "FieldOption"
+   },
+   "app__schemas__training_form_config_schema__FormFieldInput": {
+    "properties": {
+     "id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Id"
+     },
+     "source": {
+      "type": "string",
+      "title": "Source",
+      "description": "core|custom"
+     },
+     "core_key": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Core Key"
+     },
+     "stable_key": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Stable Key"
+     },
+     "label": {
+      "type": "string",
+      "title": "Label"
+     },
+     "renderer": {
+      "type": "string",
+      "title": "Renderer"
+     },
+     "value_type": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Value Type"
+     },
+     "required": {
+      "type": "boolean",
+      "title": "Required",
+      "default": false
+     },
+     "is_enabled": {
+      "type": "boolean",
+      "title": "Is Enabled",
+      "default": true
+     },
+     "position": {
+      "type": "integer",
+      "title": "Position",
+      "default": 1
+     },
+     "placeholder": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Placeholder"
+     },
+     "help_text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Help Text"
+     },
+     "options": {
+      "items": {
+       "anyOf": [
+        {
+         "$ref": "#/components/schemas/app__schemas__training_form_config_schema__FieldOption"
+        },
+        {
+         "additionalProperties": true,
+         "type": "object"
+        }
+       ]
+      },
+      "type": "array",
+      "title": "Options",
+      "description": "Dropdown choices for renderer='select'/'multi_select'. For the subcategory core field, each option may set parent_value to a category option's value to scope it under that category."
+     },
+     "validation": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/FieldValidation"
+       },
+       {
+        "additionalProperties": true,
+        "type": "object"
+       }
+      ],
+      "title": "Validation"
+     },
+     "composite_config": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Composite Config",
+      "description": "Open JSON metadata, preserved verbatim. frontend_settings.visibility, frontend_settings.upload and frontend_settings.allow_custom_value are validated and enforced server-side. allow_custom_value: true lets a submitted value bypass the options allowlist (an 'Other' free-text entry) \u2014 submit it as the plain category/subcategory string, no separate wrapper or flag needed. A custom value (one not found in options) on EITHER category or subcategory is not checked against parent_value \u2014 a predefined subcategory paired with a custom category is accepted too, not just a custom subcategory under a predefined category. The literal string '_ihp_training_other_option_' (the frontend's internal 'Other' placeholder) is always rejected with 400 if ever submitted as a value \u2014 it must be replaced by the typed custom text first. Training.category/subcategory have no DB-level taxonomy allowlist beyond length (max 100 chars each; category additionally requires a non-empty value) \u2014 any other string is accepted and stored/returned verbatim (list, detail, search, and by_category summary all include it unfiltered); no trimming or empty/null normalization is applied."
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "source",
+     "label",
+     "renderer"
+    ],
+    "title": "FormFieldInput",
+    "example": {
+     "composite_config": {
+      "frontend_settings": {
+       "allow_custom_value": true
+      }
+     },
+     "core_key": "subcategory",
+     "id": "field_subcategory",
+     "is_enabled": true,
+     "label": "Subcategory",
+     "options": [
+      {
+       "label": "Yoga",
+       "parent_value": "wellness",
+       "position": 1,
+       "value": "yoga"
+      },
+      {
+       "label": "Nutrition",
+       "parent_value": "wellness",
+       "position": 2,
+       "value": "nutrition"
+      }
+     ],
+     "renderer": "select",
+     "required": false,
+     "source": "core"
+    }
+   },
+   "app__schemas__training_form_config_schema__FormSectionInput": {
+    "properties": {
+     "id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Id"
+     },
+     "stable_key": {
+      "type": "string",
+      "title": "Stable Key"
+     },
+     "label": {
+      "type": "string",
+      "title": "Label"
+     },
+     "description": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Description"
+     },
+     "position": {
+      "type": "integer",
+      "title": "Position",
+      "default": 1
+     },
+     "is_enabled": {
+      "type": "boolean",
+      "title": "Is Enabled",
+      "default": true
+     },
+     "fields": {
+      "items": {
+       "$ref": "#/components/schemas/app__schemas__training_form_config_schema__FormFieldInput"
+      },
+      "type": "array",
+      "title": "Fields"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "stable_key",
+     "label"
+    ],
+    "title": "FormSectionInput"
+   }
+  },
+  "securitySchemes": {
+   "BearerAuth": {
+    "type": "http",
+    "scheme": "bearer",
+    "bearerFormat": "JWT",
+    "description": "JWT **access token** for authenticated API requests.\n\n## Primary \u2014 Invigorate Auth (Production)\n\n1. Login: `POST https://admin.apis.invigor8.app/api/v1/auth/login`\n2. Copy: `tokens.access_token` from the response\n3. Click **Authorize** above and paste the token (Swagger adds `Bearer ` automatically)\n4. Call any protected endpoint on this marketplace API\n\n| Setting | Value |\n|---------|-------|\n| Algorithm | RS256 |\n| Issuer (`iss`) | `https://auth.invigor8.app/realms/invigorate-healthcare` |\n| Audience (`aud`) | `invigorate-api` **or** `azp=invigorate-api` |\n| JWKS | `https://auth.invigor8.app/realms/invigorate-healthcare/protocol/openid-connect/certs` |\n| User ID claim | `sub` (Keycloak user ID) |\n| App User UUID | `GET /api/v1/auth/me` on auth API (different from `sub`) |\n\n**Role claims:** `isSuperAdmin` (Platform Super Admin login \u2192 `super_admin`), `tenant_role`, `user_role`, `tenant_rbac_roles`, `tenant_permissions`\n\nSee **Authentication** \u2192 `GET /api/v1/auth/integration` for full reference.\n\n**Dual auth (same routes, no duplicate APIs):**\n- **Enterprise Admin portal** \u2014 HttpOnly cookie `access_token` (`credentials: include`)\n- **Platform Super Admin portal** \u2014 `Authorization: Bearer <access_token>` from dedicated Super Admin login\n\nBoth use the same JWT validation path (`get_current_user`). Public catalog GETs (products, services) remain unauthenticated.\n\n## Fallback \u2014 Local dev token (Testing only)\n\n`GET /api/v1/auth/dev-token` when `ENABLE_DEV_TOKEN=true` \u2014 local HS256 token, not Invigorate auth."
+   }
+  }
+ }
+}

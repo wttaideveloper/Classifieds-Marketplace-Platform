@@ -1014,17 +1014,21 @@ def start_online_refund(db: Session, booking: ServiceBooking) -> None:
     from decimal import Decimal
 
     from app.models.payment_model import Refund
-    from app.services import refund_service
+    from app.services import currency_service, refund_service, service_fee
+    from app.utils.money import quantize
 
     try:
         payment = _online_payment(db, booking)
         if payment is None:
             return
-        amount = min(Decimal(str(booking.refund_amount)), refund_service.refundable(db, payment))
+        # a refundable service fee goes back in the same share as the booking price
+        wanted = service_fee.refund_with_fee(payment, Decimal(str(booking.refund_amount)), Decimal(str(booking.amount or 0)))
+        wanted = quantize(wanted, currency_service.decimals_for(db, payment.charge_currency))
+        amount = min(wanted, refund_service.refundable(db, payment))
         if amount <= 0:
             return
         refund = Refund(payment_id=payment.id, tenant_id=payment.tenant_id, requested_by=None, requested_by_role="system", amount=amount,
-                        currency=payment.charge_currency, refund_type="full" if amount >= Decimal(str(payment.charge_total)) else "partial",
+                        currency=payment.charge_currency, refund_type="full" if amount >= service_fee.refundable_total(payment) else "partial",
                         reason=f"Booking {booking.reference or booking.id} cancelled", status="approved", destination="original", approved_at=datetime.utcnow(),
                         decided_at=datetime.utcnow(), decided_by="system",
                         sla_due_at=datetime.utcnow() + timedelta(hours=settings.REFUND_SLA_HOURS))

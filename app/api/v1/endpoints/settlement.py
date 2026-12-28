@@ -107,9 +107,10 @@ def verify_settlement(settlement_id: UUID, db: Session = Depends(get_db), actor:
 def export_settlement(settlement_id: UUID, db: Session = Depends(get_db), actor: PayActor = Depends(require_merchant_or_admin)):
     row = svc.get_settlement(db, actor, settlement_id)
     items = [{"reference": row.reference, "currency": row.currency, "kind": i.kind, "payment_id": i.payment_id, "refund_id": i.refund_id, "charge_currency": i.charge_currency,
-              "charge_amount": i.charge_amount, "gross": i.gross, "commission": i.commission, "gateway_fee": i.fee, "fixed_fee": i.fixed_fee, "net": i.net} for i in svc.items_of(db, row)]
+              "charge_amount": i.charge_amount, "gross": i.gross, "commission": i.commission, "gateway_fee": i.fee, "fixed_fee": i.fixed_fee, "net": i.net,
+              "service_fee": i.service_fee, "commission_percent": i.commission_percent, "commission_source": i.commission_source} for i in svc.items_of(db, row)]
     return payment_export.csv_response(items, ["reference", "currency", "kind", "payment_id", "refund_id", "charge_currency", "charge_amount", "gross", "commission",
-                                              "gateway_fee", "fixed_fee", "net"], f"{row.reference}.csv")
+                                              "gateway_fee", "fixed_fee", "net", "service_fee", "commission_percent", "commission_source"], f"{row.reference}.csv")
 
 
 @router.post("/{settlement_id}/pay", response_model=SettlementResponse, summary="Record that the payout was made (Super Admin)",

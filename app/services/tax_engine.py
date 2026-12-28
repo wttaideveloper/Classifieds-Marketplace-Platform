@@ -21,7 +21,7 @@ from decimal import Decimal
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.services import currency_service, stripe_tax, tax_config, tax_service
+from app.services import currency_service, service_fee, stripe_tax, tax_config, tax_service
 from app.services.stripe_tax import TaxProviderError
 from app.utils.money import quantize, to_decimal, to_minor
 
@@ -270,10 +270,16 @@ def reverse_for_refund(db: Session, payment, refund) -> None:
     if not transaction:
         refund.tax_reversal_status = "pending_retry"           # the payment's own transaction is not recorded yet: both are retried
         return
-    share = to_decimal(refund.amount) / to_decimal(payment.charge_total)
+    # Stripe Tax holds the items only: the service fee and its tax are left out of the share
+    fee_part = to_decimal(refund.service_fee_refunded or 0) + to_decimal(refund.service_fee_tax_refunded or 0)
+    share = (to_decimal(refund.amount) - fee_part) / service_fee.items_total(payment)
+    if share <= 0:
+        return
     whole = share >= 1
     decimals = currency_service.decimals_for(db, payment.item_currency)
-    flat = None if whole else to_minor(quantize(to_decimal(payment.total_amount) * share, decimals), decimals)
+    fee_details = payment.service_fee_details or {}
+    items_total = to_decimal(payment.total_amount) - to_decimal(fee_details.get("item_amount") or 0) - to_decimal(fee_details.get("item_tax") or 0)
+    flat = None if whole else to_minor(quantize(items_total * share, decimals), decimals)
     try:
         body = client(tax_config.current(db), _session).reverse(transaction, f"refund-{refund.id}", flat_amount_minor=flat)
         refund.tax_reversal_id, refund.tax_reversal_status = body.get("id"), "recorded"

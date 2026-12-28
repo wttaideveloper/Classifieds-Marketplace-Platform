@@ -5,6 +5,9 @@ An approved tenant owner signs in, the frontend asks `GET /api/v1/enterprises/me
 
 Auth contracts used (no new Auth work): the token's tenant claim, else `GET /api/v1/tenant/me` for the same token (`id`, `name`, `status`).
 
+**Configurable setup forms** (added later, see [enterprise-forms.md](enterprise-forms.md)) add the state `awaiting_form_assignment`, the field `form_type` and the
+`/me/setup-form` APIs. When `form_type` is `form`, use those instead of `/me/setup`.
+
 ## GET /api/v1/enterprises/me
 Roles: Enterprise Owner (`admin`) and staff (`provider`). Returns 200 with a `state`:
 

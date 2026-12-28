@@ -7,7 +7,7 @@ stored: a saved payment method is only the gateway's token plus brand / last fou
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.db.database import Base
@@ -209,6 +209,11 @@ class Payment(Base):
     gateway_fee = Column(MONEY, nullable=True)                                 # charge currency
     settlement_id = Column(UUID(as_uuid=True), nullable=True, index=True)
 
+    service_fee = Column(MONEY, nullable=False, default=0, server_default="0")        # charge currency; the platform's, on top of the items (in charge_total)
+    service_fee_tax = Column(MONEY, nullable=False, default=0, server_default="0")    # part of charge_tax
+    service_fee_details = Column(JSONB)                                          # label, rate, taxable, refundable ... as charged
+    commission_snapshot = Column(JSONB)                                          # the commission rates of each line, saved at payment time
+
     billing = Column(EncryptedJSON("payment.billing"))
     lines = Column(JSONB)
     tax_details = Column(JSONB)
@@ -376,6 +381,8 @@ class Refund(Base):
     gateway_refund_id = Column(String(120))
     credit_note_id = Column(UUID(as_uuid=True), nullable=True)
     tax_refunded = Column(MONEY, nullable=False, default=0)                  # charge currency
+    service_fee_refunded = Column(MONEY, nullable=False, default=0, server_default="0")       # charge currency, without its tax
+    service_fee_tax_refunded = Column(MONEY, nullable=False, default=0, server_default="0")   # part of tax_refunded
     tax_reversal_id = Column(String(120))                                    # the Stripe Tax reversal (tax_...), when the payment was taxed by Stripe Tax
     tax_reversal_status = Column(String(16))                                 # recorded | pending_retry
     decided_by = Column(String(100))
@@ -457,6 +464,10 @@ class SettlementItem(Base):
     net = Column(MONEY, nullable=False)
     exchange_rate = Column(RATE, nullable=True)                                # 1 charge currency = this many payout currency, as used (null on older items)
     fee_source = Column(String(10), nullable=True)                             # gateway = the gateway's reported fee | estimated = GATEWAY_FEE_PERCENT
+    service_fee = Column(MONEY, nullable=False, default=0, server_default="0")   # payout currency; the platform's, left out of gross
+    commission_percent = Column(PERCENT, nullable=True)                        # the rate used (blended when the lines differ); null on older items
+    commission_source = Column(String(20), nullable=True)                      # product | service | enterprise | platform_default | mixed
+    commission_lines = Column(JSONB, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
@@ -667,3 +678,78 @@ class PayoutAttempt(Base):
     gateway_reference = Column(String(160))
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+# ---------------------------------------------------------------- commission per product / service
+
+class ItemCommission(Base):
+    """A Super Admin's commission for one product or service. null = inherit the Enterprise's, then the platform's; 0 = zero."""
+    __tablename__ = "pay_item_commissions"
+
+    id = _id()
+    item_type = Column(String(10), nullable=False)                              # product | service
+    item_id = Column(UUID(as_uuid=True), nullable=False)
+    tenant_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    commission_percent = Column(PERCENT, nullable=True)
+    commission_fixed_fee = Column(MONEY, nullable=True)                         # per order line, in `currency`
+    currency = Column(String(3), nullable=False)
+    updated_by = Column(String(100))
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    __table_args__ = (UniqueConstraint("item_type", "item_id", name="uq_pay_item_commission"),)
+
+
+# ---------------------------------------------------------------- Wise (the platform's own money only)
+
+class WiseQuote(Base):
+    """A conversion price Wise gave. Its id is the quote_key; it is used at most once."""
+    __tablename__ = "pay_wise_quotes"
+
+    id = _id()
+    wise_quote_id = Column(String(64), nullable=False)
+    profile_id = Column(String(40), nullable=False)
+    source_balance_id = Column(String(40), nullable=False)
+    source_currency = Column(String(3), nullable=False)
+    target_currency = Column(String(3), nullable=False)
+    source_amount = Column(MONEY, nullable=False)
+    target_amount = Column(MONEY, nullable=False)
+    exchange_rate = Column(RATE, nullable=False)
+    fee_amount = Column(MONEY, nullable=False, default=0)
+    fee_currency = Column(String(3), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    sweep_id = Column(UUID(as_uuid=True), nullable=True)
+    created_by = Column(String(100))
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+WISE_OPEN_SWEEPS = "status IN ('submitting', 'pending', 'unknown')"
+
+
+class WiseSweep(Base):
+    __tablename__ = "pay_wise_sweeps"
+
+    id = _id()
+    quote_id = Column(UUID(as_uuid=True), ForeignKey("pay_wise_quotes.id"), nullable=False)
+    profile_id = Column(String(40), nullable=False)
+    source_balance_id = Column(String(40), nullable=False)
+    source_currency = Column(String(3), nullable=False)
+    source_amount = Column(MONEY, nullable=False)
+    target_currency = Column(String(3), nullable=False)
+    target_amount = Column(MONEY, nullable=False)
+    fee_amount = Column(MONEY, nullable=False, default=0)
+    fee_currency = Column(String(3), nullable=False)
+    exchange_rate = Column(RATE, nullable=False)
+    # submitting | pending | completed | cancelled | reversed | failed | unknown (sent, no clear answer)
+    status = Column(String(12), nullable=False, default="submitting", index=True)
+    idempotency_key = Column(String(100), nullable=False, unique=True)          # the caller's, scoped to them
+    wise_idempotence_uuid = Column(String(36), nullable=False, unique=True)     # sent to Wise as X-idempotence-uuid, again on a retry
+    wise_movement_id = Column(String(40))
+    failure_message = Column(String(255))
+    note = Column(String(255))
+    created_by = Column(String(100))
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        # one conversion at a time out of a balance, however many people press the button
+        Index("uq_pay_wise_open_sweep", "source_balance_id", unique=True, postgresql_where=text(WISE_OPEN_SWEEPS), sqlite_where=text(WISE_OPEN_SWEEPS)),
+    )

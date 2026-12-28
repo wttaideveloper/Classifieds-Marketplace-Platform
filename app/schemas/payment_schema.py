@@ -141,6 +141,7 @@ class TaxSummary(BaseModel):
     subtotal: Money
     discount: Money
     grand_total: Money
+    service_fee: Money = Field(Decimal(0), description="The platform's service fee: grand_total = subtotal + service_fee + tax_total")
     currency: str
     tax_exempt: bool = False
     reverse_charge: bool = False
@@ -176,6 +177,11 @@ class PaymentResponse(BaseModel):
     base_total: Money
     refunded_amount: Money
     refundable_amount: Money
+    service_fee_amount: Money = Field(Decimal(0), description="The platform's service fee, item currency, without its tax")
+    charge_service_fee: Money = Field(Decimal(0), description="The same in the currency the customer pays in. total = subtotal + service fee + tax")
+    charge_service_fee_tax: Money = Field(Decimal(0), description="The tax on the fee; already included in the tax amount")
+    service_fee_refundable: bool | None = None
+    service_fee_breakdown: dict | None = Field(None, description="{label, rate_percent, fixed_amount, taxable, source}; null when there is no fee")
     method_brand: str | None = None
     method_last4: str | None = None
     failure_code: str | None = None
@@ -215,6 +221,11 @@ class PaymentListResponse(BaseModel):
 
 class QuoteResponse(BaseModel):
     """The price shown to the customer before they confirm: items, tax, the exchange rate and the final amount."""
+    service_fee_amount: Money = Field(Decimal(0), description="The platform's service fee, item currency, without its tax")
+    charge_service_fee: Money = Field(Decimal(0), description="The same in the currency the customer pays in. total = subtotal + service fee + tax")
+    charge_service_fee_tax: Money = Field(Decimal(0), description="The tax on the fee; already included in the tax amount")
+    service_fee_refundable: bool | None = None
+    service_fee_breakdown: dict | None = Field(None, description="{label, rate_percent, fixed_amount, taxable, source}; null when there is no fee")
     gateway: Literal["stripe", "razorpay", "paypal", "plaid", "test"] = Field(
         ..., description="The payment gateway POST /payments will use for this purchase (the business's assigned gateway, else the platform's). "
                          "Show only its payment method. A saved method works only if its `provider` equals this")

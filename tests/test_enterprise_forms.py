@@ -304,6 +304,19 @@ def test_a_reassignment_while_the_owner_is_filling_in_is_noticed(s):
     assert code_of(resp) == "FORM_VERSION_MISMATCH"
 
 
+def test_the_setup_form_screen_also_works_for_the_basic_form(s):
+    screen = ok(s.as_user(s.owner).get("/api/v1/enterprises/me/setup-form", headers=TOKEN))
+    assert screen["form"] is None and {f["key"] for sec in screen["definition"]["sections"] for f in sec["fields"]} == set(CORE) | {"base_currency"}
+    ok(s.as_user(s.owner).post("/api/v1/enterprises/me/setup-form", json={"values": CORE}, headers=TOKEN), 201)
+
+
+def test_a_mistyped_rollout_date_stops_the_server_from_starting():
+    from app.core.config import Settings
+
+    with pytest.raises(ValueError, match="ENTERPRISE_FORM_REQUIRED_FROM"):
+        Settings(ENTERPRISE_FORM_REQUIRED_FROM="15/01/2027")
+
+
 def test_only_the_owner_sets_up(s):
     ok(assign(s, form="default"))
     for user in (s.admin, s.staff):

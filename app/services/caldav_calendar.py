@@ -26,6 +26,7 @@ _DAV, _CAL = "{DAV:}", "{urn:ietf:params:xml:ns:caldav}"
 _UID_DOMAIN = "@invigoratehealth"
 _MAX_REDIRECTS = 4
 _REFUSED = "The calendar server did not accept the user name and app password. Reconnect it"
+_STEPS = {"d:current-user-principal": "sign_in", "c:calendar-home-set": "find_calendar_home"}      # the property asked for -> the step, for diagnostics
 
 
 def _propfind_body(*props: str) -> bytes:
@@ -71,7 +72,7 @@ class CalDavCalendar:
     def _request(self, method: str, url: str, tokens: Tokens, *, headers: dict | None = None, body: bytes | None = None) -> tuple[safe_http.Response, str]:
         """(answer, the address that gave it). Follows redirects itself, checking each one."""
         auth = base64.b64encode(f"{self.username}:{tokens.access_token}".encode()).decode()
-        for _ in range(_MAX_REDIRECTS + 1):
+        for redirects in range(_MAX_REDIRECTS + 1):
             if not self._allowed_host(url):
                 raise ProviderError("The server sends us to another address. Enter that address as the server address instead", code="url_not_allowed")
             try:
@@ -84,20 +85,36 @@ class CalDavCalendar:
             if response.status in (301, 302, 307, 308) and response.headers.get("location"):
                 url = urljoin(url, response.headers["location"])
                 continue
+            if response.status >= 400 and response.status not in (404, 405, 409, 410, 412):
+                # host only: the path holds the account number, and the user name and password are never written
+                logger.warning("caldav refused method=%s host=%s status=%s redirects=%s", method, urlsplit(url).hostname, response.status, redirects)
             if response.status == 401:
-                raise ProviderAuthError(_REFUSED)
+                raise self._at(ProviderAuthError(_REFUSED), url, response.status)
             if response.status == 429 or response.status >= 500:
-                raise ProviderError("The calendar server is busy. Try again shortly", code="provider_unavailable", retryable=True)
+                raise self._at(ProviderError("The calendar server is busy. Try again shortly", code="provider_unavailable", retryable=True), url, response.status)
             return response, url
         raise ProviderError("The server redirects too many times", code="not_caldav")
 
+    @staticmethod
+    def _at(error: ProviderError, url: str, status: int) -> ProviderError:
+        """Notes which server answered what, so that a refusal can be traced."""
+        error.diagnostics = {"host": urlsplit(url).hostname, "http_status": status}
+        return error
+
     def _propfind(self, url: str, tokens: Tokens, depth: str, *props: str) -> tuple[list[ElementTree.Element], str] | None:
         """The <response> elements and the address they are relative to; None when there is nothing at this address."""
-        response, url = self._request("PROPFIND", url, tokens, headers={"Depth": depth, "Content-Type": "application/xml; charset=utf-8"}, body=_propfind_body(*props))
+        step = _STEPS.get(props[0], "list_calendars")
+        try:
+            response, url = self._request("PROPFIND", url, tokens, headers={"Depth": depth, "Content-Type": "application/xml; charset=utf-8"}, body=_propfind_body(*props))
+        except ProviderError as exc:
+            exc.diagnostics = {"step": step, **getattr(exc, "diagnostics", {})}
+            raise
         if response.status in (404, 405):
             return None
         if response.status != 207:
-            raise ProviderError(f"The address did not answer like a CalDAV server ({response.status})", code="not_caldav")
+            error = self._at(ProviderError(f"The address did not answer like a CalDAV server ({response.status})", code="not_caldav"), url, response.status)
+            error.diagnostics["step"] = step
+            raise error
         return _parse(response.content).findall(f"{_DAV}response"), url
 
     def _href_of(self, found, tag: str) -> str | None:

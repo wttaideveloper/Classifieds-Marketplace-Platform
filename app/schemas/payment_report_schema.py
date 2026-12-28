@@ -39,6 +39,8 @@ class PaymentReportRow(_Doc):
     charge_currency: str
     charge_subtotal: str
     charge_tax: str
+    service_fee: str | None = None
+    service_fee_tax: str | None = None
     charge_total: str
     exchange_rate: str = Field(..., description="1 item currency = this many charge currency, locked when the payment was created")
     base_currency: str

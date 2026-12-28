@@ -99,7 +99,7 @@ def export(kind: Literal["payments", "refunds", "invoices", "tax"] = Query(...),
     if kind == "payments":
         query, date_col = db.query(Payment).filter(Payment.status.in_(("succeeded", "partially_refunded", "refunded"))), Payment.captured_at
         columns = ["id", "captured_at", "tenant_id", "customer_email", "purchase_type", "purchase_id", "item_currency", "total_amount", "charge_currency", "charge_subtotal", "charge_tax",
-                   "charge_total", "exchange_rate", "base_currency", "base_total", "gateway_fee", "refunded_amount", "gateway_payment_id"]
+                   "charge_total", "exchange_rate", "base_currency", "base_total", "gateway_fee", "refunded_amount", "gateway_payment_id", "service_fee", "service_fee_tax"]
         model = Payment
     elif kind == "refunds":
         query, date_col, model = db.query(Refund).filter(Refund.status == "completed"), Refund.completed_at, Refund

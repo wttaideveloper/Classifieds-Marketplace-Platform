@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.payment_model import Payment, PaymentTransaction, SavedPaymentMethod, WebhookEvent
-from app.services import currency_service, finance_audit, payment_notifications, payment_payables, payment_risk, payment_routing, tax_service
+from app.services import commission_service, currency_service, finance_audit, payment_notifications, payment_payables, payment_risk, payment_routing, service_fee, tax_service
 from app.services.payment_gateways import get_gateway
 from app.services.payment_gateways import base as gw
 from app.utils.money import from_minor, quantize, to_decimal, to_minor
@@ -77,6 +77,7 @@ class Pricing:
     charge_discount: Decimal = Decimal(0)       # the same in the currency the customer pays in
     coupon: object | None = None                # coupon_service.Applied
     billing: dict = field(default_factory=dict)  # what the tax was worked out for
+    fee: object | None = None                   # service_fee.Fee: the platform's fee, on top. subtotal is the items only; tax and total include the fee's
 
 
 def build_pricing(db: Session, payable, billing: dict, charge_currency: str, payer_user_id: UUID | None, *, enforce_age: bool = True,
@@ -133,7 +134,15 @@ def build_pricing(db: Session, payable, billing: dict, charge_currency: str, pay
     tax = sum((l["charge_tax_amount"] for l in lines), Decimal(0))
     base = currency_service.base_currency()
     base_rate, _ = currency_service.rate_between(db, charge_currency, base, enforce_age=enforce_age)
-    total = subtotal + tax
+    warnings = list(calc.get("warnings", []))
+    breakdown = list(breakdown_map.values())
+    fee = service_fee.compute(db, payable, {**billing, "country": country}, subtotal_item=calc["subtotal"], charge_currency=charge_currency, rate=rate,
+                              payer_user_id=payer_user_id, enforce_age=enforce_age)
+    if fee is not None:
+        tax += fee.tax
+        breakdown += fee.breakdown
+        warnings += fee.warnings
+    total = subtotal + tax + (fee.net if fee is not None else Decimal(0))
     discount = Decimal(0)
     if coupon is not None:
         before = sum((Decimal(str(l.unit_amount)) * l.quantity for l in payable.lines), Decimal(0))
@@ -141,9 +150,18 @@ def build_pricing(db: Session, payable, billing: dict, charge_currency: str, pay
     return Pricing(
         calc=calc, charge_currency=charge_currency, rate=rate, rate_snapshot=snapshot, base_rate=base_rate, base_currency=base, subtotal=subtotal, tax=tax,
         total=total, base_total=quantize(total * base_rate, currency_service.decimals_for(db, base)), lines=lines,
-        breakdown=list(breakdown_map.values()), decimals=decimals, warnings=calc.get("warnings", []),
+        breakdown=breakdown, decimals=decimals, warnings=warnings,
         discount=discount, charge_discount=quantize(discount * rate, decimals) if coupon is not None else Decimal(0), coupon=coupon, billing=dict(billing),
+        fee=fee,
     )
+
+
+def item_currency_amounts(pricing: Pricing) -> tuple[Decimal, Decimal, Decimal]:
+    """(subtotal, tax, total) in the item currency: the subtotal is the items only; tax and total include the service fee's."""
+    calc, fee = pricing.calc, pricing.fee
+    if fee is None:
+        return calc["subtotal"], calc["tax_total"], calc["total"]
+    return calc["subtotal"], calc["tax_total"] + fee.tax_item, calc["total"] + fee.net_item + fee.tax_item
 
 
 def tax_snapshot(db: Session, pricing: Pricing, billing: dict, tenant_id) -> dict:
@@ -178,6 +196,8 @@ def quote_key(payable, billing: dict, pricing: Pricing, expires_at: datetime) ->
     parts = [payable.purchase_type, payable.purchase_id, pricing.charge_currency, format(pricing.tax, "f"), format(pricing.total, "f"),
              getattr(getattr(pricing.coupon, "coupon", None), "code", "") or ""]
     parts += [str(billing.get(k) or "").strip().lower() for k in ("country", "state", "postal_code", "address_line1", "tax_id", "is_business")]
+    if pricing.fee is not None:                       # a changed service fee rule invalidates the quote
+        parts += [format(pricing.fee.net, "f")] + [str(pricing.fee.details.get(k)) for k in ("label", "rate_percent", "fixed_amount", "taxable", "refundable")]
     digest = hashlib.sha256(("|".join(parts) + f"|{epoch}").encode()).hexdigest()[:24]
     return f"{epoch}.{digest}"
 
@@ -196,7 +216,7 @@ def check_quote_key(key: str | None, payable, billing: dict, pricing: Pricing) -
         raise HTTPException(status_code=409, detail={"code": "quote_expired", "message": "The price shown has expired. Get a new quote"})
     if quote_key(payable, billing, pricing, expires) != key:
         raise HTTPException(status_code=409, detail={"code": "quote_invalidated",
-                                                     "message": "The billing details or the tax changed since the quote. Check the new price and confirm again"})
+                                                     "message": "The billing details, the tax or the service fee changed since the quote. Check the new price and confirm again"})
 
 
 def _coupon_for(db: Session, body, payable, payer, *, lock: bool = False):
@@ -284,7 +304,7 @@ def actions_for(actor, payment: Payment) -> list[str]:
         out.append("capture")
     if actor.is_super_admin and s == "review":
         out.append("resolve")
-    if s in ("succeeded", "partially_refunded") and to_decimal(payment.charge_total) - to_decimal(payment.refunded_amount) > 0 and (payer or manager):
+    if s in ("succeeded", "partially_refunded") and service_fee.refundable_total(payment) - to_decimal(payment.refunded_amount) > 0 and (payer or manager):
         out.append("refund")
     if payment.invoice_id and s in PAID:
         out.append("download_invoice")
@@ -385,13 +405,17 @@ def _create(db: Session, actor, payable, body, *, key: str | None, attempt_no: i
     payment_routing.require_usable(provider, gateway_source)            # no silent fallback: an unusable gateway refuses the payment
     risk = payment_risk.assess(db, user_id=payer, email=payable.payer_email, base_amount=pricing.base_total, charge_currency=charge_currency, billing=billing)
 
+    subtotal_item, tax_item, total_item = item_currency_amounts(pricing)
+    fee = pricing.fee
     payment = Payment(
         tenant_id=payable.tenant_id, customer_user_id=payer, customer_email=(payable.payer_email or actor.email), customer_name=customer_name_for(actor, payable, body),
         purchase_type=payable.purchase_type,
         purchase_id=payable.purchase_id, attempt_no=attempt_no, retry_of_id=retry_of.id if retry_of else None, idempotency_key=key, status="created",
         capture_method=getattr(body, "capture_method", "automatic") if payable.purchase_type == "custom" else "automatic",
-        provider=provider, item_currency=payable.currency, subtotal_amount=pricing.calc["subtotal"], tax_amount=pricing.calc["tax_total"],
-        total_amount=pricing.calc["total"], charge_currency=charge_currency, charge_subtotal=pricing.subtotal, charge_tax=pricing.tax, charge_total=pricing.total,
+        provider=provider, item_currency=payable.currency, subtotal_amount=subtotal_item, tax_amount=tax_item,
+        total_amount=total_item, service_fee=fee.net if fee is not None else 0, service_fee_tax=fee.tax if fee is not None else 0,
+        service_fee_details=finance_audit.jsonable(fee.details) if fee is not None else None,
+        commission_snapshot=commission_service.snapshot(db, payable, charge_currency), charge_currency=charge_currency, charge_subtotal=pricing.subtotal, charge_tax=pricing.tax, charge_total=pricing.total,
         exchange_rate=pricing.rate, base_currency=pricing.base_currency, base_total=pricing.base_total, base_rate=pricing.base_rate,
         rate_snapshot=finance_audit.jsonable(pricing.rate_snapshot), billing=billing, lines=finance_audit.jsonable(pricing.lines),
         tax_details=finance_audit.jsonable({"calc": pricing.calc, "breakdown": pricing.breakdown, "reverse_charge": pricing.calc["reverse_charge"],
@@ -535,6 +559,9 @@ def finalize_success(db: Session, payment: Payment) -> None:
     payment.captured_at = payment.captured_at or _now()
     calc = (payment.tax_details or {}).get("calc") or {}
     tax_service.record_transactions(db, payment, calc, charge_per_item=to_decimal(payment.exchange_rate))
+    fee_calc = (payment.service_fee_details or {}).get("calc")
+    if fee_calc:                                        # the tax on the service fee is the platform's, not the business's
+        tax_service.record_transactions(db, payment, fee_calc, charge_per_item=to_decimal(payment.exchange_rate), platform=True)
     from app.services import tax_engine
 
     tax_engine.record_transaction(db, payment)            # Stripe Tax: the tax is recorded for filing (retried by the finance job on failure)

@@ -109,6 +109,8 @@ _safe_include("app.api.v1.endpoints.refund", prefix="/refunds", tags=["Refunds"]
 _safe_include("app.api.v1.endpoints.settlement", prefix="/settlements", tags=["Settlement"])
 _safe_include("app.api.v1.endpoints.payment_report", prefix="/payment-reports", tags=["Payment Reports"])
 _safe_include("app.api.v1.endpoints.finance", prefix="/finance", tags=["Finance"])
+_safe_include("app.api.v1.endpoints.pricing_policy", prefix="/finance", tags=["Service fee and commission"])
+_safe_include("app.api.v1.endpoints.wise", prefix="/finance", tags=["Wise"])
 
 # Feedback, suggestions and defect reports; the provider's own dashboard
 _safe_include("app.api.v1.endpoints.feedback_prompts", prefix="/feedback", tags=["Customer feedback loop"])      # before /feedback/{id}

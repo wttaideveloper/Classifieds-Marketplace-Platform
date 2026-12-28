@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from uuid import UUID
 
@@ -216,7 +217,7 @@ def _try(config: dict, password: str) -> tuple[list[dict], dict | None]:
     except ProviderError as exc:
         code, _status = _FAILURES.get(exc.code, ("PROVIDER_ERROR", 502))
         message = "The server did not accept the user name and password" if exc.auth else exc.message
-        return [], {"code": code, "message": message, "retryable": exc.retryable, "source": exc.code}
+        return [], {"code": code, "message": message, "retryable": exc.retryable, "source": exc.code, "upstream": getattr(exc, "diagnostics", None)}
     if not calendars:
         return [], {"code": "NO_WRITABLE_CALENDAR", "message": "This account has no calendar that can be written to", "retryable": False,
                     "source": "no_writable_calendar"}
@@ -300,19 +301,32 @@ def update(db: Session, actor_id, tenant_id, integration_id: UUID, *, name=None,
     return view(db, row)
 
 
+def _diagnostics(row: CustomIntegration, password: str, source: str, failure: dict) -> dict:
+    """What helps to tell a refused password from a wrong one having been sent. Never the password or the user name themselves."""
+    out = {"password_source": source, "username_is_email": "@" in str(row.config.get("username") or ""), **(failure.get("upstream") or {})}
+    if row.preset == "icloud":                              # Apple's app-specific passwords are four groups of four letters
+        out["password_is_app_specific_format"] = bool(re.fullmatch(r"[a-z]{4}(-[a-z]{4}){3}", password))
+    return out
+
+
 def test(db: Session, actor_id, tenant_id, integration_id: UUID, *, secrets: dict | None = None) -> dict:
     row = _get(db, tenant_id, integration_id)
     _require_type(db, row.type)
-    password = _password_in(secrets) or _saved_password(row)
+    typed = _password_in(secrets)
+    password = typed or _saved_password(row)
+    diagnostics = None
     if password is None:
         calendars, failure = [], {"code": "CREDENTIALS_REQUIRED", "message": "Enter the app password", "retryable": False}
     else:
         calendars, failure = _try(row.config, password)
+        if failure:
+            diagnostics = _diagnostics(row, password, "request" if typed else "saved", failure)
     row.last_tested_at, row.last_error = _now(), None if failure is None else failure["message"][:500]
-    audit(db, row, "tested", actor_id, {"ok": failure is None, **({"code": failure["code"]} if failure else {})})
+    audit(db, row, "tested", actor_id, {"ok": failure is None, **({"code": failure["code"]} if failure else {}), **(diagnostics or {})})
     db.commit()
     return {"ok": failure is None, "code": failure and failure["code"], "message": failure["message"] if failure else "Connected successfully",
-            "retryable": bool(failure and failure["retryable"]), "calendars_found": len(calendars), "tested_at": row.last_tested_at}
+            "retryable": bool(failure and failure["retryable"]), "calendars_found": len(calendars), "tested_at": row.last_tested_at,
+            "diagnostics": diagnostics}
 
 
 def _open(db: Session, row: CustomIntegration, config: dict, calendars: list[dict], actor_id) -> CalendarConnection:

@@ -89,6 +89,8 @@ class CustomIntegrationTestResult(BaseModel):
     retryable: bool
     calendars_found: int = 0
     tested_at: datetime
+    diagnostics: dict | None = Field(None, description="Only when the test failed: password_source (saved | request), username_is_email, password_is_app_specific_format "
+                                                       "(iCloud), and, when a server answered, step (sign_in | find_calendar_home | list_calendars), host, http_status")
 
 
 class CustomIntegrationDeleted(BaseModel):

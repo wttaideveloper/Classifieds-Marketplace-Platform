@@ -40,6 +40,7 @@ class RefundResponse(BaseModel):
     destination: str
     bank_reference: str | None = None
     tax_refunded: Money
+    refunded_service_fee_amount: Money = Field(Decimal(0), description="The part of `amount` that is the service fee, without its tax (that is in tax_refunded)")
     decision_reason: str | None = None
     decided_at: datetime | None = None
     approved_at: datetime | None = None
