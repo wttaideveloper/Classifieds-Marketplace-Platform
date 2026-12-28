@@ -14,6 +14,8 @@ Rules (all of them are tested):
       deactivated is told `deactivated` and nothing is created behind its back.
     * Concurrent submits serialise on a PostgreSQL advisory lock per tenant; the unique business email is the second guard. No schema change.
     * The business email must not belong to any other Enterprise (409 BUSINESS_EMAIL_IN_USE).
+    * Which form is filled in comes from enterprise_form_gate (docs/enterprise-forms.md): while a required form is not yet chosen the state is
+      `awaiting_form_assignment`, and a business given its own form sets up with /enterprises/me/setup-form.
 """
 from __future__ import annotations
 
@@ -37,7 +39,7 @@ from app.schemas.enterprise_schema import (
     EnterpriseSetupState,
     EnterpriseSetupTenant,
 )
-from app.services import currency_service
+from app.services import currency_service, enterprise_form_gate as form_gate
 from app.services.response_mappers import map_enterprise_write
 
 logger = logging.getLogger(__name__)
@@ -125,8 +127,12 @@ def get_state(db: Session, user: dict, access_token: str | None) -> EnterpriseSe
     if str(profile.get("status") or "").strip().lower() not in _active_statuses():
         return EnterpriseSetupState(state="tenant_not_active", reason="TENANT_NOT_ACTIVE", tenant=info)
     owner = _is_owner(user)
+    form, _ = form_gate.decide(db, tenant, profile)
+    if form == form_gate.WAITING:
+        form_gate.record_waiting(db, tenant, profile, str(user.get("email") or "").strip() or None if owner else None)
+        return EnterpriseSetupState(state="awaiting_form_assignment", reason="FORM_ASSIGNMENT_PENDING", tenant=info, form_type=None)
     return EnterpriseSetupState(state="setup_required", setup_allowed=owner, reason=None if owner else "OWNER_REQUIRED",
-                                tenant=info, prefill=_prefill(profile, user))
+                                tenant=info, prefill=_prefill(profile, user), form_type="form" if form == form_gate.ASSIGNED else "basic")
 
 
 def _lock_tenant(db: Session, tenant: UUID) -> None:
@@ -140,14 +146,11 @@ def _email_taken(db: Session, email: str) -> bool:
     return db.query(Enterprise.id).filter(func.lower(Enterprise.business_email) == email.lower()).first() is not None
 
 
-def setup(db: Session, user: dict, access_token: str | None, body: EnterpriseSetupRequest) -> tuple[EnterpriseSetupResult, bool]:
-    """Returns (result, created). `created` False means the business already had its Enterprise and nothing in `body` was applied."""
+def require_setup_state(db: Session, user: dict, access_token: str | None) -> EnterpriseSetupState:
+    """The owner's state when setup can go ahead (`setup_required`) or is already done (`ready`); anything else is refused."""
     if not _is_owner(user):
         raise _err(403, "OWNER_REQUIRED", "Only the business owner can set up the Enterprise.")
     state = get_state(db, user, access_token)
-
-    if state.state == "ready":
-        return EnterpriseSetupResult(created=False, enterprise=state.enterprise), False
     if state.state == "multiple":
         raise _err(409, "MULTIPLE_ENTERPRISES", "This business has more than one Enterprise; choose one instead of creating another.",
                    enterprise_ids=[str(item.id) for item in state.enterprises])
@@ -156,7 +159,35 @@ def setup(db: Session, user: dict, access_token: str | None, body: EnterpriseSet
     if state.state == "tenant_not_active":
         raise _err(403, "TENANT_NOT_ACTIVE", "Your business is not active yet, so its Enterprise cannot be set up.",
                    tenant_status=state.tenant.status if state.tenant else None)
+    if state.state == "awaiting_form_assignment":
+        raise _err(409, "FORM_ASSIGNMENT_PENDING", "Your setup form has not been chosen yet. Try again once the platform team has done it.")
+    return state
 
+
+def already_set_up(state: EnterpriseSetupState) -> EnterpriseSetupResult:
+    return EnterpriseSetupResult(created=False, enterprise=state.enterprise)
+
+
+def setup(db: Session, user: dict, access_token: str | None, body: EnterpriseSetupRequest) -> tuple[EnterpriseSetupResult, bool]:
+    """Returns (result, created). `created` False means the business already had its Enterprise and nothing in `body` was applied."""
+    state = require_setup_state(db, user, access_token)
+    if state.state == "ready":
+        return already_set_up(state), False
+    if state.form_type == "form":
+        raise _err(409, "ASSIGNED_FORM_REQUIRED", "Your business has its own setup form: use /enterprises/me/setup-form.")
+
+    def done(enterprise: Enterprise) -> None:
+        from app.services import enterprise_form_setup
+
+        if form_gate.assignment_of(db, state.tenant.id) is not None:
+            enterprise_form_setup.complete(db, user, state.tenant.id, enterprise, None, {}, body.model_dump(mode="json", exclude_none=True))
+
+    return create_once(db, user, state, body, on_create=done)
+
+
+def create_once(db: Session, user: dict, state: EnterpriseSetupState, body: EnterpriseSetupRequest, *, columns: dict | None = None,
+                on_create=None) -> tuple[EnterpriseSetupResult, bool]:
+    """Creates the business's Enterprise once. `on_create(enterprise)` runs in the same transaction, after it has its id."""
     tenant = state.tenant.id
     if body.base_currency:
         body.base_currency = currency_service.require_active_currency(db, body.base_currency).code
@@ -181,10 +212,17 @@ def setup(db: Session, user: dict, access_token: str | None, body: EnterpriseSet
     payload["tenant_id"] = tenant                  # from the session, never from the body
     if payload.get("website") and not payload.get("website_url"):
         payload["website_url"] = payload["website"]
+    payload.update(columns or {})
     enterprise = Enterprise(**payload)
     db.add(enterprise)
     try:
+        if on_create is not None:
+            db.flush()
+            on_create(enterprise)
         db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
     except IntegrityError:
         db.rollback()
         live, _ = _enterprises_of(db, tenant)

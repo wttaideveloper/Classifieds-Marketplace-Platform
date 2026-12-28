@@ -35,6 +35,7 @@ from . import (  # noqa: F401
     program_form_config_model,
     service_booking_model,
     service_model,
+    enterprise_form_model,
     training_form_config_model,
     training_model,
     usage_model,
@@ -68,6 +69,7 @@ __all__ = [
     "program_form_config_model",
     "service_booking_model",
     "service_model",
+    "enterprise_form_model",
     "training_form_config_model",
     "training_model",
 ]

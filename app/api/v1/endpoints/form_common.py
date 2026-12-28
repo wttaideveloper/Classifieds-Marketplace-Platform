@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from sqlalchemy.orm import Session
 
 from app.form_builder.concurrency import ETagRoute
-from app.core.dependencies import extract_access_token, get_current_user, get_optional_current_user, require_event_form_builder_admin
+from app.core.dependencies import extract_access_token, get_current_user, get_optional_current_user, require_event_form_builder_admin, require_form_configuration_super_admin
 from app.db.database import get_db
 from app.repository import event_repo, training_repo
 from app.schemas.form_common_schema import CommonFormView, RecordFormView
@@ -109,83 +109,91 @@ BUILD_DOC = (" Changes the **draft** (a published configuration forks a new draf
              "configuration's audit log (`GET .../{config_id}/audit`, action `common_<action>`). Same auth as the existing form configuration routes.")
 
 
-def _register_builder(module: str, plural: str, tag: str) -> None:
+def _register_builder(module: str, plural: str, tag: str, *, auth=require_event_form_builder_admin, diagnostics: bool = True) -> None:
     base = f"/{plural}/form-configuration/admin/{{config_id}}/common"
     singular = module.capitalize()
 
     def route(method, path, **kw):
         return getattr(router, method)(base + path, tags=[tag], **kw)
 
-    router.get(f"/{plural}/form-configuration/admin/common/diagnostics", tags=[tag], summary=f"{singular} form builder diagnostics",
-               description="Numbers for monitoring and for checking a migration or a rollback: configurations by status, active ones, drafts submitted for review, versions with Enterprise Admin only fields, records without a form version.")(
-        lambda db=Depends(get_db), _=Depends(require_event_form_builder_admin): write.diagnostics(db, module))
+    if diagnostics:
+        router.get(f"/{plural}/form-configuration/admin/common/diagnostics", tags=[tag], summary=f"{singular} form builder diagnostics",
+                   description="Numbers for monitoring and for checking a migration or a rollback: configurations by status, active ones, drafts submitted for review, versions with Enterprise Admin only fields, records without a form version.")(
+            lambda db=Depends(get_db), _=Depends(require_event_form_builder_admin): write.diagnostics(db, module))
 
     @route("get", "/field-types", response_model=list[dict], summary=f"The field types a {singular} form can have",
            description="Each type with its renderer, whether it takes options, the file types it can be limited to and every validation rule it accepts. Includes the module types `datetime` and `toggle`.")
-    def field_types(config_id: UUID = Path(...), _: dict = Depends(require_event_form_builder_admin)):
+    def field_types(config_id: UUID = Path(...), _: dict = Depends(auth)):
         return describe_types(include_module_types=True)
 
     @route("post", "/sections", response_model=CommonFormChange, status_code=status.HTTP_201_CREATED, summary=f"Add a section to a {singular} form", description="At `position` or at the end." + BUILD_DOC)
-    def add_section(config_id: UUID = Path(...), payload: CommonSectionCreate = Body(...), db: Session = Depends(get_db), user: dict = Depends(require_event_form_builder_admin)):
+    def add_section(config_id: UUID = Path(...), payload: CommonSectionCreate = Body(...), db: Session = Depends(get_db), user: dict = Depends(auth)):
         return write.add_section(db, module, config_id, user, payload.base_etag, title=payload.title, description=payload.description, position=payload.position, visibility=payload.visibility)
 
     @route("put", "/sections/order", response_model=CommonFormChange, summary="Reorder the sections", description="Send every section id once, in the new order (422 `INVALID_ORDER`)." + BUILD_DOC)
-    def reorder_sections(config_id: UUID = Path(...), payload: CommonOrder = Body(...), db: Session = Depends(get_db), user: dict = Depends(require_event_form_builder_admin)):
+    def reorder_sections(config_id: UUID = Path(...), payload: CommonOrder = Body(...), db: Session = Depends(get_db), user: dict = Depends(auth)):
         return write.reorder_sections(db, module, config_id, user, payload.base_etag, payload.ids)
 
     @route("patch", "/sections/{section_id}", response_model=CommonFormChange, summary="Edit a section's title or description", description=BUILD_DOC.strip())
     def edit_section(section_id: str, config_id: UUID = Path(...), payload: CommonSectionEdit = Body(...), db: Session = Depends(get_db),
-                     user: dict = Depends(require_event_form_builder_admin)):
+                     user: dict = Depends(auth)):
         return write.edit_section(db, module, config_id, user, payload.base_etag, section_id, title=payload.title, description=payload.description, visibility=payload.visibility, enabled=payload.enabled)
 
     @route("delete", "/sections/{section_id}", response_model=CommonFormChange, summary="Delete a section",
            description="An empty section is deleted. One with fields needs `move_to` (409 `SECTION_NOT_EMPTY`, or `SECTION_HAS_PROTECTED_FIELDS` when it holds a protected field). The last section cannot be deleted." + BUILD_DOC)
     def delete_section(section_id: str, config_id: UUID = Path(...), move_to: str | None = Query(None), base_etag: str | None = Query(None), db: Session = Depends(get_db),
-                       user: dict = Depends(require_event_form_builder_admin)):
+                       user: dict = Depends(auth)):
         return write.delete_section(db, module, config_id, user, base_etag, section_id, move_to=move_to)
 
     @route("post", "/fields", response_model=CommonFormChange, status_code=status.HTTP_201_CREATED, summary=f"Add a field to a {singular} form",
            description="A custom field with an explicit `type` (short_text, rich_text, long_text, dropdown, radio, checkbox, number, date, time, reference_url, additional_images, supporting_document, video, tags, "
                        "datetime, toggle), its `renderer`, validation, options and `visibility` (`published` or `enterprise_admin_only`). `change.field_id` is the new field. 409 `DUPLICATE_KEY`, `DUPLICATE_LABEL` "
                        "(in the section), `KEY_RESERVED` (a built-in field's key)." + BUILD_DOC)
-    def add_field(config_id: UUID = Path(...), payload: CommonFieldCreate = Body(...), db: Session = Depends(get_db), user: dict = Depends(require_event_form_builder_admin)):
+    def add_field(config_id: UUID = Path(...), payload: CommonFieldCreate = Body(...), db: Session = Depends(get_db), user: dict = Depends(auth)):
         return write.add_field(db, module, config_id, user, payload.base_etag, section_id=payload.section_id, field=payload.field, position=payload.position)
 
     @route("patch", "/fields/{field_id}", response_model=CommonFormChange, summary="Edit a field",
            description="`patch` has only what changes. A custom field: label, placeholder, help_text, required, enabled, validation, options, visibility (key and type never change: `KEY_IMMUTABLE`, `TYPE_IMMUTABLE`). "
                        "A built-in field: label, placeholder, help_text, required, enabled only (409 `CORE_FIELD` otherwise); a protected one cannot be switched off or made optional (409 `PROTECTED_FIELD`)." + BUILD_DOC)
-    def edit_field(field_id: str, config_id: UUID = Path(...), payload: CommonFieldEdit = Body(...), db: Session = Depends(get_db), user: dict = Depends(require_event_form_builder_admin)):
+    def edit_field(field_id: str, config_id: UUID = Path(...), payload: CommonFieldEdit = Body(...), db: Session = Depends(get_db), user: dict = Depends(auth)):
         return write.edit_field(db, module, config_id, user, payload.base_etag, field_id, payload.patch)
 
     @route("delete", "/fields/{field_id}", response_model=CommonFormChange, summary="Delete a custom field",
            description="A built-in field cannot be deleted (409 `CORE_FIELD`: switch it off; `PROTECTED_FIELD` for a domain-required one). Values already saved for the field stay with the records but are no longer shown or checked." + BUILD_DOC)
-    def delete_field(field_id: str, config_id: UUID = Path(...), base_etag: str | None = Query(None), db: Session = Depends(get_db), user: dict = Depends(require_event_form_builder_admin)):
+    def delete_field(field_id: str, config_id: UUID = Path(...), base_etag: str | None = Query(None), db: Session = Depends(get_db), user: dict = Depends(auth)):
         return write.delete_field(db, module, config_id, user, base_etag, field_id)
 
     @route("post", "/fields/{field_id}/duplicate", response_model=CommonFormChange, status_code=status.HTTP_201_CREATED, summary="Duplicate a custom field",
            description="A copy right after the original: key `<key>_copy`, label `<label> (copy)`, new id. A built-in field cannot be duplicated." + BUILD_DOC)
-    def duplicate_field(field_id: str, config_id: UUID = Path(...), base_etag: str | None = Query(None), db: Session = Depends(get_db), user: dict = Depends(require_event_form_builder_admin)):
+    def duplicate_field(field_id: str, config_id: UUID = Path(...), base_etag: str | None = Query(None), db: Session = Depends(get_db), user: dict = Depends(auth)):
         return write.duplicate_field(db, module, config_id, user, base_etag, field_id)
 
     @route("post", "/fields/{field_id}/move", response_model=CommonFormChange, summary="Move a field to another section", description="To `section_id` at `position` (1-based) or the end." + BUILD_DOC)
-    def move_field(field_id: str, config_id: UUID = Path(...), payload: CommonFieldMove = Body(...), db: Session = Depends(get_db), user: dict = Depends(require_event_form_builder_admin)):
+    def move_field(field_id: str, config_id: UUID = Path(...), payload: CommonFieldMove = Body(...), db: Session = Depends(get_db), user: dict = Depends(auth)):
         return write.move_field(db, module, config_id, user, payload.base_etag, field_id, section_id=payload.section_id, position=payload.position)
 
     @route("put", "/sections/{section_id}/fields/order", response_model=CommonFormChange, summary="Reorder the fields of a section", description="Send every field id of the section once." + BUILD_DOC)
-    def reorder_fields(section_id: str, config_id: UUID = Path(...), payload: CommonOrder = Body(...), db: Session = Depends(get_db), user: dict = Depends(require_event_form_builder_admin)):
+    def reorder_fields(section_id: str, config_id: UUID = Path(...), payload: CommonOrder = Body(...), db: Session = Depends(get_db), user: dict = Depends(auth)):
         return write.reorder_fields(db, module, config_id, user, payload.base_etag, section_id, payload.ids)
 
     @route("get", "/review", response_model=CommonReview, summary="Review the draft before publishing",
            description="Every problem the publish check finds (`problems`), what the draft changes against the published version (`changes`: fields added, removed, changed), and whether it was submitted. Nothing is saved.")
-    def review(config_id: UUID = Path(...), db: Session = Depends(get_db), _: dict = Depends(require_event_form_builder_admin)):
+    def review(config_id: UUID = Path(...), db: Session = Depends(get_db), _: dict = Depends(auth)):
         return write.review(db, module, config_id)
 
     @route("post", "/submit", response_model=CommonReview, summary="Submit the reviewed draft for publishing",
            description="The review checkpoint (422 `FORM_NOT_READY` with `errors` if the draft has problems). Any edit afterwards withdraws it. With FORM_REQUIRE_REVIEW on, the existing publish route needs a submitted draft "
                        "(409 `REVIEW_REQUIRED`); with it off (the default) submitting is optional.")
-    def submit(config_id: UUID = Path(...), payload: CommonSubmit = Body(default_factory=CommonSubmit), db: Session = Depends(get_db), user: dict = Depends(require_event_form_builder_admin)):
+    def submit(config_id: UUID = Path(...), payload: CommonSubmit = Body(default_factory=CommonSubmit), db: Session = Depends(get_db), user: dict = Depends(auth)):
         return write.submit(db, module, config_id, user, payload.base_etag)
 
 
 _register_builder("event", "events", "Event Form Configuration (Super Admin)")
 _register_builder("training", "trainings", "Training Form Configuration (Super Admin)")
+_register_builder("enterprise", "enterprises", "Enterprise Form Configuration (Super Admin)", auth=require_form_configuration_super_admin, diagnostics=False)
+
+
+@router.get("/enterprises/form-configuration/admin/{config_id}/common", response_model=CommonFormView, tags=["Enterprise Form Configuration (Super Admin)"],
+            summary="An Enterprise form in the common contract (builder view)", description=BUILDER_DOC)
+def enterprise_builder_view(config_id: UUID = Path(...), version_id: UUID | None = Query(None), db: Session = Depends(get_db), _: dict = Depends(require_form_configuration_super_admin)):
+    return views.builder_view(db, "enterprise", config_id, version_id)

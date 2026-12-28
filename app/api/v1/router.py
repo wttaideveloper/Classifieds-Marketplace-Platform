@@ -11,6 +11,9 @@ def _safe_include(module_path: str, prefix: str = "", tags: list[str] | None = N
     api_router.include_router(router, prefix=prefix, tags=tags)
 
 
+# Configurable Enterprise setup forms: before the Enterprise router so /enterprises/form-assignments is not read as an id
+api_router.include_router(__import__("app.api.v1.endpoints.enterprise_forms", fromlist=["router"]).router, prefix="/enterprises")
+
 # Enterprise Management
 _safe_include("app.api.v1.endpoints.enterprise", prefix="/enterprises", tags=["Enterprise"])
 _safe_include(

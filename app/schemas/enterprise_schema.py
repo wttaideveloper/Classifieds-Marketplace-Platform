@@ -348,12 +348,15 @@ class EnterpriseSetupTenant(BaseModel):
 class EnterpriseSetupState(BaseModel):
     """Where the signed-in owner's business stands.
 
-    state: ready (exactly one Enterprise: use `enterprise`) | setup_required (show the setup screen, POST /enterprises/me/setup) |
+    state: ready (exactly one Enterprise: use `enterprise`) | setup_required (show the setup screen) |
+    awaiting_form_assignment (the platform has not chosen this business's setup form yet) |
     tenant_not_active (Auth has not approved/activated the tenant: nothing to set up yet) | multiple (several Enterprises: `enterprises` lists them,
     the API never picks one) | deactivated (the business's only Enterprise was deactivated: contact support).
     """
 
     state: str
+    form_type: Literal["basic", "form"] | None = Field(None, description="While setup_required: basic = POST /enterprises/me/setup still works; "
+                                                                        "form = use GET and POST /enterprises/me/setup-form")
     setup_allowed: bool = Field(False, description="True only when state is setup_required and the caller is the tenant owner.")
     reason: str | None = Field(None, description="A short code explaining why setup is not allowed, when it is not.")
     tenant: EnterpriseSetupTenant | None = None

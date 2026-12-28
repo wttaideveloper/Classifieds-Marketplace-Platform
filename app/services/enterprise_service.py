@@ -12,6 +12,7 @@ from app.repository.enterprise_repo import (
     update_enterprise,
 )
 from app.core.tenant_scope import NOT_YOURS, caller_tenant
+from app.core.config import settings
 from app.repository.query_utils import build_pagination_meta
 from app.services import currency_service
 from app.schemas.enterprise_schema import (
@@ -45,10 +46,28 @@ def _caller_business(db: Session, current_user: dict | None, access_token: str |
     return tenant
 
 
+def _require_no_pending_form(db: Session, tenant: UUID, access_token: str | None) -> None:
+    """A business that must fill in a chosen setup form, or is waiting for one, cannot get its first Enterprise by this route instead."""
+    from app.models.enterprise_model import Enterprise
+    from app.services import enterprise_form_gate as form_gate
+
+    if db.query(Enterprise.id).filter(Enterprise.tenant_id == tenant).first() is not None:
+        return
+    profile = None
+    if settings.ENTERPRISE_FORM_REQUIRED_FROM and access_token:
+        from app.services.invigorate_auth_client import fetch_tenant_me_profile
+
+        profile = fetch_tenant_me_profile(access_token)
+    form, _ = form_gate.decide(db, tenant, profile)
+    if form != form_gate.BASIC:
+        raise HTTPException(status_code=409, detail={"code": "SETUP_FORM_REQUIRED", "message": "Set up your Enterprise from the setup screen (POST /enterprises/me/setup-form)."})
+
+
 def create_enterprise_service(db: Session, enterprise_data, current_user: dict | None = None, access_token: str | None = None):
     tenant = _caller_business(db, current_user, access_token)
     if tenant is not None:
         enterprise_data.tenant_id = UUID(tenant)        # a tenant in the body never wins: a business creates only under itself
+        _require_no_pending_form(db, UUID(tenant), access_token)
     existing = get_enterprise_by_email(db, enterprise_data.business_email)
     if existing:
         raise HTTPException(

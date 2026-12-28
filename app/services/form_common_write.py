@@ -84,7 +84,7 @@ def _legacy_field(common: dict, original: dict | None) -> dict:
     put("is_enabled", bool(common["enabled"]))
     out["position"] = common["order"]
     merged_rules = {**(common.get("legacy_validation") or {}), **(common.get("validation") or {})}
-    if common.get("kind") == "custom":
+    if common.get("kind") != "core":                                  # a field just added or edited by an operation carries no "kind"
         put("options", list(common.get("options") or []))
     put("validation", merged_rules)
     if original is None:                                              # a field made here: explicit type, an older renderer name where there is one

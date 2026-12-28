@@ -13,7 +13,7 @@ from app.form_builder import legacy_sections, projection
 
 @dataclass
 class Spec:
-    name: str                  # "event" | "training"
+    name: str                  # "event" | "training" | "enterprise"
     registry: dict
     domain_required: object
     config_model: type
@@ -29,6 +29,12 @@ def spec(module: str) -> Spec:
         from app.services.event_form_registry import DOMAIN_REQUIRED_CORE_KEYS, REGISTRY_BY_KEY
 
         return Spec("event", REGISTRY_BY_KEY, DOMAIN_REQUIRED_CORE_KEYS, EventFormConfiguration, EventFormConfigurationVersion, svc, EventFormAssignment)
+    if module == "enterprise":
+        from app.models.enterprise_form_model import EnterpriseFormAssignment, EnterpriseFormConfiguration, EnterpriseFormConfigurationVersion
+        from app.services import enterprise_form_service as svc
+        from app.services.enterprise_form_registry import DOMAIN_REQUIRED_CORE_KEYS, REGISTRY_BY_KEY
+
+        return Spec("enterprise", REGISTRY_BY_KEY, DOMAIN_REQUIRED_CORE_KEYS, EnterpriseFormConfiguration, EnterpriseFormConfigurationVersion, svc, EnterpriseFormAssignment)
     from app.models.training_form_config_model import TrainingFormAssignment, TrainingFormConfiguration, TrainingFormConfigurationVersion
     from app.services import training_form_config_service as svc
     from app.services.training_form_registry import DOMAIN_REQUIRED_CORE_KEYS, REGISTRY_BY_KEY
@@ -49,7 +55,7 @@ def assignments_of(db: Session, sp: Spec, config) -> list[dict]:
     ids = [r.enterprise_id for r in rows if r.enterprise_id]
     if ids:
         names = {e.id: (e.business_short_name or e.business_legal_name) for e in db.query(Enterprise).filter(Enterprise.id.in_(ids)).all()}
-    return [{"tenant_id": r.tenant_id, "enterprise_id": r.enterprise_id, "business_name": names.get(r.enterprise_id)} for r in rows]
+    return [{"tenant_id": r.tenant_id, "enterprise_id": r.enterprise_id, "business_name": names.get(r.enterprise_id) or getattr(r, "business_name", None)} for r in rows]
 
 
 def public_active_view(db: Session, module: str, enterprise_id: UUID | None) -> dict:

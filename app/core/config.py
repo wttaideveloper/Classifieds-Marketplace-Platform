@@ -151,6 +151,9 @@ class Settings(BaseSettings):
     # keep the Enterprise hidden until someone activates it. The tenant's Auth status must be one of ENTERPRISE_SETUP_TENANT_STATUSES (comma list).
     ENTERPRISE_SELF_SETUP_STATUS: str = "active"
     ENTERPRISE_SETUP_TENANT_STATUSES: str = "active"
+    # From this time (ISO, e.g. "2027-01-15T00:00:00Z") a new business needs a setup form chosen by a Super Admin before it can create its
+    # Enterprise; businesses created earlier are exempt. Empty = never required (docs/enterprise-forms.md).
+    ENTERPRISE_FORM_REQUIRED_FROM: str = ""
 
     # --- Group chat (docs/group-chat-api.md). Starting values from the product decisions; all are settings so
     # they can change without a release. Items marked "confirm" are waiting on legal / compliance.
