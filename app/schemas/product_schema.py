@@ -10,9 +10,9 @@ from app.utils.countries import country_code, encode_countries
 from app.schemas.common_schema import EntityStatus, PaginatedResponse, CatalogReviewItem, PaginationMeta
 
 
-KIND = "physical (shipped) or digital (available everywhere)"
-GLOBALLY = "Physical products: true = ships everywhere. false = only to shipping_countries"
-COUNTRIES = 'Physical products: the countries it ships to, e.g. ["IN", "US"]'
+KIND = "physical (shipped) or digital"
+GLOBALLY = "true = available in every country. false = only in shipping_countries"
+COUNTRIES = 'The countries the product is available in, as ISO 3166 two-letter codes, e.g. ["IN", "US"]. An empty list = every country'
 
 
 def _check_shipping(data):
@@ -169,7 +169,7 @@ class ProductCreate(BaseModel):
             "delivery_interval": self.delivery_interval,
             "delivery_fee": self.delivery_fee,
             "product_kind": self.product_kind or "physical",
-            "shipping_countries": None if self.product_kind == "digital" else encode_countries(self.shipping_countries),
+            "shipping_countries": encode_countries(self.shipping_countries),
         }
 
 
@@ -257,7 +257,7 @@ class ProductUpdate(BaseModel):
             mapped["product_status"] = mapped["status"] == "active"
         if mapped.get("product_kind") is None:
             mapped.pop("product_kind", None)
-        everywhere = mapped.pop("ships_globally", None) or mapped.get("product_kind") == "digital"
+        everywhere = mapped.pop("ships_globally", None)
         if everywhere or "shipping_countries" in mapped:
             mapped["shipping_countries"] = None if everywhere else encode_countries(mapped.get("shipping_countries"))
         return mapped
@@ -305,7 +305,7 @@ class ProductResponse(BaseModel):
     delivery_fee: str | None = None
     created_at: datetime | None = None
     product_kind: str = Field("physical", description=KIND)
-    ships_globally: bool = Field(True, description="false = only to shipping_countries")
+    ships_globally: bool = Field(True, description="false = available only in shipping_countries")
     shipping_countries: list[str] = Field(default_factory=list, description="Empty when ships_globally")
     ships_to_you: bool | None = Field(None, description="Whether it can be bought from the buyer's country. null when the country is unknown")
     display_currency: str | None = Field(None, description="The currency asked for with ?display_currency=")

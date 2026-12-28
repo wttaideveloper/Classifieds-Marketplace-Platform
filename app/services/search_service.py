@@ -100,12 +100,14 @@ def search_products_service(
     ship_country: str | None = None,
     display_currency: str | None = None,
     user: dict | None = None,
+    access=None,
 ) -> ProductPaginatedResponse:
     db_query = (
         db.query(Product)
         .options(joinedload(Product.enterprise))
     )
     db_query = apply_soft_delete_filter(db_query, Product, False)
+    db_query = product_availability.only_visible_in_search(db_query, access)
     db_query = product_availability.only_shippable(db_query, ship_country)
 
     if tenant_id:

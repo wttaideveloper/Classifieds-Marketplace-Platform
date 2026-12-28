@@ -60,7 +60,7 @@ def world(monkeypatch, dispatched):
     ids = {"ent": uuid4(), "product": uuid4(), "service": uuid4()}
     with sessions() as db:
         db.add(Enterprise(id=ids["ent"], tenant_id=TENANT, business_short_name="Acme", business_legal_name="Acme Ltd", business_email="a@a.com"))
-        db.add(Product(id=ids["product"], enterprise_id=ids["ent"], product_name="Yoga Mat", product_category="Fitness", product_price=49.99))
+        db.add(Product(id=ids["product"], enterprise_id=ids["ent"], product_name="Yoga Mat", product_category="Fitness", product_price=49.99, status="active"))
         db.add(Service(id=ids["service"], enterprise_id=ids["ent"], service_name="Massage", service_category="Wellness", duration=60, service_price=100.0))
         db.commit()
 
@@ -121,7 +121,7 @@ def test_moderate_checks_the_review_is_on_the_item_in_the_url(world, kind, item)
     with sessions() as db:
         other_id = uuid4()
         if kind == "products":
-            db.add(Product(id=other_id, enterprise_id=ids["ent"], product_name="Block", product_category="Fitness", product_price=5))
+            db.add(Product(id=other_id, enterprise_id=ids["ent"], product_name="Block", product_category="Fitness", product_price=5, status="active"))
         else:
             db.add(Service(id=other_id, enterprise_id=ids["ent"], service_name="Reiki", service_category="Wellness", duration=30, service_price=10.0))
         db.commit()

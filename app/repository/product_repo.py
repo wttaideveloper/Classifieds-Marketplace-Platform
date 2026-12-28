@@ -43,6 +43,7 @@ def get_products(
     )
     query = scope_catalog_query(query, Product, access)
     query = apply_soft_delete_filter(query, Product, include_deleted)
+    query = product_availability.only_on_sale(query, access)
     query = product_availability.only_shippable(query, ship_country, access)
 
     if tenant_id:

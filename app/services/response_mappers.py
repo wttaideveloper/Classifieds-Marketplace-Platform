@@ -347,7 +347,7 @@ def _product_base_fields(product: Product) -> dict:
         "currency": product.currency,
         "image_urls": inline_media.url_list(product.product_images),
         "images": inline_media.url_list(product.product_images),
-        "status": product.status,
+        "status": "active" if product.status == "published" else product.status,   # the older spelling; the API type has no "published"
         "product_description": product.product_description,
         "product_category": product.product_category,
         "product_price": product.product_price,

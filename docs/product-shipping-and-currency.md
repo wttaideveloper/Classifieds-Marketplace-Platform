@@ -4,29 +4,83 @@ For the web and mobile developers. Paths start with `/api/v1`.
 
 Deploy: **run `alembic upgrade head` first** (migration `f5c9a2e7b1d4`, three new columns). The new code does not work without them.
 
-## Listing a product
+## What buyers can see and buy (2026-12-28)
 
-`POST /products/` and `PUT /products/{id}` take three new optional fields:
+Buyers (not signed in, or customers) get only products with `status: "active"`:
+
+| Route | A draft or inactive product |
+|---|---|
+| `GET /products/`, `GET /search/products` | left out, also from `total`; `?status=draft` returns nothing |
+| `GET /products/{id}` | 404 `{"detail": "Product not found"}` |
+| `POST /cart`, `PATCH /cart/items/{id}`, `POST /cart/checkout` | 400 `{"detail": "Product is not available"}` (it can still be removed) |
+
+The seller sees their own drafts and inactive products on the list, details and search; the Super Admin sees all. `publish_status` plays no part:
+**only `status: "active"` puts a product on sale, and a new product is `draft` unless the form sends `status`.** Check before deploying:
+
+```sql
+SELECT status, count(*) FROM products WHERE is_deleted = false GROUP BY status;
+```
+
+## Countries a product is available in
+
+One rule for physical and digital products: **available in every country unless the seller listed some.**
 
 | Field | Values | Meaning |
 |---|---|---|
-| `product_kind` | `physical` (default) \| `digital` | digital = available everywhere |
-| `ships_globally` | `true` \| `false` | the question to ask the seller for a physical product |
-| `shipping_countries` | `["IN","US"]` | needed when `ships_globally` is `false`. Names and 3-letter codes are accepted |
+| `product_kind` | `physical` (default) \| `digital` | what is sold; it does not change where |
+| `ships_globally` | `true` \| `false` | `true` = every country |
+| `shipping_countries` | `["IN","US"]` | ISO 3166 two-letter codes (names and 3-letter codes are accepted and converted) |
 
-422 for an unknown country, `false` with no countries, or `true` with a list. Existing products are physical and ship everywhere.
+### Admin web: Create and Edit Product
 
-## What a buyer sees
+Dropdown values: `GET /commerce/countries` (public) → `{"items": [{"code": "IN", "name": "India"}, …]}`.
 
-On `GET /products/`, `GET /products/{id}` and `GET /search/products`, say where the buyer is **now**:
+`POST /products/` or `PUT /products/{id}`, selected countries:
 
-- header `X-Country-Code: IN`, or query `?country=IN`;
-- if the server has `GEO_COUNTRY_HEADER` set (e.g. `CF-IPCountry` behind Cloudflare), that detected country wins.
+```json
+{ "ships_globally": false, "shipping_countries": ["IN", "US"] }
+```
 
-The lists then leave out physical products that do not ship there. The detail page still opens, with `ships_to_you: false`. With no
-country, nothing is hidden. Sellers and Super Admins always see their whole catalogue.
+All countries:
 
-The server does not look up IP addresses itself: either the CDN header or the app has to supply the country.
+```json
+{ "ships_globally": true }
+```
+
+- Edit screen: prefill from `shipping_countries` and `ships_globally` in `GET /products/{id}`.
+- A `PUT` without either field keeps what is saved. `"shipping_countries": []` means every country, so require one selection if "all" is not intended.
+- 422 for an unknown country, `ships_globally: false` with no countries, or `true` with a list.
+
+### Mobile: list, details and search
+
+Send the country the user is in, on `GET /products/`, `GET /search/products` and `GET /products/{id}`: header `X-Country-Code: IN`, or query
+`?country=IN`. If the server has `GEO_COUNTRY_HEADER` set (e.g. `CF-IPCountry` behind Cloudflare), that detected country wins.
+
+`GET /api/v1/products/?country=IN` and `GET /api/v1/search/products?query=kit&country=IN` (same shape, other product fields unchanged):
+
+```json
+{
+  "items": [
+    { "id": "58e35b9a-…", "product_name": "India only kit", "price": 1000.0, "currency": "INR",
+      "ships_globally": false, "shipping_countries": ["IN"], "ships_to_you": true }
+  ],
+  "pagination": { "total": 1, "page": 1, "page_size": 20, "total_pages": 1 }
+}
+```
+
+Products not available in the country are left out, and `total` counts only what is left.
+
+`GET /api/v1/products/{id}?country=US` for that product → **404**:
+
+```json
+{ "detail": { "code": "PRODUCT_NOT_AVAILABLE_IN_COUNTRY", "message": "This product is not available in your country.", "country": "US" } }
+```
+
+A product that does not exist is still `{"detail": "Product not found"}`.
+
+- **No country, or a code that is not a country (`XX`): nothing is hidden.** `?country=` takes exactly two letters (`IND` is a 422).
+- Signed-in sellers and Super Admins see their whole catalogue on the list and details. Search filters whenever a country is sent.
+- Wishlist and cart are not filtered; checkout checks the delivery address.
 
 **Current country (2026-12-22).** `GET /auth/session` returns `data.current_country` (two letters or null) and `data.current_country_source`:
 `ip` = the CDN's country for this request (needs `GEO_COUNTRY_HEADER`), `client` = the `X-Country-Code` the app sent, null = unknown. It is never the
@@ -39,7 +93,7 @@ the platform's exchange rates. These are for showing only: the charged amount is
 
 ## Checkout
 
-The **delivery address** decides, not the current location. 422 with `detail.code`:
+The **delivery address** decides, not the current location, for digital products with a country list too. 422 with `detail.code`:
 
 - `PRODUCT_NOT_SHIPPABLE` (with `product_ids`);
 - `SHIPPING_COUNTRY_REQUIRED` when the country in the address is not recognised and an item is limited to certain countries.
@@ -59,6 +113,14 @@ The account details are what the seller typed. Nothing checks them with a bank.
 - A business's payments, refunds, commission and fees are netted into one settlement. `schedule` on `PUT /settlements/config` is
   `daily`, `weekly` or `monthly`.
 - A payment becomes payable `hold_days` (default 7, `PUT /billing/policy`) after delivery, once the money has cleared.
+
+## Deploy note (2026-12-28)
+
+No new migration for the country rules. A digital product used to ignore a saved country list; it now applies it. Check for any before deploying:
+
+```sql
+SELECT id, product_name, shipping_countries FROM products WHERE product_kind = 'digital' AND shipping_countries IS NOT NULL;
+```
 
 ## Not covered
 

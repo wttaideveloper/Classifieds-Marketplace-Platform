@@ -1,7 +1,7 @@
 """Product and Service wishlists: save / unsave, "My wishlist", and `is_wishlisted` (same pattern as the event wishlist).
 
 Saving is idempotent. A saved item is listed only while it exists (not deleted); a deleted one quietly drops out of the list.
-An item that is merely inactive or a draft stays listed with its `status`, the same as the product and service APIs show it.
+An item that is merely inactive or a draft stays listed with its `status`, for the app to show as unavailable (buyers cannot open or buy such a product).
 """
 from decimal import Decimal
 from uuid import UUID

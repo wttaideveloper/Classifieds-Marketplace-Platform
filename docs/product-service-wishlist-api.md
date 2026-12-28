@@ -43,5 +43,5 @@ Always `200 {"ok": true, "is_wishlisted": false}`, also when the item was not sa
 - `price` is **text** (`"49.99"`), like the event and training wishlists. The product and service APIs return the price as a number. It is the base price: `sale_price` and `display_currency` conversion are not part of the wishlist card.
 - `primary_image` is the item's first picture, `null` when it has none.
 - `average_rating` is the mean of the approved reviews, `null` when there are none: show "No ratings yet", not 0.
-- `status` is the item's own status. An inactive or draft item stays in the list; the app should show it as unavailable.
+- `status` is the item's own status. An inactive or draft item stays in the list; the app should show it as unavailable. For a **product** like this, `GET /products/{id}` is a 404 for buyers and it cannot be added to the cart.
 - Migration: `s8d3f6b1c4a9` (tables `product_wishlist_items` and `service_wishlist_items`).

@@ -3,6 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
+from app.core.catalog_access import search_viewer
 from app.core.dependencies import extract_access_token, get_optional_current_user
 from app.db.database import get_db
 from app.services.product_availability import buyer_country
@@ -65,6 +66,7 @@ def search_enterprises(
     summary="Search Products",
 )
 def search_products(
+    request: Request,
     query: str | None = Query(None, description="Search query."),
     tenant_id: UUID | None = Query(None, description="Filter by tenant ID."),
     enterprise_id: UUID | None = Query(None, description="Filter by enterprise ID."),
@@ -81,6 +83,7 @@ def search_products(
     return search_products_service(
         db,
         user=current_user,
+        access=search_viewer(db, current_user, extract_access_token(request)),
         ship_country=ship_country,
         display_currency=display_currency,
         query=query,

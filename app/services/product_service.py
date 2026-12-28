@@ -123,6 +123,8 @@ def get_product_service(db: Session, product_id: UUID, *, access=None, ship_coun
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Product not found",
         )
+    product_availability.require_on_sale(product, access)
+    product_availability.require_available(product, ship_country, access)
 
     detail = ProductDetailResponse.model_validate(map_product_detail(product, db))
     catalog_wishlist_service.mark_wishlisted(db, "product", user, [detail])

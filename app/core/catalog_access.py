@@ -84,6 +84,23 @@ def get_catalog_access(request: Request, db: Session = Depends(get_db), user=Dep
     return CatalogAccess(role, tenant_id, provider_id)
 
 
+def search_viewer(db: Session, user: dict | None, access_token: str | None) -> CatalogAccess:
+    """Who is searching, to decide what unpublished items they may find. Search is public, so unlike get_catalog_access this never
+    refuses anyone: a caller who is not clearly a seller or a Super Admin is treated as a buyer."""
+    if not user:
+        return CatalogAccess("public")
+    role = resolve_catalog_role(user)
+    if role == "super_admin":
+        return CatalogAccess(role)
+    if role in ("admin", "provider") and profile_status_is_active(user):
+        try:
+            tenant_id = UUID(str(resolve_auth_tenant_id_with_db(db, user, access_token=access_token)))
+            return CatalogAccess(role, tenant_id, UUID(str(user.get("id"))) if role == "provider" else None)
+        except (ValueError, TypeError):
+            logger.info("Search treated as a buyer's: no resolvable tenant | user_id=%s role=%s", user.get("id"), role)
+    return CatalogAccess("customer")
+
+
 def require_catalog_writer(access: CatalogAccess = Depends(get_catalog_access)):
     if access.role == "public":
         raise HTTPException(401, "Not authenticated")

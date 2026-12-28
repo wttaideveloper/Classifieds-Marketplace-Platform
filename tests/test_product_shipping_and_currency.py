@@ -3,11 +3,14 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.core.catalog_access import CatalogAccess
+from app.api.v1.endpoints import product as product_endpoints, search as search_endpoints
 from app.core.config import settings
+from app.db.database import get_db
 from app.models.enterprise_model import Enterprise
 from app.models.payment_model import SettlementConfig
 from app.models.product_model import Product, ProductReview
@@ -78,6 +81,49 @@ def test_a_buyer_sees_only_what_can_reach_them_now(world):
     assert seen(world, "IN") == {"Anywhere mat", "India only kit", "Yoga e-book"}
     assert len(seen(world, None)) == 3                                                  # country unknown: nothing is hidden
     assert len(seen(world, "US", CatalogAccess("admin", TENANT_A))) == 3                # the seller sees the whole catalogue
+
+
+def test_the_detail_page_hides_what_is_not_available_there(world):
+    _, india, _ = three_products(world)
+
+    with pytest.raises(HTTPException) as refused:
+        product_service.get_product_service(world.db, india.id, access=BUYER, ship_country="US")
+    assert refused.value.status_code == 404 and refused.value.detail["code"] == "PRODUCT_NOT_AVAILABLE_IN_COUNTRY"
+    for access, country in ((BUYER, "IN"), (BUYER, None), (CatalogAccess("admin", TENANT_A), "US"), (CatalogAccess("super_admin"), "US")):
+        assert product_service.get_product_service(world.db, india.id, access=access, ship_country=country).id == india.id
+
+
+def test_a_digital_product_can_be_limited_to_countries_too(world):
+    ebook = listing(world, "India e-book", product_kind="digital", shipping_countries=["IN"])
+
+    assert (ebook.ships_globally, ebook.shipping_countries) == (False, ["IN"])
+    assert seen(world, "IN") == {"India e-book"} and seen(world, "US") == set()
+    user = UUID(world.people.priya["id"])
+    cart_service.add_to_cart_service(world.db, user, CartAddRequest(product_id=ebook.id, quantity=1))
+    address = {"full_name": "Priya", "phone": "9999999999", "line1": "1 Road", "city": "City", "state": "State", "zip": "10001", "country": "US"}
+    with pytest.raises(HTTPException) as refused:
+        cart_service.checkout_service(world.db, user, CheckoutRequest(shipping_address=address))
+    assert refused.value.detail["code"] == "PRODUCT_NOT_SHIPPABLE"
+
+
+def test_the_app_can_send_the_country_to_list_detail_and_search(world):
+    three_products(world)
+    api = FastAPI()
+    api.include_router(product_endpoints.router, prefix="/products")
+    api.include_router(search_endpoints.router, prefix="/search")
+    api.dependency_overrides[get_db] = lambda: world.db
+    app_user = TestClient(api)                                                          # not signed in: a buyer
+    india = next(p for p in app_user.get("/products/").json()["items"] if p["product_name"] == "India only kit")
+
+    for path in ("/products/", "/search/products"):
+        for request in ({"params": {"country": "US"}}, {"headers": {"X-Country-Code": "us"}}):
+            answer = app_user.get(path, **request).json()
+            assert {p["product_name"] for p in answer["items"]} == {"Anywhere mat", "Yoga e-book"}
+            assert answer["pagination"]["total"] == 2                      # the count leaves them out too
+        assert len(app_user.get(path, params={"country": "IN"}).json()["items"]) == 3
+    refused = app_user.get(f"/products/{india['id']}", params={"country": "US"})
+    assert refused.status_code == 404 and refused.json()["detail"]["code"] == "PRODUCT_NOT_AVAILABLE_IN_COUNTRY"
+    assert app_user.get(f"/products/{india['id']}", headers={"X-Country-Code": "IN"}).json()["ships_to_you"] is True
 
 
 def test_the_country_comes_from_the_cdn_first_then_the_app(monkeypatch):

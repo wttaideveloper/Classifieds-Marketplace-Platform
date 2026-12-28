@@ -34,7 +34,7 @@ def _effective_price(product: Product) -> tuple[float, str]:
 
 
 def _check_stock(product: Product, desired_qty: int):
-    if product.is_deleted or product.status == "inactive":
+    if product.is_deleted or product.status not in product_availability.ON_SALE:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Product is not available")
     if product.stock_quantity is not None and desired_qty > product.stock_quantity:
         raise HTTPException(
