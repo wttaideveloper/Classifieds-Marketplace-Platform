@@ -15,8 +15,9 @@ class CalendarProviderAvailability(BaseModel):
 
 class CalendarSyncStatus(BaseModel):
     connected: bool
-    provider: CalendarProviderKey | None = None
+    provider: str | None = Field(None, description="google, microsoft, or caldav for a calendar the business added itself")
     provider_label: str | None = None
+    integration_id: str | None = Field(None, description="The saved integration, when the connected calendar is one the business added")
     status: Literal["connected", "reconnect_needed", "not_connected"]
     account_email: str | None = None
     account_name: str | None = None

@@ -15,6 +15,8 @@ from app.repository.onboarding_form_repo import (
     save_form,
 )
 from app.repository.query_utils import build_pagination_meta
+from app.schemas.individual_form_schema import IndividualFormDetail, IndividualFormWrite
+from app.services import individual_form_service as individual
 from app.schemas.onboarding_form_schema import (
     OPTION_FIELD_TYPES,
     OnboardingFieldInput,
@@ -149,7 +151,17 @@ def _get_form_or_404(db: Session, form_id: UUID) -> OnboardingForm:
     return form
 
 
-def create_onboarding_form_service(db: Session, data: OnboardingFormCreate):
+def _is_individual(form: OnboardingForm) -> bool:
+    return form.registration_type == individual.REGISTRATION_TYPE
+
+
+def _individual_detail(db: Session, form: OnboardingForm) -> IndividualFormDetail:
+    return IndividualFormDetail.model_validate(individual.view(db, form))
+
+
+def create_onboarding_form_service(db: Session, data: OnboardingFormCreate | IndividualFormWrite, user: dict | None = None):
+    if isinstance(data, IndividualFormWrite):
+        return _individual_detail(db, individual.create(db, user or {}, data))
     _validate_sections_structure(data.sections)
 
     form = OnboardingForm(
@@ -173,6 +185,9 @@ def list_onboarding_forms_service(
     search: str | None = None,
     page: int = 1,
     page_size: int = 20,
+    registration_type: str | None = None,
+    scope: str | None = None,
+    include_individual: bool = True,
 ) -> OnboardingFormPaginatedResponse:
     items, total = get_forms(
         db,
@@ -182,13 +197,21 @@ def list_onboarding_forms_service(
         page=page,
         page_size=page_size,
         include_inactive=status_filter == "inactive",
+        registration_type=registration_type,
+        scope=scope,
+        include_individual=include_individual,
     )
 
     hydrated_items: list[OnboardingFormListItemResponse] = []
     for item in items:
-        hydrated_items.append(
-            OnboardingFormListItemResponse.model_validate(_map_form_list_item(item))
-        )
+        data = _map_form_list_item(item)
+        if _is_individual(item):
+            detail = individual.view(db, item)
+            data.update({
+                "sections_count": len(detail["sections"]), "fields_count": sum(len(s["fields"]) for s in detail["sections"]),
+                **{key: detail[key] for key in ("status", "scope", "lifecycle", "is_active", "current_version", "assignment")},
+            })
+        hydrated_items.append(OnboardingFormListItemResponse.model_validate(data))
 
     return OnboardingFormPaginatedResponse(
         items=hydrated_items,
@@ -196,17 +219,28 @@ def list_onboarding_forms_service(
     )
 
 
-def get_onboarding_form_service(db: Session, form_id: UUID):
+def get_onboarding_form_service(db: Session, form_id: UUID, is_admin: bool = True):
     form = _get_form_or_404(db, form_id)
+    if _is_individual(form):
+        if not is_admin:        # the builder's view holds admin-only fields; applicants use /physicians/form-configuration/active
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Onboarding form not found")
+        return _individual_detail(db, form)
     return OnboardingFormResponse.model_validate(_map_form_detail(form))
 
 
 def update_onboarding_form_service(
     db: Session,
     form_id: UUID,
-    data: OnboardingFormUpdate,
+    data: OnboardingFormUpdate | IndividualFormWrite,
+    user: dict | None = None,
 ):
     form = _get_form_or_404(db, form_id)
+    if isinstance(data, IndividualFormWrite) != _is_individual(form):
+        if _is_individual(form):
+            raise HTTPException(422, {"code": "REGISTRATION_TYPE_REQUIRED", "message": "Send registration_type 'individual' with an individual form"})
+        raise HTTPException(409, {"code": "REGISTRATION_TYPE_IMMUTABLE", "message": "An enterprise form cannot become an individual one. Create a new form"})
+    if isinstance(data, IndividualFormWrite):
+        return _individual_detail(db, individual.update(db, user or {}, form_id, data))
     _validate_sections_structure(data.sections)
 
     form.name = data.name
@@ -228,8 +262,10 @@ def update_onboarding_form_service(
     )
 
 
-def publish_onboarding_form_service(db: Session, form_id: UUID):
+def publish_onboarding_form_service(db: Session, form_id: UUID, user: dict | None = None):
     form = _get_form_or_404(db, form_id)
+    if _is_individual(form):
+        return OnboardingFormPublishResponse(**individual.publish(db, user or {}, form_id))
     if form.status == "inactive":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -247,8 +283,11 @@ def publish_onboarding_form_service(db: Session, form_id: UUID):
     )
 
 
-def unpublish_onboarding_form_service(db: Session, form_id: UUID):
+def unpublish_onboarding_form_service(db: Session, form_id: UUID, user: dict | None = None):
     form = _get_form_or_404(db, form_id)
+    if _is_individual(form):
+        form = individual.deactivate(db, user or {}, form_id)
+        return OnboardingFormUnpublishResponse(id=form.id, status=form.status, updated_at=form.updated_at, is_active=False)
     if form.status != "published":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -269,8 +308,14 @@ def duplicate_onboarding_form_service(
     db: Session,
     form_id: UUID,
     new_name: str,
+    user: dict | None = None,
 ):
     source = _get_form_or_404(db, form_id)
+    if _is_individual(source):
+        form = individual.duplicate(db, user or {}, form_id, new_name)
+        sections = individual.view(db, form)["sections"]
+        return OnboardingFormDuplicateResponse(id=form.id, name=form.name, status=form.status, sections_count=len(sections),
+                                               fields_count=sum(len(s["fields"]) for s in sections), created_at=form.created_at)
 
     duplicate_data = OnboardingFormCreate(
         name=new_name,
@@ -317,8 +362,11 @@ def duplicate_onboarding_form_service(
     )
 
 
-def delete_onboarding_form_service(db: Session, form_id: UUID):
+def delete_onboarding_form_service(db: Session, form_id: UUID, user: dict | None = None):
     form = _get_form_or_404(db, form_id)
+    if _is_individual(form):
+        form = individual.archive(db, user or {}, form_id)
+        return {"id": form.id, "status": form.status, "message": "Onboarding form deleted. Applications filled with it can still be read."}
     form = deactivate_form(db, form)
     return {
         "id": form.id,

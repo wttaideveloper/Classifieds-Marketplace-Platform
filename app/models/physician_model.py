@@ -77,6 +77,10 @@ class PhysicianApplication(Base):
     license_document_url = Column(Text)                                # a POST /uploads/ file
     identity_document_url = Column(Text)
     extra = Column(JSONB)                                              # the country's extra fields
+    domain = Column(String(100))                                       # option values chosen on the onboarding form; no lookup table
+    pillar = Column(String(100))
+    form_configuration_version_id = Column(UUID(as_uuid=True))        # the onboarding form version the applicant filled in
+    custom_values = Column(JSONB)                                      # {stable_key: value} for the form's custom fields
 
     linkedin_url = Column(String(300))
     # personal ID: the number is encrypted, shown masked, and compared through a keyed hash

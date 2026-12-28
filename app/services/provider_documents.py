@@ -14,9 +14,10 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.physician_model import ProviderDocument, ProviderDocumentAccess
-from app.services import kyc_crypto
+from app.services import individual_form_runtime, kyc_crypto, virus_scan
+from app.services.training_form_media import detect_mime
 
-KINDS = ("license", "identity", "personal_id", "certificate")
+KINDS = ("license", "identity", "personal_id", "certificate", "custom")       # custom: a field a Super Admin added to the onboarding form
 _SIGNATURES = ((b"%PDF-", "application/pdf"), (b"\xff\xd8\xff", "image/jpeg"), (b"\x89PNG\r\n\x1a\n", "image/png"))
 MAX_PER_USER = 40
 
@@ -36,7 +37,8 @@ def _log(db: Session, document_id: UUID, actor_id, actor_role: str | None, actio
                                   created_at=datetime.utcnow()))
 
 
-def upload(db: Session, user: dict, kind: str, filename: str | None, stream, ip: str | None = None) -> ProviderDocument:
+def upload(db: Session, user: dict, kind: str, filename: str | None, stream, ip: str | None = None, *, form_version_id=None,
+           field_id: str | None = None) -> ProviderDocument:
     if user.get("role") == "super_admin":
         raise _err(403, "NOT_AN_APPLICANT", "Documents are uploaded by the applicant")
     if kind not in KINDS:
@@ -44,18 +46,26 @@ def upload(db: Session, user: dict, kind: str, filename: str | None, stream, ip:
     user_id = UUID(str(user.get("id")))
     if db.query(ProviderDocument.id).filter(ProviderDocument.user_id == user_id).count() >= MAX_PER_USER:
         raise _err(409, "TOO_MANY_DOCUMENTS", "Too many documents have been uploaded on this account. Contact support")
-    limit = settings.PROVIDER_DOCUMENT_MAX_MB * 1024 * 1024
+    field = individual_form_runtime.upload_field(db, form_version_id, field_id) if kind == "custom" else None
+    limit = individual_form_runtime.max_bytes(field) if field else settings.PROVIDER_DOCUMENT_MAX_MB * 1024 * 1024
     data = stream.read(limit + 1)
     if len(data) > limit:
-        raise _err(413, "DOCUMENT_TOO_LARGE", f"The file is larger than {settings.PROVIDER_DOCUMENT_MAX_MB} MB")
-    found = next((item for item in _SIGNATURES if data.startswith(item[0])), None)       # by content, not by what the client calls it
-    if found is None:
-        raise _err(422, "UNSUPPORTED_DOCUMENT_TYPE", "Upload a PDF, JPEG or PNG file")
+        raise _err(413, "DOCUMENT_TOO_LARGE", f"The file is larger than {limit // (1024 * 1024)} MB")
+    # by content, not by what the client calls it
+    if field:
+        content_type, allowed = detect_mime(data), individual_form_runtime.allowed_mimes(field)
+        if content_type not in allowed:
+            raise _err(422, "UNSUPPORTED_DOCUMENT_TYPE", f"This field takes: {', '.join(allowed)}")
+        virus_scan.scan_or_refuse(data)
+    else:
+        content_type = next((mime for signature, mime in _SIGNATURES if data.startswith(signature)), None)
+        if content_type is None:
+            raise _err(422, "UNSUPPORTED_DOCUMENT_TYPE", "Upload a PDF, JPEG or PNG file")
     document_id = uuid4()
     encrypted = kyc_crypto.encrypt_bytes(data, f"provider-document:{document_id}")
     (_root() / document_id.hex).write_bytes(encrypted)
     name = Path((filename or "document").replace("\\", "/")).name[:200] or "document"
-    row = ProviderDocument(id=document_id, user_id=user_id, kind=kind, original_name=name, content_type=found[1], size=len(data),
+    row = ProviderDocument(id=document_id, user_id=user_id, kind=kind, original_name=name, content_type=content_type, size=len(data),
                            sha256=hashlib.sha256(data).hexdigest(), created_at=datetime.utcnow())
     db.add(row)
     db.flush()

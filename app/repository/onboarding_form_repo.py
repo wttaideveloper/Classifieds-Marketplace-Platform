@@ -1,6 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.onboarding_form_model import (
@@ -34,16 +35,31 @@ def get_forms(
     page: int = 1,
     page_size: int = 20,
     include_inactive: bool = False,
+    registration_type: str | None = None,
+    scope: str | None = None,
+    include_individual: bool = True,
 ):
     query = db.query(OnboardingForm)
     query = apply_soft_delete_filter(query, OnboardingForm, False)
+    individual = OnboardingForm.registration_type == "individual"
+    if not include_individual:
+        query = query.filter(or_(OnboardingForm.registration_type.is_(None), ~individual))
+    if registration_type:
+        query = query.filter(OnboardingForm.registration_type == registration_type)
+    if scope:
+        query = query.filter(OnboardingForm.scope == scope)
 
     if entity_type:
         query = query.filter(OnboardingForm.entity_type == entity_type)
-    if status:
+    if status == "active":
+        query = query.filter(individual, OnboardingForm.status == "published", OnboardingForm.is_active.is_(True))
+    elif status == "inactive":
+        query = query.filter(or_(OnboardingForm.status == "inactive",
+                                 and_(individual, OnboardingForm.status == "published", OnboardingForm.is_active.is_(False))))
+    elif status:
         query = query.filter(OnboardingForm.status == status)
     elif not include_inactive:
-        query = query.filter(OnboardingForm.status.in_(["draft", "published"]))
+        query = query.filter(OnboardingForm.status.in_(["draft", "in_review", "published", "retired"]))
 
     if search:
         query = apply_ilike_search(

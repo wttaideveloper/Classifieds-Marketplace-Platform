@@ -11,6 +11,8 @@
                  external calendar is flagged missing_externally (never recreated silently); POST /calendar-sync/items/{id}/retry recreates it.
     disconnect   stops syncing. Bookings are untouched and the events already in the external calendar are left there.
     switching    an event id belongs to the provider that issued it: after Google -> Outlook (or back) the entry is created anew, never "updated".
+    custom       a CalDAV calendar (Apple iCloud and others, app/services/custom_integrations.py) is the same connection with provider "caldav":
+                 it counts as the business's one calendar and everything above applies to it.
 """
 from __future__ import annotations
 
@@ -23,7 +25,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.calendar_sync_model import CalendarConnection, CalendarSettings, CalendarSyncItem
-from app.services import meeting_crypto
+from app.services import custom_integrations, meeting_crypto
+from app.services.caldav_calendar import KEY as CALDAV
 from app.services.calendar_providers import LABELS, CalendarEntry, NotFoundExternally, get_provider
 from app.services.meeting_providers.base import ProviderAuthError, ProviderError, Tokens
 from app.services.schedule_entries import Entry
@@ -53,6 +56,18 @@ def connection(db: Session, tenant_id) -> CalendarConnection | None:
     return db.query(CalendarConnection).filter(CalendarConnection.tenant_id == tenant_id).first() if tenant_id else None
 
 
+def label_of(db: Session, conn: CalendarConnection) -> str:
+    if conn.provider == CALDAV:
+        row = custom_integrations.for_connection(db, conn)
+        return row.name if row is not None else "CalDAV calendar"
+    return LABELS.get(conn.provider, conn.provider)
+
+
+def _adapter(db: Session, conn: CalendarConnection):
+    """The provider object for this connection. A custom calendar's carries the business's own server and user name."""
+    return custom_integrations.calendar_access(db, conn)[0] if conn.provider == CALDAV else get_provider(conn.provider)
+
+
 def calendar_settings(db: Session, tenant_id) -> CalendarSettings | None:
     return db.get(CalendarSettings, tenant_id) if tenant_id else None
 
@@ -73,8 +88,10 @@ def status(db: Session, tenant_id) -> dict:
     counts = {s: db.query(CalendarSyncItem).filter(CalendarSyncItem.tenant_id == tenant_id, CalendarSyncItem.status == s).count()
               for s in ("synced", "failed", "missing_externally")} if tenant_id else {}
     providers = [{"provider": key, "label": label, "available": get_provider(key).configured()} for key, label in LABELS.items()]
+    own = custom_integrations.for_connection(db, conn) if conn is not None and conn.provider == CALDAV else None
     return {
-        "connected": conn is not None, "provider": conn.provider if conn else None, "provider_label": LABELS.get(conn.provider) if conn else None,
+        "connected": conn is not None, "provider": conn.provider if conn else None, "provider_label": label_of(db, conn) if conn else None,
+        "integration_id": str(own.id) if own is not None else None,
         "status": conn.status if conn else "not_connected", "account_email": conn.account_email if conn else None, "account_name": conn.account_name if conn else None,
         "calendar_id": conn.calendar_id if conn else None, "calendar_name": conn.calendar_name if conn else None, "last_error": conn.last_error if conn else None,
         "connected_at": conn.connected_at if conn else None, "customer_invitations": invitations_enabled(db, tenant_id), "providers": providers,
@@ -90,7 +107,7 @@ def start_connect(db: Session, user: dict, tenant_id, key: str, request_base: st
         raise _err(409, "PROVIDER_NOT_SET_UP", f"{LABELS[key]} is not set up on this platform yet. Ask the platform team to add its app credentials")
     existing = connection(db, tenant_id)
     if existing is not None and existing.provider != key:
-        raise _err(409, "ALREADY_CONNECTED", f"{LABELS[existing.provider]} is connected. Disconnect it before connecting another calendar")
+        raise _err(409, "ALREADY_CONNECTED", f"{label_of(db, existing)} is connected. Disconnect it before connecting another calendar")
     state = meeting_crypto.sign_state({"t": str(tenant_id), "u": str(user.get("id")), "p": f"calendar:{key}", "n": uuid4().hex[:12],
                                        **({"r": return_origin} if return_origin else {})})
     return {"provider": key, "authorization_url": provider.authorize_url(state, _redirect_uri(key, request_base)), "expires_in_seconds": meeting_crypto.STATE_LIFETIME_SECONDS}
@@ -125,19 +142,30 @@ def finish_connect(db: Session, key: str, code: str | None, state: str | None, e
     return {"ok": True, "provider": key, "reason": None}
 
 
-def disconnect(db: Session, tenant_id) -> dict:
+def close_connection(db: Session, conn: CalendarConnection, actor_id=None) -> None:
+    """Removes the connection (the caller commits). Entries still waiting to be written are closed."""
+    tenant_id = conn.tenant_id
+    db.query(CalendarSyncItem).filter(CalendarSyncItem.tenant_id == tenant_id, CalendarSyncItem.status.in_(("pending", "failed"))).update(
+        {CalendarSyncItem.status: "removed", CalendarSyncItem.last_error: "The calendar was disconnected"}, synchronize_session=False)
+    if conn.provider == CALDAV:
+        custom_integrations.connection_closed(db, conn, actor_id)
+    db.delete(conn)
+    db.flush()                                       # one connection per business: gone before another is added
+
+
+def disconnect(db: Session, tenant_id, actor_id=None) -> dict:
     """Stops syncing. Nothing is deleted in the external calendar and no booking changes."""
     conn = connection(db, tenant_id)
     if conn is None:
         raise _err(404, "NOT_CONNECTED", "No calendar is connected")
-    db.query(CalendarSyncItem).filter(CalendarSyncItem.tenant_id == tenant_id, CalendarSyncItem.status.in_(("pending", "failed"))).update(
-        {CalendarSyncItem.status: "removed", CalendarSyncItem.last_error: "The calendar was disconnected"}, synchronize_session=False)
-    db.delete(conn)
+    close_connection(db, conn, actor_id)
     db.commit()
     return status(db, tenant_id)
 
 
 def _usable_tokens(db: Session, conn: CalendarConnection) -> Tokens:
+    if conn.provider == CALDAV:
+        return custom_integrations.calendar_access(db, conn)[1]
     access, refresh = meeting_crypto.decrypt(conn.access_token), meeting_crypto.decrypt(conn.refresh_token)
     if not access:
         raise ProviderAuthError("The calendar connection can no longer be read. Reconnect it")
@@ -155,10 +183,13 @@ def _usable_tokens(db: Session, conn: CalendarConnection) -> Tokens:
 def _reconnect_needed(db: Session, conn: CalendarConnection, message: str) -> None:
     first = conn.status != "reconnect_needed"
     conn.status, conn.last_error = "reconnect_needed", message[:500]
+    own = custom_integrations.for_connection(db, conn) if conn.provider == CALDAV else None
+    if first and own is not None:
+        custom_integrations.audit(db, own, "reconnect_needed")
     db.commit()
     if first:
         _notify_admins(conn.tenant_id, "calendar_reconnect_needed", "Reconnect your calendar",
-                       f"Reconnect your {LABELS.get(conn.provider, 'calendar')} to continue synchronization. Bookings continue, but calendar synchronization is paused.",
+                       f"Reconnect your {own.name if own is not None else LABELS.get(conn.provider, 'calendar')} to continue synchronization. Bookings continue, but calendar synchronization is paused.",
                        {"entity_type": "calendar_connection", "provider": conn.provider}, key=f"calendar_reconnect_needed:{conn.id}:{conn.updated_at:%Y%m%d%H}")
 
 
@@ -167,7 +198,7 @@ def calendars(db: Session, tenant_id) -> list[dict]:
     if conn is None:
         raise _err(404, "NOT_CONNECTED", "Connect a calendar first")
     try:
-        items = get_provider(conn.provider).list_calendars(_usable_tokens(db, conn))
+        items = _adapter(db, conn).list_calendars(_usable_tokens(db, conn))
     except ProviderAuthError as exc:
         _reconnect_needed(db, conn, exc.message)
         raise _err(409, "RECONNECT_NEEDED", "Reconnect your calendar")
@@ -186,6 +217,9 @@ def save_settings(db: Session, user: dict, tenant_id, fields: set, calendar_id: 
             if match is None:
                 raise _err(422, "UNKNOWN_CALENDAR", "That calendar is not in the connected account (or cannot be written to)")
             conn.calendar_id, conn.calendar_name = match["id"], match["name"]
+        elif conn.provider == CALDAV:                       # there is no "primary" in CalDAV: the first writable calendar is kept by name
+            first = calendars(db, tenant_id)[0]
+            conn.calendar_id, conn.calendar_name = first["id"], first["name"]
         else:
             conn.calendar_id = conn.calendar_name = None
     if "customer_invitations" in fields:
@@ -238,16 +272,21 @@ def apply(db: Session, entries: list[Entry], *, force: bool = False, recreate: b
     if conn is None or conn.status != "connected":
         done["skipped"] = len(entries)
         return done
-    provider = get_provider(conn.provider)
+    paused = False                                          # the business switched its own integration off: update and remove, add nothing
+    if conn.provider == CALDAV:
+        own = custom_integrations.for_connection(db, conn)
+        paused = own is not None and not own.enabled
     try:
+        provider = _adapter(db, conn)
         tokens = _usable_tokens(db, conn)
     except ProviderAuthError as exc:
         _reconnect_needed(db, conn, exc.message)
         done["skipped"] = len(entries)
         return done
     for entry in entries:
-        row = _item(db, tenant, entry, create=entry.active)
-        if row is None:
+        row = _item(db, tenant, entry, create=entry.active and not paused)
+        if row is None or (paused and (not row.external_id or (entry.active and row.status == "removed"))):
+            done["skipped"] += int(paused)
             continue
         if row.status == "missing_externally" and not recreate:
             continue                                                    # deleted in their calendar: flagged, recreated only on request

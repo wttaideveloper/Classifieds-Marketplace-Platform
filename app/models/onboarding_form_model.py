@@ -30,6 +30,12 @@ class OnboardingForm(Base):
     status = Column(String(20), default="draft", nullable=False, index=True)
     published_at = Column(DateTime, nullable=True)
     is_deleted = Column(Boolean, default=False, nullable=False)
+    # Individual onboarding forms only (registration_type "individual"): their structure lives in onboarding_form_versions.
+    scope = Column(String(20), nullable=True)                 # global | selective
+    is_active = Column(Boolean, default=False, nullable=False, server_default="false")
+    current_version = Column(Integer, default=0, nullable=False, server_default="0")   # the latest published version, 0 before the first publish
+    assignment = Column(JSONB, nullable=True)                 # selective forms: profession / specialty / domain / pillar / country codes
+    created_by = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(
         DateTime,
@@ -117,3 +123,33 @@ class OnboardingFormField(Base):
         UniqueConstraint("section_id", "order", name="uq_onboarding_form_fields_section_order"),
         UniqueConstraint("section_id", "field_key", name="uq_onboarding_form_fields_section_key"),
     )
+
+
+class OnboardingFormVersion(Base):
+    """One version of an individual onboarding form. Once published its `sections` never change, so an application filled with it can always be read back."""
+    __tablename__ = "onboarding_form_versions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    form_id = Column(UUID(as_uuid=True), ForeignKey("onboarding_forms.id", ondelete="CASCADE"), nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    status = Column(String(20), nullable=False, default="draft")     # draft | in_review | published | superseded
+    sections = Column(JSONB, nullable=False, default=list)
+    created_by = Column(String(64), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    published_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (UniqueConstraint("form_id", "version", name="uq_onboarding_form_versions_form_version"),)
+
+
+class OnboardingFormAudit(Base):
+    """Who changed an individual onboarding form, and when. Rows are only ever added."""
+    __tablename__ = "onboarding_form_audit"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    form_id = Column(UUID(as_uuid=True), ForeignKey("onboarding_forms.id", ondelete="CASCADE"), nullable=False, index=True)
+    version_id = Column(UUID(as_uuid=True), nullable=True)
+    actor_id = Column(String(64), nullable=True)
+    action = Column(String(40), nullable=False)
+    before = Column(JSONB, nullable=True)
+    after = Column(JSONB, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

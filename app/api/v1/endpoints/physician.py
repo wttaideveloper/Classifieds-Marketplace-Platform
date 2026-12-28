@@ -1,4 +1,5 @@
 """Individual physician onboarding, country registration rules and free consultations."""
+import re
 from typing import Literal
 from uuid import UUID
 
@@ -47,6 +48,8 @@ from app.services import provider_audit
 from app.services import physician_consultations as consultations
 from app.services import provider_portal_access
 from app.services import personal_id, provider_directory, provider_documents, provider_professions, provider_verification, provider_verification_fee
+from app.schemas.individual_form_schema import RuntimeFormResponse
+from app.services import individual_form_runtime
 from app.services import physician_service as svc
 
 router = APIRouter()
@@ -82,11 +85,16 @@ def id_types(country: str = Query(..., min_length=2, max_length=2, description="
 
 # ---------------------------------------------------------------- private documents
 
-@router.post("/documents", response_model=DocumentMeta, status_code=201, summary="Upload a document (PDF, JPEG or PNG) to private storage",
-             description="Send the returned `id` as license_document_id, identity_document_id, personal_id_document_id or certificate_document_id.")
-def upload_document(request: Request, file: UploadFile = File(...), kind: str = Form(..., description="license | identity | personal_id | certificate"),
+@router.post("/documents", response_model=DocumentMeta, status_code=201, summary="Upload a document to private storage",
+             description="license | identity | personal_id | certificate (PDF, JPEG or PNG): send the returned `id` as license_document_id, identity_document_id, "
+                         "personal_id_document_id or certificate_document_id. kind=custom is for an image, file or video field of the onboarding form: send "
+                         "form_configuration_version_id and field_id too, and put the returned `id` in that field's custom_values entry.")
+def upload_document(request: Request, file: UploadFile = File(...), kind: str = Form(..., description="license | identity | personal_id | certificate | custom"),
+                    form_configuration_version_id: UUID | None = Form(None, description="kind=custom"),
+                    field_id: str | None = Form(None, description="kind=custom: the field's id or stable_key"),
                     db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
-    row = provider_documents.upload(db, user, kind, file.filename, file.file, request.client.host if request.client else None)
+    row = provider_documents.upload(db, user, kind, file.filename, file.file, request.client.host if request.client else None,
+                                    form_version_id=form_configuration_version_id, field_id=field_id)
     return provider_documents.meta(row)
 
 
@@ -103,9 +111,18 @@ def document_content(request: Request, document_id: UUID, expires: int = Query(.
     data, row = provider_documents.read(db, document_id, actor=actor, disposition=disposition, expires=expires, signature=signature,
                                         ip=request.client.host if request.client else None)
     ascii_name = "".join(c for c in row.original_name if c.isascii() and (c.isalnum() or c in "._- ")) or "document"
-    return Response(content=data, media_type=row.content_type, headers={
-        "Content-Disposition": f'{disposition}; filename="{ascii_name}"', "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-        "Referrer-Policy": "no-referrer"})
+    headers = {"Content-Disposition": f'{disposition}; filename="{ascii_name}"', "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+               "Referrer-Policy": "no-referrer", "Accept-Ranges": "bytes"}
+    wanted = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("range", "").strip())        # a video player asks for parts
+    if wanted and any(wanted.groups()):
+        first, last = wanted.groups()
+        start = int(first) if first else max(len(data) - int(last), 0)
+        end = min(int(last), len(data) - 1) if first and last else len(data) - 1
+        if start > end:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{len(data)}"})
+        headers["Content-Range"] = f"bytes {start}-{end}/{len(data)}"
+        return Response(content=data[start:end + 1], status_code=206, media_type=row.content_type, headers=headers)
+    return Response(content=data, media_type=row.content_type, headers=headers)
 
 
 @router.get("/documents/{document_id}/access-log", response_model=list[DocumentAccessEntry], summary="Who uploaded, viewed or downloaded a document (Super Admin)")
@@ -142,6 +159,28 @@ def professions(include_inactive: bool = Query(False), db: Session = Depends(get
 @router.put("/professions/{code}", response_model=ProfessionResponse, summary="Create or change a profession (Super Admin)")
 def save_profession(code: str, body: ProfessionIn = Body(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     return provider_professions.save(db, user, code, body)
+
+
+# ---------------------------------------------------------------- the configurable onboarding form
+
+@router.get("/form-configuration/active", response_model=RuntimeFormResponse, summary="The onboarding form an applicant fills in",
+            description="The published form for the profession and country (and specialty / domain / pillar when a form is restricted to them), with what the "
+                        "profession and country rules require added. `source` is `default` when nothing is published.")
+def active_form_configuration(profession: str = Query(..., max_length=30), country: str | None = Query(None, min_length=2, max_length=2),
+                              specialty: str | None = Query(None, max_length=150), domain: str | None = Query(None, max_length=100),
+                              pillar: str | None = Query(None, max_length=100), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    return individual_form_runtime.active_form(db, profession=profession, country=country, specialty=specialty, domain=domain, pillar=pillar)
+
+
+@router.get("/applications/{application_id}/form-configuration", response_model=RuntimeFormResponse,
+            summary="The form version an application was filled with (Super Admin, or the applicant)",
+            description="As published, so a submitted or approved application can be shown exactly. The applicant does not get admin-only fields.")
+def application_form_configuration(application_id: UUID, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    app = svc.get_application(db, application_id)
+    is_admin = user.get("role") == "super_admin"
+    if not is_admin and str(app.user_id) != str(user.get("id")):
+        raise HTTPException(status_code=404, detail={"code": "APPLICATION_NOT_FOUND", "message": "Application not found"})
+    return individual_form_runtime.form_of_application(db, app, is_admin=is_admin)
 
 
 # ---------------------------------------------------------------- the physician's own application

@@ -78,7 +78,8 @@ def save_calendar_settings(payload: CalendarSyncSettingsUpdate, request: Request
                description="Enterprise Admin. Synchronization stops. Platform bookings are not cancelled and the events already in the external calendar are "
                            "not deleted.")
 def disconnect_calendar(request: Request, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
-    return calendar_sync.disconnect(db, _tenant(request, db, user, write=True))
+    tenant_id = _tenant(request, db, user, write=True)
+    return calendar_sync.disconnect(db, tenant_id, bookings.actor_from(db, user, extract_access_token(request)).id)
 
 
 @router.post("/resync", response_model=CalendarResyncResult, summary="Write every upcoming appointment and session to the calendar now",

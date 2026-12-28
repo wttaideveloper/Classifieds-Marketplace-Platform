@@ -6,10 +6,12 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.api.v1.endpoints.onboarding_form import router
+from app.core.dependencies import get_current_user
 
 
 app = FastAPI()
 app.include_router(router, prefix="/onboarding-forms")
+app.dependency_overrides[get_current_user] = lambda: {"id": "550e8400-e29b-41d4-a716-446655440099", "role": "super_admin"}
 client = TestClient(app)
 
 _FORM_ID = "550e8400-e29b-41d4-a716-446655440000"
@@ -218,3 +220,17 @@ def test_get_onboarding_form_not_found(mock_get_service):
     response = client.get(f"/onboarding-forms/{uuid4()}")
 
     assert response.status_code == 404
+
+
+@patch("app.api.v1.endpoints.onboarding_form.create_onboarding_form_service")
+def test_writing_needs_a_signed_in_super_admin(mock_create_service):
+    anonymous = FastAPI()
+    anonymous.include_router(router, prefix="/onboarding-forms")
+    other = TestClient(anonymous)
+
+    assert other.post("/onboarding-forms/", json=_CREATE_PAYLOAD).status_code == 401
+    assert other.put(f"/onboarding-forms/{_FORM_ID}/publish").status_code == 401
+    assert other.delete(f"/onboarding-forms/{_FORM_ID}").status_code == 401
+    anonymous.dependency_overrides[get_current_user] = lambda: {"id": _FORM_ID, "role": "admin"}
+    assert other.post("/onboarding-forms/", json=_CREATE_PAYLOAD).status_code == 403
+    mock_create_service.assert_not_called()

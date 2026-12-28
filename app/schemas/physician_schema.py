@@ -7,6 +7,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.individual_form_schema import CustomValueIn, CustomValueOut
+
 
 class ExtraField(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -112,6 +114,10 @@ class ApplicationDraft(BaseModel):
     identity_document_id: UUID | None = Field(None, description="kind=identity")
     personal_id_document_id: UUID | None = Field(None, description="kind=personal_id")
     certificate_document_id: UUID | None = Field(None, description="kind=certificate")
+    domain: str | None = Field(None, max_length=100, description="An option value of the form's domain field")
+    pillar: str | None = Field(None, max_length=100, description="An option value of the form's pillar field")
+    form_configuration_version_id: UUID | None = Field(None, description="version_id from GET /physicians/form-configuration/active")
+    custom_values: list[CustomValueIn] | None = Field(None, max_length=200, description="The answers to the form's custom fields. Replaces the saved set")
 
     @field_validator("linkedin_url")
     @classmethod
@@ -286,6 +292,11 @@ class ApplicationResponse(BaseModel):
     identity_document_id: UUID | None = None
     personal_id_document_id: UUID | None = None
     certificate_document_id: UUID | None = None
+    domain: str | None = None
+    pillar: str | None = None
+    form_configuration_id: UUID | None = None
+    form_configuration_version_id: UUID | None = Field(None, description="The onboarding form version the application was filled with")
+    custom_values: list[CustomValueOut] = Field(default_factory=list)
     documents: list[DocumentMeta] = Field(default_factory=list, description="The private documents attached to this application")
     verification_fee: VerificationFee | None = Field(None, description="What the applicant owes for the verification of this application (state not_required when the fee is off)")
     enterprise_id: UUID | None = Field(None, description="Set when approved: the physician's own (one-person) business")

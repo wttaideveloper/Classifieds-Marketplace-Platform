@@ -9,6 +9,7 @@ import pytest
 
 from app.core.config import settings
 from app.models.payment_model import Payment
+from app.models.onboarding_form_model import OnboardingForm, OnboardingFormVersion
 from app.models.physician_model import (
     PhysicianApplication, PhysicianApplicationEvent, PhysicianCountryRule, ProviderConsent, ProviderDocument, ProviderDocumentAccess, ProviderProfession,
     ProviderVerificationCharge, ProviderVerificationCheck,
@@ -56,7 +57,8 @@ def vw(world, monkeypatch, tmp_path):  # noqa: F811
     from app.api.v1.endpoints import physician as physician_endpoints
     from app.core.dependencies import get_current_user
 
-    for model in (PhysicianCountryRule, PhysicianApplication, PhysicianApplicationEvent, ProviderProfession, ProviderDocument, ProviderDocumentAccess, ProviderConsent,
+    for model in (OnboardingForm, OnboardingFormVersion,
+                  PhysicianCountryRule, PhysicianApplication, PhysicianApplicationEvent, ProviderProfession, ProviderDocument, ProviderDocumentAccess, ProviderConsent,
                   ProviderVerificationCheck, ProviderVerificationCharge):
         model.__table__.create(bind=world.db.get_bind(), checkfirst=True)
     monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))

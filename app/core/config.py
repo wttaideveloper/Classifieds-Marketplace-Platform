@@ -175,6 +175,7 @@ class Settings(BaseSettings):
     PROVIDER_CERTIFICATION_REQUIRED: bool = True            # professions without a licence (coach, trainer) must give a certification and its certificate
     # Applicant documents are uploaded to private, encrypted storage (POST /physicians/documents) and read through short-lived signed links.
     PROVIDER_DOCUMENT_MAX_MB: int = 10
+    PROVIDER_VIDEO_MAX_MB: int = 100                        # a video is read into memory to be checked and encrypted: keep this modest
     PROVIDER_DOCUMENT_URL_SECONDS: int = 300
     PROVIDER_ALLOW_PUBLIC_DOCUMENT_URLS: bool = False       # true only while a frontend still sends POST /uploads/ URLs (those files are publicly readable)
     # Encryption of ID numbers and documents (app/services/kyc_crypto.py). Production refuses to store them without a key.

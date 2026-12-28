@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.schemas.common_schema import PaginatedResponse
 
 OnboardingFormStatus = Literal["draft", "published", "inactive"]
+# responses also carry what individual (versioned) forms can be
+OnboardingFormAnyStatus = Literal["draft", "in_review", "published", "retired", "inactive", "archived"]
 OnboardingFormEntityType = Literal["enterprise"]
 OnboardingFormRegistrationType = Literal["enterprise", "individual"]
 OnboardingFieldType = Literal[
@@ -321,7 +323,7 @@ class OnboardingFormListItemResponse(BaseModel):
     id: UUID
     name: str
     description: str | None = None
-    entity_type: OnboardingFormEntityType
+    entity_type: Literal["enterprise", "individual"]
     enterprise_type: str | None = Field(
         None,
         description="Industry or vertical category for this form template.",
@@ -330,12 +332,18 @@ class OnboardingFormListItemResponse(BaseModel):
         None,
         description="Builder metadata: 'enterprise' or 'individual' registration flow.",
     )
-    status: OnboardingFormStatus
+    status: OnboardingFormAnyStatus
     sections_count: int = 0
     fields_count: int = 0
     assigned_count: int = 0
     created_at: datetime
     updated_at: datetime
+    # individual forms only
+    scope: str | None = None
+    lifecycle: str | None = None
+    is_active: bool | None = None
+    current_version: int | None = None
+    assignment: dict | None = None
 
 
 class OnboardingFormPaginatedResponse(PaginatedResponse[OnboardingFormListItemResponse]):
@@ -353,20 +361,25 @@ class OnboardingFormUpdateResponse(BaseModel):
 
 class OnboardingFormPublishResponse(BaseModel):
     id: UUID
-    status: OnboardingFormStatus
+    status: OnboardingFormAnyStatus
     published_at: datetime
+    version_id: UUID | None = None
+    version: int | None = None
+    is_active: bool | None = None
+    lifecycle: str | None = None
 
 
 class OnboardingFormUnpublishResponse(BaseModel):
     id: UUID
-    status: OnboardingFormStatus
+    status: OnboardingFormAnyStatus
     updated_at: datetime
+    is_active: bool | None = None
 
 
 class OnboardingFormDuplicateResponse(BaseModel):
     id: UUID
     name: str
-    status: OnboardingFormStatus
+    status: OnboardingFormAnyStatus
     sections_count: int
     fields_count: int
     created_at: datetime
@@ -374,5 +387,5 @@ class OnboardingFormDuplicateResponse(BaseModel):
 
 class OnboardingFormDeleteResponse(BaseModel):
     id: UUID
-    status: OnboardingFormStatus
+    status: OnboardingFormAnyStatus
     message: str

@@ -22,7 +22,7 @@ from app.core.config import settings
 from app.models.physician_model import (
     EDITABLE, PHYSICIAN_CATEGORY, PhysicianApplication, PhysicianApplicationEvent, PhysicianCountryRule, ProviderDocument,
 )
-from app.services import kyc_crypto, personal_id, provider_documents, provider_notifications, provider_portal_access, provider_professions, provider_verification, provider_verification_fee
+from app.services import individual_form_runtime, kyc_crypto, personal_id, provider_documents, provider_notifications, provider_portal_access, provider_professions, provider_verification, provider_verification_fee
 
 UPLOAD_PREFIX = "/api/v1/uploads/"
 REQUIRED = (("full_name", "Full name"), ("email", "Email"), ("phone", "Phone"), ("specialty", "Specialty"), ("qualification", "Qualification"),
@@ -212,6 +212,7 @@ def save_draft(db: Session, user: dict, body) -> PhysicianApplication:
     elif app.status not in EDITABLE:
         raise _err(409, "APPLICATION_NOT_EDITABLE", f"This application is {app.status} and cannot be edited")
     data = body.model_dump(exclude_unset=True)
+    form_data = {key: data.pop(key) for key in ("form_configuration_version_id", "custom_values") if key in data}
     if data.get("profession"):
         provider_professions.require_active(db, data["profession"])
     for field in ("license_document_url", "identity_document_url"):
@@ -254,6 +255,7 @@ def save_draft(db: Session, user: dict, body) -> PhysicianApplication:
     _set_personal_id(db, app, data, bool(country_before) and app.country != country_before)
     _check_licence_free(db, app)
     _check_id_free(db, app)
+    individual_form_runtime.save(db, app, form_data)                     # after profession, country and specialty: they decide the form
     if any(getattr(app, name) != before[name] for name in IDENTITY_EVIDENCE):
         app.identity_verified_at = None
     if any(getattr(app, name) != before[name] for name in CREDENTIAL_EVIDENCE):
@@ -265,7 +267,11 @@ def save_draft(db: Session, user: dict, body) -> PhysicianApplication:
 
 
 def missing_fields(db: Session, app: PhysicianApplication) -> list[dict]:
-    """Everything a submit would still refuse, as [{field, message}]."""
+    """Everything a submit would still refuse, as [{field, message}]: the platform's rules and then the published onboarding form's."""
+    return individual_form_runtime.apply_to_missing(db, app, _platform_missing(db, app))
+
+
+def _platform_missing(db: Session, app: PhysicianApplication) -> list[dict]:
     out: list[dict] = []
     if not app.country:
         return [{"field": "country", "message": "Choose the country you are registered in"}]
@@ -343,6 +349,7 @@ def submit(db: Session, user: dict, access_token: str | None = None) -> Physicia
     _check_licence_free(db, app)
     _check_id_free(db, app)
     provider_verification_fee.require_cleared(db, app, "submit")       # 402 until paid or waived; once paid it is never asked again, however often it is sent back
+    individual_form_runtime.finalize(db, app)                          # fixes the form version; answers to hidden fields are dropped
     before = app.status
     app.status, app.submitted_at, app.updated_at = "submitted", _now(), _now()
     _event(db, app, "submitted", user, from_status=before)
@@ -546,7 +553,9 @@ def view(db: Session, app: PhysicianApplication, *, history: bool = True) -> dic
     events = (db.query(PhysicianApplicationEvent).filter_by(application_id=app.id).order_by(PhysicianApplicationEvent.created_at).all() if history else [])
     hidden = ("personal_id_number_enc", "personal_id_hash", "personal_id_masked")
     columns = {c.name: getattr(app, c.name) for c in app.__table__.columns if c.name not in hidden}
-    ids = [value for value in (getattr(app, field) for field in DOCUMENT_FIELDS) if value]
+    form_id, form_version_id, custom_values, custom_documents = individual_form_runtime.answers(db, app)
+    ids = [value for value in (getattr(app, field) for field in DOCUMENT_FIELDS) if value] + [UUID(str(value)) for value in custom_documents]
     documents = [provider_documents.meta(row) for row in db.query(ProviderDocument).filter(ProviderDocument.id.in_(ids)).all()] if ids else []
-    return {**columns, "portal_access": app.portal_access, "personal_id_number_masked": app.personal_id_masked, "documents": documents, "profession_label": provider_professions.label(db, app.profession),
+    return {**columns, "form_configuration_id": form_id, "form_configuration_version_id": form_version_id, "custom_values": custom_values,
+            "portal_access": app.portal_access, "personal_id_number_masked": app.personal_id_masked, "documents": documents, "profession_label": provider_professions.label(db, app.profession),
             "identity_verified": app.identity_verified_at is not None, "credentials_verified": app.credentials_verified_at is not None, "verification_fee": provider_verification_fee.state(db, app), "can_edit": editable, "can_submit": editable and not missing, "missing": missing, "history": events}
