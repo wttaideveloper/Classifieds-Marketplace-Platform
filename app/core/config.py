@@ -197,6 +197,8 @@ class Settings(BaseSettings):
     PROVIDER_ONLINE_CHECK_MAX_SEARCHES: int = 5
     PROVIDER_CREDENTIAL_PROVIDER: Literal["none", "manual"] = "none"   # third-party credential verification: none = not connected, manual = a reviewer records the outcome
     PROVIDER_CONSENT_VERSION: str = "2026-12-draft"         # the wording of the applicant consent notice; bump it when legal changes the wording
+    PROVIDER_VERIFICATION_SANDBOX_ENABLED: bool = False     # test servers only: a vendor that checks nothing and returns a chosen status
+    PROVIDER_VERIFICATION_TIMEOUT_SECONDS: int = 120        # a vendor check still pending after this is recorded as "error"
     PROVIDER_DEEP_LINK_APPLICANT: str = "/provider/application"
     PROVIDER_DEEP_LINK_SUPER_ADMIN: str = "/admin/provider-applications/{application_id}"
     # Enterprise Admin access on approval: an organisation in the identity service with the provider as tenant_owner (app/services/provider_portal_access.py).
@@ -358,6 +360,7 @@ class Settings(BaseSettings):
     MEETING_JOIN_OPENS_MINUTES_BEFORE: int = 15
     MEETING_GENERATION_MAX_ATTEMPTS: int = 5
     MEETING_PROVIDER_TIMEOUT_SECONDS: int = 20
+    MEETING_CAPACITY_HOST_SEATS: int = 1                    # places of the meeting account kept for the host when comparing with a listing's capacity
     MEETING_JOBS_ENABLED: bool | None = None
     MEETING_JOBS_INTERVAL_SECONDS: int = 600
 

@@ -103,6 +103,17 @@ def test_the_enterprise_admin_connects_chooses_a_calendar_and_others_cannot(cal)
     assert cal.as_user(cal.people.admin).delete(f"{SYNC}/connection").json()["connected"] is False
 
 
+def test_a_google_calendar_approved_only_in_part_is_not_connected(cal):
+    cal.fake.required_scopes = ("https://www.googleapis.com/auth/calendar.events",)           # the fake account grants only "calendar"
+    started = cal.as_user(cal.people.admin).post(f"{SYNC}/connect/google").json()
+    state = parse_qs(urlparse(started["authorization_url"]).query)["state"][0]
+
+    back = cal.as_user(cal.people.admin).get(f"{SYNC}/oauth/callback/google", params={"code": "good", "state": state}, follow_redirects=False)
+
+    assert "calendar_connected=false" in back.headers["location"] and "reason=missing_permissions" in back.headers["location"]
+    assert cal.db.query(CalendarConnection).count() == 0
+
+
 # ---------------------------------------------------------------- sync
 
 def test_a_confirmed_appointment_is_written_moved_and_removed(cal):

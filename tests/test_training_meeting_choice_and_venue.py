@@ -13,7 +13,7 @@ from app.models.meeting_model import MeetingConnection, MeetingLink
 from app.models.training_model import Training
 from app.schemas.training_schema import LessonCreate
 from app.services import calendar_sync, meeting_service as ms, scheduling_sync, training_live_lessons, unified_calendar
-from app.services.meeting_providers.base import MeetingResult, Tokens
+from app.services.meeting_providers.base import Capabilities, MeetingResult, Tokens
 from app.services.service_booking_service import Actor
 from tests.test_calendar_meeting_fixes import a_training, meet, saved_lesson, unfold  # noqa: F401
 from tests.test_calendar_sync_and_invites import cal, connect  # noqa: F401
@@ -167,6 +167,45 @@ def test_a_lesson_unscheduled_and_scheduled_again_does_not_keep_the_deleted_link
     assert stored(two, training, lesson_id)["meeting_link"] is None
     put(two, training, lesson_id, lesson(is_draft=False))
     assert stored(two, training, lesson_id)["meeting_link"] == "https://google_meet.test/2" and meeting(two, lesson_id).manual_link is None
+
+
+# ---------------------------------------------------------------- the meeting account's capacity
+
+def too_small(two, training, capacity="250"):
+    """The training takes `capacity` people; the Zoom account holds 100. Google Meet reports nothing."""
+    two.providers["zoom"].capabilities = lambda tokens: Capabilities(participant_limit=100)
+    training.capacity = capacity
+    two.db.commit()
+
+
+def test_a_lesson_saves_but_gets_no_meeting_the_account_cannot_hold_until_it_has_its_own_limit(two):
+    training = course(two)
+    too_small(two, training)
+
+    lesson_id = add(two, training, lesson(meeting_provider="zoom"))
+
+    assert made(two) == {} and stored(two, training, lesson_id).get("meeting_link") is None
+    assert meeting(two, lesson_id).status == "failed" and "holds 100" in meeting(two, lesson_id).last_error
+    target = training_live_lessons.target(two.db, two.db.get(Training, training.id), lesson_id)
+    assert ms.target_state(two.db, target)["capacity"]["participants"] == 250
+    state = ms.save_settings(two.db, two.people.admin, target, {"participant_limit"}, None, None, None, 30)
+    assert state["participant_limit"] == 30 and state["capacity"]["status"] == "sufficient"
+    assert ms.generate(two.db, target, two.people.admin, force=True)["status"] == "created" and made(two) == {"zoom": ["create"]}
+
+
+def test_moving_a_lesson_to_a_too_small_account_saves_nothing(two):
+    training = course(two)
+    too_small(two, training)
+    lesson_id = add(two, training, lesson())                                      # Google Meet: unverified, so created
+
+    with pytest.raises(HTTPException) as refused:
+        put(two, training, lesson_id, lesson(title="Renamed", meeting_provider="zoom"))
+    two.db.rollback()
+
+    assert refused.value.status_code == 422 and refused.value.detail["code"] == "CAPACITY_EXCEEDS_PROVIDER_LIMIT"
+    item = stored(two, training, lesson_id)
+    assert item["title"] == "Breathing class" and item["meeting_link"] == "https://google_meet.test/1"
+    assert made(two) == {"google_meet": ["create"]}
 
 
 # ---------------------------------------------------------------- venue lessons

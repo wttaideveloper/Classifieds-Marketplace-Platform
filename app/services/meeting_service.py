@@ -20,14 +20,15 @@ from typing import Callable
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import text
+from sqlalchemy import func, or_, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.meeting_model import MeetingAudit, MeetingConnection, MeetingLink, MeetingMerchantSettings, MeetingProviderSetting
-from app.services import meeting_crypto
+from app.services import meeting_capacity, meeting_crypto
 from app.services.meeting_providers import PROVIDER_KEYS, get_provider
-from app.services.meeting_providers.base import MeetingSpec, ProviderAuthError, ProviderError, Tokens
+from app.services.meeting_providers.base import MeetingSpec, ProviderAuthError, ProviderError, ProviderPermissionError, Tokens
 
 logger = logging.getLogger(__name__)
 
@@ -185,14 +186,20 @@ def finish_connect(db: Session, key: str, code: str | None, state: str | None, e
     except Exception:
         logger.exception("meeting provider %s code exchange failed", key)
         return {"ok": False, "provider": key, "reason": "provider_error"}
+    if _missing_scopes(provider, tokens.scope):                  # approved only in part: say so now, not when a meeting is needed
+        audit(db, "connect_refused", tenant_id=tenant_id, provider=key, actor_id=user_id, details={"reason": "missing_permissions"})
+        db.commit()
+        return {"ok": False, "provider": key, "reason": "missing_permissions"}
     conn = _connection(db, tenant_id, key) or MeetingConnection(tenant_id=tenant_id, provider=key)
     conn.status, conn.last_error = "connected", None
     conn.account_id, conn.account_email, conn.account_name = account.account_id, account.email, account.name
     conn.access_token, conn.refresh_token = meeting_crypto.encrypt(tokens.access_token), meeting_crypto.encrypt(tokens.refresh_token)
     conn.token_expires_at, conn.scope, conn.connected_by, conn.connected_at = tokens.expires_at, tokens.scope, user_id, _now()
     db.add(conn)
+    conn.capabilities, conn.capabilities_checked_at = None, None
     audit(db, "connected", tenant_id=tenant_id, provider=key, actor_id=user_id, details={"account": account.email})
     db.commit()
+    refresh_capabilities(db, conn)
     return {"ok": True, "provider": key, "reason": None}
 
 
@@ -252,6 +259,11 @@ def _mark_reconnect(db: Session, conn: MeetingConnection, message: str | None = 
                   {"provider": conn.provider})
 
 
+def _missing_scopes(provider, granted: str | None) -> list[str]:
+    read = getattr(provider, "missing_scopes", None)
+    return read(granted) if read is not None else []
+
+
 def _usable_tokens(db: Session, conn: MeetingConnection) -> Tokens:
     """Valid access for a call. Refreshes a token that is about to expire. Raises ProviderAuthError when the merchant must reconnect."""
     if conn.status != "connected":
@@ -260,6 +272,11 @@ def _usable_tokens(db: Session, conn: MeetingConnection) -> Tokens:
     if tokens is None:
         _mark_reconnect(db, conn)
         raise ProviderAuthError()
+    provider = get_provider(conn.provider)
+    if conn.scope and _missing_scopes(provider, conn.scope):
+        message = getattr(provider, "permission_message", "Reconnect it and allow every permission")
+        _mark_reconnect(db, conn, message)
+        raise ProviderPermissionError(message)
     if tokens.access_token and (tokens.expires_at is None or tokens.expires_at - _now() > _REFRESH_MARGIN):
         return tokens
     if not tokens.refresh_token:
@@ -275,6 +292,89 @@ def _usable_tokens(db: Session, conn: MeetingConnection) -> Tokens:
         conn.refresh_token = meeting_crypto.encrypt(fresh.refresh_token)
     db.commit()
     return Tokens(access_token=fresh.access_token, refresh_token=fresh.refresh_token or tokens.refresh_token, expires_at=fresh.expires_at, scope=conn.scope)
+
+
+# ---------------------------------------------------------------- what a connected account can hold
+
+def refresh_capabilities(db: Session, conn: MeetingConnection) -> str | None:
+    """Read the account's limits from the provider and keep them. Returns why it could not, or None. A failure keeps the last answer and
+    never asks the merchant to reconnect: the usual cause is that the platform's app has no permission to read account settings."""
+    read = getattr(get_provider(conn.provider), "capabilities", None)
+    if read is None:
+        return None
+    try:
+        found = read(_usable_tokens(db, conn))
+    except Exception as exc:
+        message = getattr(exc, "message", None) or "The provider did not report its limits"
+        logger.warning("could not read %s capabilities of %s: %s", conn.provider, conn.tenant_id, type(exc).__name__)
+        conn.capabilities = {**(conn.capabilities or {}), "error": message[:255]}
+        db.commit()
+        return message
+    if found is not None:
+        conn.capabilities = {"participant_limit": found.participant_limit, "webinar_supported": found.webinar_supported, "webinar_limit": found.webinar_limit}
+        conn.capabilities_checked_at = _now()
+        db.commit()
+    return None
+
+
+def _capacity_now(db: Session, conn, head_count: int | None, *, person: bool) -> dict:
+    """The verdict that decides whether a meeting may be created: with a recent answer from the provider, re-read before refusing."""
+    checked = getattr(conn, "capabilities_checked_at", None)
+    if head_count is not None and (checked is None or _now() - checked > timedelta(hours=24)):
+        refresh_capabilities(db, conn)
+        checked = getattr(conn, "capabilities_checked_at", None)
+    result = meeting_capacity.verdict(head_count, getattr(conn, "capabilities", None))
+    if result["status"] == "insufficient" and (person or checked is None or _now() - checked > timedelta(hours=1)):
+        refresh_capabilities(db, conn)                                  # they may just have upgraded
+        result = meeting_capacity.verdict(head_count, getattr(conn, "capabilities", None))
+    return result
+
+
+def _too_small(key: str, result: dict) -> HTTPException:
+    return HTTPException(status_code=422, detail={"code": "CAPACITY_EXCEEDS_PROVIDER_LIMIT", "message": meeting_capacity.message(LABELS[key], result), "provider": key,
+                                                  "participants": result["participants"], "required_seats": result["required_seats"], "provider_limit": result["provider_limit"]})
+
+
+def require_capacity(db: Session, tenant_id, key: str, head_count: int | None) -> None:
+    """422 when the business's account is known to be too small. Called before an existing meeting is replaced."""
+    conn = _connection(db, tenant_id, key)
+    if conn is not None:
+        result = _capacity_now(db, conn, head_count, person=True)
+        if result["status"] == "insufficient":
+            raise _too_small(key, result)
+
+
+def capabilities(db: Session, tenant_id, key: str, *, refresh: bool = False) -> dict:
+    _check_provider_key(key)
+    conn = _connection(db, tenant_id, key)
+    if conn is not None and conn.status == "connected" and (refresh or conn.capabilities_checked_at is None):
+        refresh_capabilities(db, conn)
+    found = (conn.capabilities if conn is not None else None) or {}
+    return {"provider": key, "connection_status": "not_connected" if conn is None else conn.status, "meeting_types": ["meeting"],
+            "participant_limit": found.get("participant_limit"), "limit_source": "provider" if found.get("participant_limit") else "unknown",
+            "webinar": {"supported": found.get("webinar_supported"), "participant_limit": found.get("webinar_limit"), "creation_available": False},
+            "host_seats": settings.MEETING_CAPACITY_HOST_SEATS, "checked_at": _aware(conn.capabilities_checked_at) if conn is not None else None,
+            "last_error": found.get("error")}
+
+
+def test_connection(db: Session, user: dict, tenant_id, key: str) -> dict:
+    _check_provider_key(key)
+    conn = _connection(db, tenant_id, key)
+    if conn is None:
+        raise _err(409, f"Connect {LABELS[key]} first")
+    code = message = None
+    try:
+        get_provider(key).check(_usable_tokens(db, conn))
+    except ProviderAuthError as exc:
+        _mark_reconnect(db, conn, exc.message)
+        code, message = exc.code, exc.message
+    except ProviderError as exc:
+        code, message = exc.code, exc.message
+    audit(db, "connection_tested", tenant_id=tenant_id, provider=key, actor_id=_uuid(user.get("id")), details={"ok": code is None, "code": code})
+    db.commit()
+    if code is None:
+        refresh_capabilities(db, conn)
+    return {"provider": key, "ok": code is None, "connection_status": conn.status, "error_code": code, "message": message, "checked_at": _aware(_now())}
 
 
 # ---------------------------------------------------------------- targets: what can have a meeting
@@ -297,6 +397,7 @@ class Target:
     notify_target: dict = field(default_factory=dict)  # {"event_id": ..} or {"training_id": ..}
     label: str = "meeting"
     not_virtual_message: str = "An in-person event has no meeting"
+    audience: Callable[[], int | None] = lambda: None     # how many people the listing takes; None = not limited
 
     def spec(self) -> MeetingSpec:
         start = self.start()
@@ -331,7 +432,8 @@ def event_target(event) -> Target:
 
     return Target(kind=KIND_EVENT, owner=event, resource_id=event.id, scope="", tenant_id=event_tenant(event), title=event.title or "Event", description=event.description,
                   start=lambda: _utc(event.start_date, event), end=lambda: _utc(event.end_date, event), virtual=event.delivery_mode in VIRTUAL_MODES,
-                  eligible=event.status == "published", stored_link=lambda: _real_link(event.meeting_link), store=store, notify_target={"event_id": event.id}, label="event")
+                  eligible=event.status == "published", stored_link=lambda: _real_link(event.meeting_link), store=store, notify_target={"event_id": event.id}, label="event",
+                  audience=lambda: meeting_capacity.event_participants(event))
 
 
 def _find_session(event, session_id: str) -> dict | None:
@@ -369,7 +471,7 @@ def event_session_target(event, session_id: str) -> Target:
     return Target(kind=KIND_EVENT_SESSION, owner=event, resource_id=event.id, scope=str(session_id), tenant_id=event_tenant(event), title=session.get("title") or event.title or "Session",
                   description=session.get("description"), start=lambda: _session_clock(event, current(), "start"), end=lambda: _session_clock(event, current(), "end"),
                   virtual=event.delivery_mode in VIRTUAL_MODES, eligible=event.status == "published", stored_link=lambda: _real_link(current().get("meeting_link")), store=store,
-                  notify_target={"event_id": event.id}, label="session")
+                  notify_target={"event_id": event.id}, label="session", audience=lambda: meeting_capacity.event_participants(event))
 
 
 def training_tenant(training) -> UUID | None:
@@ -394,7 +496,8 @@ def training_session_target(training, live) -> Target:
 
     return Target(kind=KIND_TRAINING_SESSION, owner=live, resource_id=live.id, scope="", tenant_id=training_tenant(training), title=live.title or training.title or "Live session",
                   description=live.description, start=start, end=end, virtual=True, eligible=training.status == "published", stored_link=lambda: _real_link(live.meeting_link),
-                  store=store, notify_target={"training_id": training.id}, label="live session", not_virtual_message="A live session is always virtual")
+                  store=store, notify_target={"training_id": training.id}, label="live session", not_virtual_message="A live session is always virtual",
+                  audience=lambda: meeting_capacity.positive(training.capacity))
 
 
 def _row(db: Session, t: Target, create: bool = True) -> MeetingLink | None:
@@ -403,8 +506,13 @@ def _row(db: Session, t: Target, create: bool = True) -> MeetingLink | None:
         if t.tenant_id is None:
             raise _err(409, "This listing has no business, so it cannot have a meeting")
         row = MeetingLink(tenant_id=t.tenant_id, resource_type=t.kind, resource_id=t.resource_id, scope=t.scope, auto_generate=None, status="none")
-        db.add(row)
-        db.flush()
+        try:
+            with db.begin_nested():
+                db.add(row)
+        except IntegrityError:                                  # another request made it a moment ago
+            row = db.query(MeetingLink).filter(MeetingLink.resource_type == t.kind, MeetingLink.resource_id == t.resource_id, MeetingLink.scope == t.scope).first()
+            if row is None:
+                raise
     return row
 
 
@@ -447,7 +555,11 @@ def target_state(db: Session, t: Target) -> dict:
         link, source = t.stored_link(), "manual"
     provider = (row.provider if row else None) or (prefs.default_provider if prefs else None)
     conn = _connection(db, t.tenant_id, provider) if provider and t.tenant_id else None
+    head_count = meeting_capacity.participants(t, row)
+    capacity = (meeting_capacity.verdict(head_count, getattr(conn, "capabilities", None)) if conn is not None and conn.status == "connected"
+                else meeting_capacity.not_checked(head_count))
     return {
+        "capacity": capacity, "in_progress": _being_created(row), "participant_limit": row.participant_limit if row else None,
         "kind": t.kind, "resource_id": str(t.resource_id), "session_id": t.scope or None, "title": t.title, "virtual": t.virtual,
         "provider": provider, "provider_label": LABELS.get(provider), "auto_generate": _auto(row, prefs),
         "connection_status": "not_connected" if conn is None else conn.status, "manual_link": row.manual_link if row else None,
@@ -474,20 +586,34 @@ def require_usable(db: Session, tenant_id, key: str) -> None:
         raise _err(409, f"Connect {LABELS[key]} first" if conn is None else f"Reconnect {LABELS[key]} first")
 
 
-def save_settings(db: Session, user: dict, t: Target, fields_set: set, provider, auto_generate, manual_link) -> dict:
+def save_settings(db: Session, user: dict, t: Target, fields_set: set, provider, auto_generate, manual_link, participant_limit: int | None = None) -> dict:
     if not t.virtual:
         raise _err(422, f"{t.not_virtual_message}. Set its delivery mode to online or hybrid first" if t.kind != KIND_TRAINING_SESSION else t.not_virtual_message)
     row = _row(db, t)
     _adopt(row, t)
     actor = _uuid(user.get("id"))
     replace = False
+    if "participant_limit" in fields_set and participant_limit is not None:
+        parent = t.audience()
+        if t.kind not in meeting_capacity.SESSION_KINDS:
+            raise HTTPException(422, {"code": "INVALID_PARTICIPANT_LIMIT", "message": "Only one session of an event or training has its own limit. Change the capacity instead"})
+        if parent and participant_limit > parent:
+            raise HTTPException(422, {"code": "INVALID_PARTICIPANT_LIMIT", "message": f"A session cannot take more than the {parent} of its {t.kind.split('_')[0]}"})
     if "provider" in fields_set:
         if provider is not None:
             _check_provider_key(provider)
             replace = bool(row.external_id) and provider != made_by(db, row)     # another provider: its meeting takes the old one's place
             if replace:
                 require_usable(db, t.tenant_id, provider)                        # before anything changes: never left with no meeting
+                head_count = meeting_capacity.participants(t, row)
+                if "participant_limit" in fields_set:
+                    head_count = participant_limit or t.audience()
+                require_capacity(db, t.tenant_id, provider, head_count)
+        if provider != row.provider:
+            row.create_uncertain, row.create_key = False, None                   # the doubt was about the other provider's account
         row.provider = provider
+    if "participant_limit" in fields_set:
+        row.participant_limit = participant_limit
     if "auto_generate" in fields_set and auto_generate is not None:
         row.auto_generate = bool(auto_generate)
     changed_link = False
@@ -499,7 +625,7 @@ def save_settings(db: Session, user: dict, t: Target, fields_set: set, provider,
         row.manual_link = new
     _apply(row, t, row.provider if "provider" in fields_set else None)
     audit(db, "link_settings_changed", tenant_id=t.tenant_id, provider=row.provider, actor_id=actor, resource_type=t.kind, resource_id=t.resource_id,
-          details={"auto_generate": row.auto_generate, "manual_link": bool(row.manual_link), "session": t.scope or None})
+          details={"auto_generate": row.auto_generate, "manual_link": bool(row.manual_link), "session": t.scope or None, "participant_limit": row.participant_limit})
     db.commit()
     if changed_link:
         _dispatch(_notify_participants, t.kind, t.notify_target, "meeting_link_changed", "The meeting link changed", f"The meeting link for {t.title} was updated. Open it to see the new link.")
@@ -510,18 +636,65 @@ def save_settings(db: Session, user: dict, t: Target, fields_set: set, provider,
     return target_state(db, t)
 
 
-def _record_failure(db: Session, row: MeetingLink, exc: ProviderError, actor_id, title: str | None) -> None:
-    row.status, row.attempts, row.last_error = "failed", (row.attempts or 0) + 1, exc.message[:500]
+def _claim_lease() -> timedelta:
+    """How long one request may take to create a meeting before another may assume it died."""
+    return timedelta(seconds=settings.MEETING_PROVIDER_TIMEOUT_SECONDS * 10)
+
+
+def _being_created(row) -> bool:
+    return bool(row is not None and row.claimed_at is not None and not row.external_id and row.claimed_at > _now() - _claim_lease())
+
+
+def _claim(db: Session, row: MeetingLink) -> bool:
+    """Make this request the only one creating the row's meeting. One atomic UPDATE, committed before the provider is called; it also saves
+    the key that makes a repeated create safe."""
+    now = _now()
+    db.flush()
+    got = (db.query(MeetingLink)
+           .filter(MeetingLink.id == row.id, MeetingLink.external_id.is_(None), or_(MeetingLink.claimed_at.is_(None), MeetingLink.claimed_at < now - _claim_lease()))
+           .update({MeetingLink.claimed_at: now, MeetingLink.create_key: func.coalesce(MeetingLink.create_key, uuid4().hex)}, synchronize_session=False))
+    db.commit()
+    db.refresh(row)
+    return got == 1
+
+
+def _failure_recipients(db: Session, row: MeetingLink, actor_id) -> list:
+    recipients = [actor_id] if actor_id else []
+    conn = _connection(db, row.tenant_id, row.provider) if row.provider else None
+    if conn and conn.connected_by:
+        recipients.append(conn.connected_by)
+    return list(dict.fromkeys(recipients))
+
+
+def _block(db: Session, row: MeetingLink, key: str, result: dict, actor_id, title: str | None) -> None:
+    """The account is too small. Recorded like a failure but not counted as an attempt, so it is created once the numbers allow it."""
+    reason = meeting_capacity.message(LABELS[key], result)[:500]
+    first = row.status != "failed" or row.last_error != reason
+    row.provider, row.status, row.last_error, row.updated_at = key, "failed", reason, _now()
+    if first:
+        audit(db, "generation_blocked", tenant_id=row.tenant_id, provider=key, actor_id=actor_id, resource_type=row.resource_type, resource_id=row.resource_id,
+              details={**result, "session": row.scope or None})
+    db.commit()
+    if first:
+        _dispatch(_notify_users, _failure_recipients(db, row, actor_id), "meeting_link_failed", "Meeting link not created", f"{title or 'Your listing'}: {reason}",
+                  {"resource_type": row.resource_type, "resource_id": str(row.resource_id), "session_id": row.scope or None, "provider": key})
+
+
+def _record_failure(db: Session, row: MeetingLink, exc: ProviderError, actor_id, title: str | None, *, uncertain: bool = False) -> None:
+    reason = exc.message
+    if uncertain:
+        label = LABELS.get(row.provider, "meeting")
+        reason = f"{reason}. It may still have been created: check your {label} account and delete any extra meeting before pressing Retry"
+    if exc.code == "meeting_key_used":
+        row.create_key = None
+    row.claimed_at, row.create_uncertain = None, uncertain
+    row.status, row.attempts, row.last_error = "failed", (row.attempts or 0) + 1, reason[:500]
     audit(db, "generation_failed", tenant_id=row.tenant_id, provider=row.provider, actor_id=actor_id, resource_type=row.resource_type, resource_id=row.resource_id,
           details={"code": exc.code, "attempt": row.attempts, "session": row.scope or None})
     db.commit()
     exhausted = row.attempts >= settings.MEETING_GENERATION_MAX_ATTEMPTS
-    if row.attempts == 1 or exhausted:
-        recipients = [actor_id] if actor_id else []
-        conn = _connection(db, row.tenant_id, row.provider) if row.provider else None
-        if conn and conn.connected_by:
-            recipients.append(conn.connected_by)
-        _dispatch(_notify_users, list(dict.fromkeys(recipients)), "meeting_link_failed", "Meeting link not created",
+    if row.attempts == 1 or exhausted or uncertain:
+        _dispatch(_notify_users, _failure_recipients(db, row, actor_id), "meeting_link_failed", "Meeting link not created",
                   f"The {LABELS.get(row.provider, 'meeting')} link for {title or 'your listing'} could not be created. Open it to retry, or paste a link by hand.",
                   {"resource_type": row.resource_type, "resource_id": str(row.resource_id), "session_id": row.scope or None, "provider": row.provider})
 
@@ -529,7 +702,9 @@ def _record_failure(db: Session, row: MeetingLink, exc: ProviderError, actor_id,
 def generate(db: Session, t: Target, actor: dict | None = None, *, force: bool = False, background: bool = False) -> dict:
     """Create the meeting at the provider and put its link on the listing. Never raises for a provider problem: it records the failure.
 
-    force=True is the merchant pressing Generate / Retry: it ignores the automatic switch and the attempt limit."""
+    force=True is the merchant pressing Generate / Retry: it ignores the automatic switch and the attempt limit.
+    It never makes a second meeting: one request at a time claims the row, and after an unclear answer from a provider that cannot repeat a
+    create safely, only a person may try again. An account known to be too small for the listing creates nothing (422 when a person asked)."""
     if not t.virtual:
         raise _err(422, t.not_virtual_message)
     row = _row(db, t)
@@ -561,23 +736,52 @@ def generate(db: Session, t: Target, actor: dict | None = None, *, force: bool =
         return target_state(db, t)
     if background and (row.attempts or 0) >= settings.MEETING_GENERATION_MAX_ATTEMPTS:
         return target_state(db, t)
+    person = force and not background
+    if (row.create_uncertain and not person) or _being_created(row):
+        return target_state(db, t)
     spec = t.spec()
     provider = get_provider(key)
-    result = None
-    for attempt in range(2):                                           # one immediate retry for a passing network or provider hiccup
-        try:
-            result = provider.create(_usable_tokens(db, conn), spec)
-            break
-        except ProviderAuthError as exc:
-            _record_failure(db, row, exc, actor_id, t.title)
-            return target_state(db, t)
-        except ProviderError as exc:
-            if not exc.retryable or attempt == 1:
-                _record_failure(db, row, exc, actor_id, t.title)
-                return target_state(db, t)
-            time.sleep(0.2)
-    row.status, row.external_id, row.join_url, row.passcode, row.dial_in = "created", result.external_id, result.join_url, result.passcode, result.dial_in
+    idempotent = getattr(provider, "idempotent_create", False)
+    verdict = _capacity_now(db, conn, meeting_capacity.participants(t, row), person=person)
+    if verdict["status"] == "insufficient":
+        _block(db, row, key, verdict, actor_id, t.title)
+        if person:
+            raise _too_small(key, verdict)
+        return target_state(db, t)
+    if row.claimed_at is not None and not idempotent and not person:       # an attempt that never finished: it may have made the meeting
+        _record_failure(db, row, ProviderError("The last attempt to create this meeting did not finish"), actor_id, t.title, uncertain=True)
+        return target_state(db, t)
+    retrying = row.create_key is not None
+    if not _claim(db, row):
+        return target_state(db, t)                                        # someone else is creating it, or just did
+    spec.request_id, spec.retrying = row.create_key, retrying
+    meeting = None
+    try:
+        for attempt in range(2):                                          # one immediate retry for a passing network or provider hiccup
+            sent = False
+            try:
+                tokens = _usable_tokens(db, conn)
+                sent = True
+                meeting = provider.create(tokens, spec)
+                break
+            except ProviderError as exc:
+                uncertain = sent and exc.ambiguous and not idempotent
+                if uncertain or not exc.retryable or attempt == 1:
+                    _record_failure(db, row, exc, actor_id, t.title, uncertain=uncertain)
+                    if isinstance(exc, ProviderPermissionError):
+                        _mark_reconnect(db, conn, exc.message)
+                    return target_state(db, t)
+                spec.retrying = True
+                time.sleep(0.2)
+    except Exception:
+        row_id = row.id
+        db.rollback()
+        db.query(MeetingLink).filter(MeetingLink.id == row_id).update({MeetingLink.claimed_at: None}, synchronize_session=False)
+        db.commit()
+        raise
+    row.status, row.external_id, row.join_url, row.passcode, row.dial_in = "created", meeting.external_id, meeting.join_url, meeting.passcode, meeting.dial_in
     row.connection_id, row.attempts, row.last_error, row.generated_at = conn.id, 0, None, _now()
+    row.claimed_at, row.create_key, row.create_uncertain = None, None, False
     _apply(row, t, key)
     audit(db, "link_generated", tenant_id=t.tenant_id, provider=key, actor_id=actor_id, resource_type=t.kind, resource_id=t.resource_id, details={"session": t.scope or None})
     db.commit()
@@ -643,6 +847,7 @@ def remove_generated_row(db: Session, row: MeetingLink, actor: dict | None = Non
         except (ProviderError, HTTPException) as exc:
             logger.warning("could not delete the %s meeting of %s %s: %s", row.provider, row.resource_type, row.resource_id, getattr(exc, "message", None) or exc)
     row.status, row.external_id, row.join_url, row.passcode, row.dial_in, row.attempts, row.last_error = "none", None, None, None, None, 0, None
+    row.claimed_at, row.create_key, row.create_uncertain = None, None, False
     if target is not None:
         _apply(row, target)
     audit(db, f"meeting_{reason}", tenant_id=row.tenant_id, provider=row.provider, actor_id=_uuid((actor or {}).get("id")), resource_type=row.resource_type,
@@ -1025,7 +1230,8 @@ def retry_failed(db: Session) -> dict:
     """Generate again for links that failed, up to MEETING_GENERATION_MAX_ATTEMPTS. Safe to run twice."""
     done = {"retried": 0, "created": 0}
     rows = (db.query(MeetingLink).filter(MeetingLink.status == "failed", MeetingLink.attempts < settings.MEETING_GENERATION_MAX_ATTEMPTS,
-                                         MeetingLink.manual_link.is_(None), MeetingLink.updated_at < _now() - timedelta(minutes=5))
+                                         MeetingLink.manual_link.is_(None), MeetingLink.updated_at < _now() - timedelta(minutes=5),
+                                         or_(MeetingLink.create_uncertain.is_(None), MeetingLink.create_uncertain.is_(False)))
             .order_by(MeetingLink.updated_at).limit(50).all())
     for row in rows:
         target = _target_for_row(db, row)

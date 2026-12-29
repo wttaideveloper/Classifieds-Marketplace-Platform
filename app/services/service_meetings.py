@@ -25,6 +25,7 @@ from datetime import datetime
 
 from sqlalchemy.orm import Session
 
+from app.services import meeting_capacity
 from app.services import meeting_service as ms
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,11 @@ def _shared(service) -> bool:
         return int(service.max_participants or 1) > 1
     except (TypeError, ValueError):
         return False
+
+
+def _places(service) -> int:
+    """Seats of one time slot: every booking that shares the slot's meeting fits inside this."""
+    return meeting_capacity.positive(service.max_participants) or 1
 
 
 def _tenant(db: Session, service):
@@ -68,7 +74,7 @@ def service_target(db: Session, service) -> ms.Target:
     return ms.Target(kind=KIND_SERVICE, owner=service, resource_id=service.id, scope="", tenant_id=_tenant(db, service), title=service.service_name or "Service",
                      description=None, start=lambda: None, end=lambda: None, virtual=_virtual_service(service), eligible=False,
                      stored_link=lambda: ms._real_link(service.meeting_url), store=store, notify_target={}, label="service",
-                     not_virtual_message="An in-person service has no meeting")
+                     not_virtual_message="An in-person service has no meeting", audience=lambda: _places(service))
 
 
 def booking_target(db: Session, booking) -> ms.Target:
@@ -79,7 +85,7 @@ def booking_target(db: Session, booking) -> ms.Target:
                      scope=_slot_scope(booking.starts_at) if shared else "", tenant_id=booking.tenant_id or _tenant(db, service), title=title,
                      description=None, start=lambda: booking.starts_at, end=lambda: booking.ends_at, virtual=booking.delivery_mode in VIRTUAL,
                      eligible=booking.status in ACTIVE, stored_link=lambda: None, store=lambda link, provider: None, notify_target={}, label="appointment",
-                     not_virtual_message="An in-person appointment has no meeting")
+                     not_virtual_message="An in-person appointment has no meeting", audience=lambda: _places(service))
 
 
 def _settings_row(db: Session, service):
@@ -122,12 +128,17 @@ def staff_state(db: Session, booking) -> dict:
     if booking.delivery_mode not in VIRTUAL:
         return {"booking_id": str(booking.id), "virtual": False, "status": "not_applicable", "link_source": "none", "meeting_link": None, "provider": None,
                 "provider_label": None, "passcode": None, "dial_in": None, "instructions": None, "auto_generate": False, "shared_with_slot": False,
-                "connection_status": None, "last_error": None, "attempts": 0, "needs_attention": False, "generated_at": None, "manual_fallback": None}
+                "connection_status": None, "last_error": None, "attempts": 0, "needs_attention": False, "generated_at": None, "manual_fallback": None,
+                "capacity": None, "in_progress": False}
     state = resolve(db, booking)
     provider, auto = _choice(db, service)
     tenant = _tenant(db, service)
     conn = ms._connection(db, tenant, provider) if provider and tenant else None
-    return {"booking_id": str(booking.id), "virtual": True, "status": state["status"], "link_source": state["source"], "meeting_link": state["url"],
+    places = _places(service)
+    capacity = (meeting_capacity.verdict(places, getattr(conn, "capabilities", None)) if conn is not None and conn.status == "connected"
+                else meeting_capacity.not_checked(places))
+    return {"capacity": capacity, "in_progress": ms._being_created(ms._row(db, booking_target(db, booking), create=False)),
+            "booking_id": str(booking.id), "virtual": True, "status": state["status"], "link_source": state["source"], "meeting_link": state["url"],
             "provider": state["provider"], "provider_label": ms.LABELS.get(state["provider"]) or state["provider"], "passcode": state["passcode"],
             "dial_in": state["dial_in"], "instructions": state["instructions"], "auto_generate": auto, "shared_with_slot": _shared(service),
             "connection_status": "not_connected" if provider and conn is None else (conn.status if conn else None), "last_error": state["last_error"],

@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.common_schema import AvailabilityScheduleEntry
+from app.schemas.meeting_schema import CapacityCheck
 from app.schemas.service_schema import BlockedPeriod, CancellationRules, DeliveryMode
 
 BookingStatus = Literal["pending", "confirmed", "in_progress", "completed", "cancellation_requested", "cancelled", "no_show", "expired"]
@@ -348,3 +349,5 @@ class ServiceBookingMeeting(BaseModel):
     needs_attention: bool = Field(..., description="Generation failed: show \"Meeting link not created\" with Retry, or ask for a pasted link")
     generated_at: datetime | None = None
     manual_fallback: str | None = Field(None, description="The Service's pasted link, used whenever there is no generated meeting")
+    capacity: CapacityCheck | None = Field(None, description="Whether the connected account can hold a full slot; null for an in-person appointment")
+    in_progress: bool = False

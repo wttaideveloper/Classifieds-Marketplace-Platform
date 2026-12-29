@@ -6,6 +6,45 @@ from pydantic import BaseModel, ConfigDict, Field
 ProviderKey = Literal["zoom", "google_meet", "teams"]
 
 
+class CapacityCheck(BaseModel):
+    """Whether the connected account can hold the listing. Only `insufficient` stops a meeting being created."""
+    status: Literal["sufficient", "insufficient", "unverified", "no_listing_limit", "not_checked"] = Field(
+        ..., description="unverified = the provider did not report a limit (show 'capacity could not be verified', not 'unlimited'). no_listing_limit = the listing has "
+                         "no capacity. not_checked = no provider chosen or connected.")
+    participants: int | None = Field(None, description="The listing's head count (session limit, else capacity; places per slot for a service)")
+    required_seats: int | None = Field(None, description="participants plus the host's seats")
+    provider_limit: int | None = None
+    limit_source: Literal["provider", "unknown"]
+    meeting_type: Literal["meeting", "webinar"] = "meeting"
+
+
+class WebinarCapability(BaseModel):
+    supported: bool | None = Field(None, description="null = the provider did not say")
+    participant_limit: int | None = None
+    creation_available: bool = Field(False, description="false: the platform does not create webinars yet")
+
+
+class ProviderCapabilities(BaseModel):
+    provider: ProviderKey
+    connection_status: Literal["not_connected", "connected", "reconnect_needed"]
+    meeting_types: list[str]
+    participant_limit: int | None = None
+    limit_source: Literal["provider", "unknown"]
+    webinar: WebinarCapability
+    host_seats: int
+    checked_at: datetime | None = Field(None, description="When the provider last reported its limits")
+    last_error: str | None = None
+
+
+class ConnectionTestResult(BaseModel):
+    provider: ProviderKey
+    ok: bool
+    connection_status: Literal["not_connected", "connected", "reconnect_needed"]
+    error_code: str | None = None
+    message: str | None = None
+    checked_at: datetime
+
+
 class PlatformProvider(BaseModel):
     provider: ProviderKey
     label: str
@@ -71,6 +110,11 @@ class EventMeetingUpdate(BaseModel):
     manual_link: str | None = Field(None, max_length=2000, description="A pasted link (https://...). It takes priority over a generated one. null or empty removes it.")
 
 
+class SessionMeetingUpdate(EventMeetingUpdate):
+    participant_limit: int | None = Field(None, ge=1, le=100000, description="This session's own head count, at most the event's or training's capacity. null = use that capacity. "
+                                                                             "It decides whether the meeting account is big enough; it does not limit registration.")
+
+
 class EventMeeting(BaseModel):
     event_id: str
     virtual: bool = Field(..., description="false for an in-person event: show no meeting settings.")
@@ -88,6 +132,8 @@ class EventMeeting(BaseModel):
     attempts: int = 0
     needs_attention: bool = False
     generated_at: datetime | None = None
+    capacity: CapacityCheck | None = None
+    in_progress: bool = Field(False, description="The meeting is being created by another request: refresh shortly")
 
 
 class SessionMeeting(BaseModel):
@@ -111,6 +157,9 @@ class SessionMeeting(BaseModel):
     attempts: int = 0
     needs_attention: bool = False
     generated_at: datetime | None = None
+    capacity: CapacityCheck | None = None
+    in_progress: bool = False
+    participant_limit: int | None = Field(None, description="This session's own head count, when one is set")
 
 
 class SessionMeetingList(BaseModel):
@@ -192,3 +241,4 @@ class ServiceMeetingSettings(BaseModel):
     manual_instructions: str | None = None
     shared_per_slot: bool = Field(..., description="true when the Service takes more than one participant per slot: one meeting per slot")
     failed_upcoming: int = Field(0, description="Upcoming online appointments whose meeting could not be created (they use the pasted link meanwhile)")
+    capacity: CapacityCheck | None = Field(None, description="Whether the connected account can hold a full slot")

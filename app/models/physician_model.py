@@ -235,8 +235,8 @@ class ProviderVerificationCheck(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     application_id = Column(UUID(as_uuid=True), ForeignKey("physician_applications.id", ondelete="CASCADE"), nullable=False, index=True)
-    kind = Column(String(20), nullable=False)                  # document_ai | credential | online
-    status = Column(String(20), nullable=False, default="pending")   # pending | completed | unavailable | verified | not_verified | inconclusive
+    kind = Column(String(20), nullable=False)                  # document_ai | credential (recorded by hand) | vendor_check (automated) | online
+    status = Column(String(20), nullable=False, default="pending")   # pending | completed | unavailable | verified | not_verified | inconclusive | unable_to_verify | error
     provider = Column(String(40))                              # the AI model, or the registry / service that answered
     reference_id = Column(String(120))                         # the outside reference of a third-party check
     confidence = Column(Numeric(4, 2))                         # 0 - 1
@@ -245,6 +245,58 @@ class ProviderVerificationCheck(Base):
     requested_by = Column(UUID(as_uuid=True))                  # null = started by the system
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
     completed_at = Column(DateTime)
+    credential_type = Column(String(30))                       # licence | qualification | certification | registration
+    credential_track = Column(String(60))
+    mode = Column(String(12))                                  # test | production (vendor checks)
+    idempotency_key = Column(String(80))
+    retry_of = Column(UUID(as_uuid=True))
+    attempt = Column(Integer)
+
+    __table_args__ = (
+        Index("uq_provider_check_idempotency", "application_id", "idempotency_key", unique=True,
+              postgresql_where=text("idempotency_key IS NOT NULL"), sqlite_where=text("idempotency_key IS NOT NULL")),
+        Index("uq_provider_check_pending", "application_id", "provider", "credential_type", unique=True,
+              postgresql_where=text("kind = 'vendor_check' AND status = 'pending'"), sqlite_where=text("kind = 'vendor_check' AND status = 'pending'")),
+    )
+
+
+class VerificationVendor(Base):
+    """A verification service the Super Admin configured. Which applications it covers, its settings and its encrypted credentials."""
+
+    __tablename__ = "verification_vendors"
+
+    key = Column(String(40), primary_key=True)
+    label = Column(String(120), nullable=False)
+    kind = Column(String(20), nullable=False)                  # licence | education | identity
+    adapter = Column(String(30), nullable=False, default="none")   # the code that talks to it; "none" = no integration yet
+    enabled = Column(Boolean, nullable=False, default=False)
+    mode = Column(String(12), nullable=False, default="test")
+    countries = Column(JSONB, nullable=False, default=list)        # empty = any
+    professions = Column(JSONB, nullable=False, default=list)
+    credential_types = Column(JSONB, nullable=False, default=list)
+    credential_tracks = Column(JSONB, nullable=False, default=list)
+    config = Column(JSONB, nullable=False, default=dict)           # not secret
+    secrets = Column(Text)                                         # encrypted JSON
+    limitations = Column(Text)
+    cost_note = Column(Text)
+    last_tested_at = Column(DateTime)
+    last_test_ok = Column(Boolean)
+    last_test_message = Column(String(255))
+    updated_by = Column(UUID(as_uuid=True))
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class VerificationVendorAudit(Base):
+    """Who changed or tested a vendor's settings. Never edited, never holds a secret."""
+
+    __tablename__ = "verification_vendor_audit"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    vendor = Column(String(40), nullable=False, index=True)
+    action = Column(String(40), nullable=False)
+    actor_id = Column(UUID(as_uuid=True))
+    details = Column(JSONB)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
 
 
 class ProviderVerificationCharge(Base):

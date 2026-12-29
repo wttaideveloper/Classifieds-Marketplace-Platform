@@ -3,7 +3,7 @@ import re
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import extract_access_token, get_current_user
@@ -33,6 +33,14 @@ from app.schemas.physician_schema import (
     ProfessionIn,
     ProfessionResponse,
     ProviderAuditPage,
+    ApplicationChecks,
+    CredentialCheckView,
+    StartCheckBody,
+    Vendor,
+    VendorAuditPage,
+    VendorCatalog,
+    VendorSettings,
+    VendorTestResult,
     VerificationCheck,
     VerificationFee,
     VerificationFeeSettings,
@@ -47,7 +55,7 @@ from app.schemas.physician_schema import (
 from app.services import provider_audit
 from app.services import physician_consultations as consultations
 from app.services import provider_portal_access
-from app.services import personal_id, provider_directory, provider_documents, provider_professions, provider_verification, provider_verification_fee
+from app.services import personal_id, provider_directory, provider_documents, provider_professions, provider_verification, provider_verification_fee, verification_vendors
 from app.schemas.individual_form_schema import RuntimeFormResponse
 from app.services import individual_form_runtime
 from app.services import physician_service as svc
@@ -362,7 +370,67 @@ def online_check(application_id: UUID, db: Session = Depends(get_db), user: dict
 def credential_check(application_id: UUID, body: CredentialCheckBody = Body(...), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     svc._require_super(user)
     app = svc.get_application(db, application_id)
-    return provider_verification.check_view(provider_verification.record_credential_check(db, user, app, status=body.status, reference_id=body.reference_id, source=body.source, note=body.note))
+    return provider_verification.check_view(provider_verification.record_credential_check(
+        db, user, app, status=body.status, reference_id=body.reference_id, source=body.source, note=body.note,
+        credential_type=body.credential_type, credential_track=body.credential_track))
+
+
+# ---------------------------------------------------------------- verification vendors and automated checks (Super Admin)
+
+def _super(user: dict = Depends(get_current_user)) -> dict:
+    svc._require_super(user)
+    return user
+
+
+@router.get("/verification-vendors", response_model=VendorCatalog, summary="Verification vendors and the integrations this server has (Super Admin)",
+            description="`status`: ready | disabled | not_configured (no integration connected, or a required setting is missing). Credentials are never returned: `secrets_set` names the stored ones.")
+def verification_vendor_list(db: Session = Depends(get_db), user: dict = Depends(_super)):
+    return verification_vendors.catalog(db)
+
+
+@router.get("/verification-vendors/audit", response_model=VendorAuditPage, summary="Who configured, rotated or tested a vendor (Super Admin)")
+def verification_vendor_audit(vendor: str | None = Query(None, max_length=40), page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+                              db: Session = Depends(get_db), user: dict = Depends(_super)):
+    return verification_vendors.audit_list(db, vendor, page=page, page_size=page_size)
+
+
+@router.put("/verification-vendors/{vendor}", response_model=Vendor, summary="Create or change a vendor (Super Admin)",
+            description="Send only what changes. `secrets` is write-only and merged: a new value rotates that credential, null removes it. Empty `countries` / `professions` / "
+                        "`credential_types` / `credential_tracks` mean any.")
+def save_verification_vendor(vendor: str, body: VendorSettings = Body(...), db: Session = Depends(get_db), user: dict = Depends(_super)):
+    return verification_vendors.save(db, user, vendor, body)
+
+
+@router.post("/verification-vendors/{vendor}/test", response_model=VendorTestResult, summary="Test the vendor connection (Super Admin)")
+def test_verification_vendor(vendor: str, db: Session = Depends(get_db), user: dict = Depends(_super)):
+    return verification_vendors.test_vendor(db, user, vendor)
+
+
+@router.get("/applications/{application_id}/checks", response_model=ApplicationChecks, summary="Vendors that cover this application, and every credential check (Super Admin)",
+            description="Automated (`source: automated`) and hand-recorded (`source: manual`) checks, newest first. Advisory only.")
+def application_checks(application_id: UUID, db: Session = Depends(get_db), user: dict = Depends(_super)):
+    return verification_vendors.application_checks(db, svc.get_application(db, application_id))
+
+
+@router.post("/applications/{application_id}/checks", response_model=CredentialCheckView, status_code=202, summary="Start a vendor check (Super Admin)",
+             description="Returns 202 with `status: pending`; poll the check. Send an `Idempotency-Key` header: the same key returns the same check. 409 codes: VENDOR_DISABLED, "
+                         "VENDOR_NOT_CONFIGURED, VENDOR_NOT_SUPPORTED, CONSENT_REQUIRED, CHECK_IN_PROGRESS, IDEMPOTENCY_KEY_REUSED.")
+def start_check(application_id: UUID, body: StartCheckBody = Body(...), idempotency_key: str | None = Header(None, alias="Idempotency-Key", max_length=80),
+                db: Session = Depends(get_db), user: dict = Depends(_super)):
+    return verification_vendors.start(db, user, svc.get_application(db, application_id), vendor=body.vendor, credential_type=body.credential_type,
+                                      credential_track=body.credential_track, idempotency_key=idempotency_key)
+
+
+@router.get("/applications/{application_id}/checks/{check_id}", response_model=CredentialCheckView, summary="One check's status and result (Super Admin)")
+def read_check(application_id: UUID, check_id: UUID, db: Session = Depends(get_db), user: dict = Depends(_super)):
+    return verification_vendors.check_view(verification_vendors.one_check(db, application_id, check_id))
+
+
+@router.post("/applications/{application_id}/checks/{check_id}/retry", response_model=CredentialCheckView, status_code=202, summary="Retry a failed check (Super Admin)",
+             description="Only for an automated check in `error` or `unable_to_verify`; a new check linked by `retry_of`. 409 NOT_RETRYABLE otherwise.")
+def retry_check(application_id: UUID, check_id: UUID, idempotency_key: str | None = Header(None, alias="Idempotency-Key", max_length=80),
+                db: Session = Depends(get_db), user: dict = Depends(_super)):
+    return verification_vendors.retry(db, user, svc.get_application(db, application_id), check_id, idempotency_key=idempotency_key)
 
 
 @router.post("/applications/{application_id}/verification-fee/waive", response_model=VerificationFee, summary="Waive the verification fee of one application (Super Admin)",

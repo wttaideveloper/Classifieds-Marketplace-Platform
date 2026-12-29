@@ -103,7 +103,7 @@ written earlier for upcoming entries.
 | Endpoint | Who | Purpose |
 |---|---|---|
 | `GET /api/v1/calendar-sync/status` | Enterprise Admin; Super Admin with `tenant_id` | Connection, chosen calendar, `customer_invitations`, provider availability, counts of `synced` / `failed` / `missing_externally` |
-| `POST /api/v1/calendar-sync/connect/{google\|microsoft}` | Enterprise Admin | `authorization_url` (OAuth). Callback redirects to `{FRONTEND_URL}/settings/calendar?calendar_provider=…&calendar_connected=true\|false[&reason=…]`. One account per business (409 `ALREADY_CONNECTED`); 409 `PROVIDER_NOT_SET_UP` until credentials exist |
+| `POST /api/v1/calendar-sync/connect/{google\|microsoft}` | Enterprise Admin | `authorization_url` (OAuth). Callback redirects to `{FRONTEND_URL}/settings/calendar?calendar_provider=…&calendar_connected=true\|false[&reason=…]`. `reason=missing_permissions`: not every Google permission was ticked; nothing is saved. One account per business (409 `ALREADY_CONNECTED`); 409 `PROVIDER_NOT_SET_UP` until credentials exist |
 | `GET /api/v1/calendar-sync/calendars` | Enterprise Admin | Writable calendars of the connected account (`selected` flag). 409 `RECONNECT_NEEDED` |
 | `PUT /api/v1/calendar-sync/settings` | Enterprise Admin | `calendar_id` (null = primary), `customer_invitations` |
 | `POST /api/v1/calendar-sync/resync?days=60` | Enterprise Admin | Write every upcoming appointment and session (after connecting or reconnecting) |

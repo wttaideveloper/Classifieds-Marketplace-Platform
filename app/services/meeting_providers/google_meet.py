@@ -8,7 +8,8 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from app.core.config import settings
-from app.services.meeting_providers.base import Account, MeetingProvider, MeetingResult, MeetingSpec, ProviderAuthError, ProviderError, Tokens
+from app.services.meeting_providers.base import (Account, MeetingProvider, MeetingResult, MeetingSpec, ProviderAuthError, ProviderError,
+                                                ProviderPermissionError, Tokens)
 from app.services.meeting_providers.http import call
 
 AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -17,6 +18,10 @@ REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
 EVENTS = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 SCOPES = "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile"
+# Google lets a person untick single permissions on its consent screen, so a connection can succeed without the one that creates meetings
+EVENT_SCOPES = ("https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar")
+NO_PERMISSION = ("Google Meet does not have permission to create calendar events. Reconnect Google Meet and tick the calendar permission "
+                 "on Google's screen")
 
 
 def _rfc3339(dt: datetime) -> str:
@@ -25,6 +30,8 @@ def _rfc3339(dt: datetime) -> str:
 
 class GoogleMeetProvider(MeetingProvider):
     key, label = "google_meet", "Google Meet"
+    permission_message = NO_PERMISSION
+    idempotent_create = True                  # the request_id is used as the event id, so a repeat is refused (409) and we read the first one
 
     def __init__(self, client_id: str | None = None, client_secret: str | None = None, session=None):
         self.client_id = client_id if client_id is not None else settings.GOOGLE_MEET_CLIENT_ID
@@ -72,18 +79,49 @@ class GoogleMeetProvider(MeetingProvider):
             body["conferenceData"] = {"createRequest": {"requestId": spec.request_id or uuid4().hex, "conferenceSolutionKey": {"type": "hangoutsMeet"}}}
         return body
 
+    def missing_scopes(self, granted: str | None) -> list[str]:
+        if not granted or set(granted.split()) & set(EVENT_SCOPES):
+            return []
+        return [EVENT_SCOPES[0]]
+
+    def _events(self, tokens: Tokens, method: str, url: str, **kwargs):
+        try:
+            return call(self.session, method, url, headers=self._headers(tokens), **kwargs)
+        except ProviderError as exc:
+            if exc.status == 403 and "insufficient authentication scopes" in exc.message.lower():
+                raise ProviderPermissionError(NO_PERMISSION)
+            raise
+
+    def check(self, tokens: Tokens) -> None:
+        call(self.session, "GET", USERINFO_URL, headers=self._headers(tokens))
+
+    def _insert(self, tokens: Tokens, spec: MeetingSpec) -> dict:
+        event = self._event(spec, True)
+        if spec.request_id:
+            event["id"] = spec.request_id                  # hexadecimal, which Google's event ids allow
+        try:
+            return self._events(tokens, "POST", EVENTS, params={"conferenceDataVersion": 1, "sendUpdates": "none"}, json=event)
+        except ProviderError as exc:
+            if not spec.request_id or exc.status != 409:
+                raise
+        found = self._events(tokens, "GET", f"{EVENTS}/{spec.request_id}", params={"conferenceDataVersion": 1})
+        if found.get("status") == "cancelled":            # deleted since: that id cannot be used again
+            raise ProviderError("The earlier Google meeting was deleted. Try again", code="meeting_key_used")
+        self.update(tokens, spec.request_id, spec)
+        return found
+
     def create(self, tokens: Tokens, spec: MeetingSpec) -> MeetingResult:
-        body = call(self.session, "POST", EVENTS, headers=self._headers(tokens), params={"conferenceDataVersion": 1, "sendUpdates": "none"}, json=self._event(spec, True))
+        body = self._insert(tokens, spec)
         link = body.get("hangoutLink") or next((e.get("uri") for e in (body.get("conferenceData") or {}).get("entryPoints", []) if e.get("entryPointType") == "video"), None)
         if not link:        # Google creates the conference a moment later: read the event once more
-            body = call(self.session, "GET", f"{EVENTS}/{body['id']}", headers=self._headers(tokens), params={"conferenceDataVersion": 1})
+            body = self._events(tokens, "GET", f"{EVENTS}/{body['id']}", params={"conferenceDataVersion": 1})
             link = body.get("hangoutLink")
         if not link:
             raise ProviderError("Google created the event but no Meet link yet. Try again shortly", code="provider_unavailable", retryable=True)
         return MeetingResult(external_id=body["id"], join_url=link)
 
     def update(self, tokens: Tokens, external_id: str, spec: MeetingSpec) -> None:
-        call(self.session, "PATCH", f"{EVENTS}/{external_id}", headers=self._headers(tokens), params={"sendUpdates": "none"}, json=self._event(spec, False))
+        self._events(tokens, "PATCH", f"{EVENTS}/{external_id}", params={"sendUpdates": "none"}, json=self._event(spec, False))
 
     def delete(self, tokens: Tokens, external_id: str) -> None:
         try:

@@ -14,10 +14,12 @@ def call(session, method: str, url: str, *, headers=None, data=None, json=None, 
     try:
         response = (session or requests).request(
             method, url, headers=headers, data=data, json=json, params=params, auth=auth, timeout=settings.MEETING_PROVIDER_TIMEOUT_SECONDS)
-    except requests.Timeout:
+    except requests.ConnectTimeout:            # never sent, so repeating it is safe
         raise ProviderError("The meeting provider did not answer in time", code="provider_timeout", retryable=True)
+    except requests.Timeout:
+        raise ProviderError("The meeting provider did not answer in time", code="provider_timeout", retryable=True, ambiguous=True)
     except requests.RequestException as exc:
-        raise ProviderError(f"Could not reach the meeting provider: {type(exc).__name__}", code="network_error", retryable=True)
+        raise ProviderError(f"Could not reach the meeting provider: {type(exc).__name__}", code="network_error", retryable=True, ambiguous=True)
     status = response.status_code
     if status >= 400:
         # the only place the provider's own answer is seen: keep it in the server log (never headers or bodies we sent)
@@ -27,9 +29,9 @@ def call(session, method: str, url: str, *, headers=None, data=None, json=None, 
     if status in auth_statuses:
         raise ProviderAuthError()
     if status == 429 or status >= 500:
-        raise ProviderError("The meeting provider is busy. Try again shortly", code="provider_unavailable", retryable=True)
+        raise ProviderError("The meeting provider is busy. Try again shortly", code="provider_unavailable", retryable=True, status=status, ambiguous=status >= 500)
     if status >= 400:
-        raise ProviderError(_message(refused) or f"The meeting provider refused the request ({status})", code="provider_rejected", upstream=upstream)
+        raise ProviderError(_message(refused) or f"The meeting provider refused the request ({status})", code="provider_rejected", upstream=upstream, status=status)
     return _body(response) if expect_json else {}
 
 

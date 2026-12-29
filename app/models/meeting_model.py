@@ -40,6 +40,8 @@ class MeetingConnection(Base):
     scope = Column(Text)
     connected_by = Column(UUID(as_uuid=True), nullable=True)
     last_error = Column(String(255))
+    capabilities = Column(JSONB)                                               # participant_limit, webinar_supported, webinar_limit, error
+    capabilities_checked_at = Column(DateTime)                                 # the last time the provider answered with them
     connected_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -79,6 +81,10 @@ class MeetingLink(Base):
     last_error = Column(String(500))
     generated_at = Column(DateTime)
     schedule_key = Column(String(64))                                          # curriculum Live lessons: what the meeting was last scheduled for
+    claimed_at = Column(DateTime)                                              # someone is creating the meeting right now
+    create_key = Column(String(64))                                            # sent to the provider so a repeated create gives the same meeting
+    create_uncertain = Column(Boolean)                                         # the last create may have worked: only a person may try again
+    participant_limit = Column(Integer)                                        # one session's own head count; null = the event's / training's capacity
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
 from app.core.config import settings
-from app.services.meeting_providers.base import Account, MeetingProvider, MeetingResult, MeetingSpec, ProviderAuthError, Tokens
+from app.services.meeting_providers.base import Account, Capabilities, MeetingProvider, MeetingResult, MeetingSpec, ProviderAuthError, Tokens
 from app.services.meeting_providers.http import call
 
 AUTHORIZE_URL = "https://zoom.us/oauth/authorize"
@@ -62,6 +62,18 @@ class ZoomProvider(MeetingProvider):
     def _body(spec: MeetingSpec) -> dict:
         return {"topic": spec.title[:200], "type": 2, "start_time": _iso(spec.start_utc), "duration": spec.duration_minutes, "timezone": "UTC",
                 "agenda": (spec.description or "")[:2000], "settings": {"join_before_host": True, "waiting_room": False}}
+
+    def check(self, tokens: Tokens) -> None:
+        call(self.session, "GET", f"{API}/users/me", headers=self._headers(tokens))
+
+    def capabilities(self, tokens: Tokens) -> Capabilities:
+        """Needs the scope that reads user settings (`user:read:settings`, or the older `user:read`)."""
+        feature = call(self.session, "GET", f"{API}/users/me/settings", headers=self._headers(tokens)).get("feature") or {}
+        limits = [feature.get("meeting_capacity")] + ([feature.get("large_meeting_capacity")] if feature.get("large_meeting") else [])
+        limit = max((int(v) for v in limits if v), default=None)
+        webinar = feature.get("webinar")
+        return Capabilities(participant_limit=limit, webinar_supported=None if webinar is None else bool(webinar),
+                            webinar_limit=int(feature["webinar_capacity"]) if webinar and feature.get("webinar_capacity") else None)
 
     def create(self, tokens: Tokens, spec: MeetingSpec) -> MeetingResult:
         body = call(self.session, "POST", f"{API}/users/me/meetings", headers=self._headers(tokens), json=self._body(spec))

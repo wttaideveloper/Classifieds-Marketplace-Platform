@@ -306,7 +306,8 @@ def credential_provider() -> str:
     return settings.PROVIDER_CREDENTIAL_PROVIDER
 
 
-def record_credential_check(db: Session, actor: dict, app: PhysicianApplication, *, status: str, reference_id: str | None, source: str | None, note: str | None) -> ProviderVerificationCheck:
+def record_credential_check(db: Session, actor: dict, app: PhysicianApplication, *, status: str, reference_id: str | None, source: str | None, note: str | None,
+                            credential_type: str | None = None, credential_track: str | None = None) -> ProviderVerificationCheck:
     """With PROVIDER_CREDENTIAL_PROVIDER=manual a reviewer records what a registry / verification service (WES, a medical council ...) answered, with its reference.
     "none" means no service is connected: 409. A real integration would implement a client here and call it instead of reading `status` from the request."""
     if credential_provider() == "none":
@@ -317,6 +318,7 @@ def record_credential_check(db: Session, actor: dict, app: PhysicianApplication,
     consent = _active(db, app.id)["credential_verification"]
     row = _save(db, app, "credential", status, requested_by=UUID(str(actor["id"])), provider=(source or "manual")[:40], reference_id=(reference_id or "").strip()[:120] or None,
                 result={"advisory": True, "note": (note or "").strip()[:500] or None, "consent_given_at": consent.granted_at.isoformat(), "consent_notice_version": consent.notice_version})
+    row.credential_type, row.credential_track = credential_type, credential_track
     _event(db, app, "credential_check", actor, f"{status} ref={row.reference_id or '-'} via {row.provider}")
     db.commit()
     return row
@@ -339,7 +341,8 @@ def summary(db: Session, app: PhysicianApplication) -> dict:
     from app.services import provider_verification_fee
 
     rows = latest(db, app.id)
-    history = db.query(ProviderVerificationCheck).filter(ProviderVerificationCheck.application_id == app.id).order_by(ProviderVerificationCheck.created_at.desc()).limit(50).all()
+    history = (db.query(ProviderVerificationCheck).filter(ProviderVerificationCheck.application_id == app.id, ProviderVerificationCheck.kind != "vendor_check")
+               .order_by(ProviderVerificationCheck.created_at.desc()).limit(50).all())      # automated vendor checks have their own routes
     return {"application_id": app.id, "advisory": True, "ai_enabled": provider_ai.backend() is not None, "credential_provider": credential_provider(),
             "document_ai": check_view(rows["document_ai"]) if "document_ai" in rows else None, "credential": check_view(rows["credential"]) if "credential" in rows else None,
             "online": check_view(rows["online"]) if "online" in rows else None, "consents": consents(db, app.id), "fee": provider_verification_fee.state(db, app),

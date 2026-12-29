@@ -12,9 +12,9 @@ from app.db.database import get_db
 from app.models.meeting_model import MeetingAudit
 from app.repository.event_repo import build_event_viewer, get_event_by_id, viewer_owns_event
 from app.schemas.meeting_schema import (
-    ConnectResponse, CustomerMeeting, CustomerTrainingMeetings, DisconnectResponse, EventMeeting, EventMeetingUpdate, MeetingAuditList, MerchantProviderList,
-    MerchantSettings, MerchantSettingsUpdate, PlatformProvider, PlatformProviderList, PlatformProviderUpdate, ProviderKey, ServiceMeetingSettings,
-    ServiceMeetingUpdate, SessionMeeting, SessionMeetingList,
+    ConnectionTestResult, ConnectResponse, CustomerMeeting, CustomerTrainingMeetings, DisconnectResponse, EventMeeting, EventMeetingUpdate, MeetingAuditList, MerchantProviderList,
+    MerchantSettings, MerchantSettingsUpdate, PlatformProvider, PlatformProviderList, PlatformProviderUpdate, ProviderCapabilities, ProviderKey, ServiceMeetingSettings,
+    ServiceMeetingUpdate, SessionMeeting, SessionMeetingList, SessionMeetingUpdate,
 )
 from app.services import oauth_return
 from app.services import meeting_service as svc
@@ -121,6 +121,19 @@ def disconnect_provider(request: Request, provider: ProviderKey = Path(...), db:
     return svc.disconnect(db, user, _tenant(db, user, request), provider)
 
 
+@router.get("/providers/{provider}/capabilities", response_model=ProviderCapabilities, summary="What my connected account can hold",
+            description="Enterprise Admin. Participant and webinar limits as the provider reports them (Zoom; Google Meet and Teams report none: `limit_source: unknown`). "
+                        "`refresh=true` asks the provider again.")
+def provider_capabilities(request: Request, provider: ProviderKey = Path(...), refresh: bool = Query(False), db: Session = Depends(get_db), user: dict = Depends(_merchant_admin)):
+    return svc.capabilities(db, _tenant(db, user, request), provider, refresh=refresh)
+
+
+@router.post("/providers/{provider}/test", response_model=ConnectionTestResult, summary="Test my connection",
+             description="Enterprise Admin. One harmless call with the saved access. 409 when not connected. A refused access marks the connection `reconnect_needed`.")
+def test_provider(request: Request, provider: ProviderKey = Path(...), db: Session = Depends(get_db), user: dict = Depends(_merchant_admin)):
+    return svc.test_connection(db, user, _tenant(db, user, request), provider)
+
+
 @router.get("/settings", response_model=MerchantSettings, summary="My business's default provider and automatic-link switch")
 def get_settings(request: Request, db: Session = Depends(get_db), user: dict = Depends(_merchant_admin)):
     row = svc.merchant_settings(db, _tenant(db, user, request))
@@ -201,11 +214,11 @@ def event_session_meeting(request: Request, event_id: UUID = Path(...), session_
 
 @router.put("/events/{event_id}/sessions/{session_id}", response_model=SessionMeeting, summary="Choose the provider, switch automatic links, or paste a link for one session",
             description="Same fields and rules as the event's own meeting. A session's link is kept on the session (`sessions[].meeting_link`).")
-def put_event_session_meeting(payload: EventMeetingUpdate, request: Request, event_id: UUID = Path(...), session_id: str = Path(...), db: Session = Depends(get_db),
+def put_event_session_meeting(payload: SessionMeetingUpdate, request: Request, event_id: UUID = Path(...), session_id: str = Path(...), db: Session = Depends(get_db),
                               user: dict = Depends(get_current_user)):
     event = _owned_event(db, user, request, event_id, write=True)
     t = svc.event_session_target(event, session_id)
-    return _synced(t, svc.save_settings(db, user, t, payload.model_fields_set, payload.provider, payload.auto_generate, payload.manual_link))
+    return _synced(t, svc.save_settings(db, user, t, payload.model_fields_set, payload.provider, payload.auto_generate, payload.manual_link, payload.participant_limit))
 
 
 @router.post("/events/{event_id}/sessions/{session_id}/generate", response_model=SessionMeeting, summary="Create one session's meeting now (also Retry)",
@@ -271,11 +284,11 @@ def training_session_meeting(request: Request, training_id: UUID = Path(...), se
 
 @router.put("/trainings/{training_id}/sessions/{session_id}", response_model=SessionMeeting, summary="Choose the provider, switch automatic links, or paste a link for a live session",
             description="Same fields and rules as an event's meeting. The link is also written to the lesson's (or live session's) `meeting_link`, which enrolled learners already get.")
-def put_training_session_meeting(payload: EventMeetingUpdate, request: Request, training_id: UUID = Path(...), session_id: str = Path(...), db: Session = Depends(get_db),
+def put_training_session_meeting(payload: SessionMeetingUpdate, request: Request, training_id: UUID = Path(...), session_id: str = Path(...), db: Session = Depends(get_db),
                                  user: dict = Depends(get_current_user)):
     training = _owned_training(db, user, request, training_id, write=True)
     t = _training_target(db, training, session_id)
-    state = svc.save_settings(db, user, t, payload.model_fields_set, payload.provider, payload.auto_generate, payload.manual_link)
+    state = svc.save_settings(db, user, t, payload.model_fields_set, payload.provider, payload.auto_generate, payload.manual_link, payload.participant_limit)
     return _synced(t, _session_view(t, state))
 
 
@@ -373,7 +386,7 @@ def _service_meeting_view(db: Session, service) -> dict:
     return {"service_id": str(service.id), "virtual": t.virtual, "provider": state["provider"], "provider_label": state["provider_label"],
             "auto_generate": state["auto_generate"], "connection_status": state["connection_status"], "manual_link": service.meeting_url,
             "manual_passcode": service.meeting_passcode, "manual_instructions": service.meeting_instructions,
-            "shared_per_slot": service_meetings._shared(service), "failed_upcoming": failed}
+            "shared_per_slot": service_meetings._shared(service), "failed_upcoming": failed, "capacity": state["capacity"]}
 
 
 @router.get("/services/{service_id}", response_model=ServiceMeetingSettings, summary="A Service's meeting settings (the business)",

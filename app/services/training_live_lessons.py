@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.models.meeting_model import MeetingLink
+from app.services import meeting_capacity
 from app.services import meeting_service as ms
 
 logger = logging.getLogger(__name__)
@@ -139,7 +140,8 @@ def target(db: Session, training, lesson_id: str) -> ms.Target:
                      title=(lesson.title if lesson else (item or {}).get("title")) or "Live lesson", description=lesson.description if lesson else None,
                      start=lambda: current().start_utc if current() else None, end=lambda: current().end_utc if current() else None, virtual=True,
                      eligible=training.status == "published", stored_link=lambda: current().own_link if current() else None, store=store,
-                     notify_target={"training_id": training.id}, label="live lesson", not_virtual_message="A live lesson is always virtual")
+                     notify_target={"training_id": training.id}, label="live lesson", not_virtual_message="A live lesson is always virtual",
+                     audience=lambda: meeting_capacity.positive(training.capacity))
 
 
 def preset_meeting(db: Session, training, lesson_id: str, provider: str | None, auto_generate: bool | None) -> str | None:
@@ -149,7 +151,8 @@ def preset_meeting(db: Session, training, lesson_id: str, provider: str | None, 
     item = lesson_item(training, lesson_id)
     if (provider is None and auto_generate is None) or item is None or item.get("type") != "live" or ms.training_tenant(training) is None:
         return None
-    row = ms._row(db, target(db, training, lesson_id))
+    t = target(db, training, lesson_id)
+    row = ms._row(db, t)
     if auto_generate is not None:
         row.auto_generate = auto_generate
     if provider == "other":
@@ -158,6 +161,7 @@ def preset_meeting(db: Session, training, lesson_id: str, provider: str | None, 
         if row.external_id:
             if provider != ms.made_by(db, row):
                 ms.require_usable(db, row.tenant_id, provider)
+                ms.require_capacity(db, row.tenant_id, provider, meeting_capacity.participants(t, row))
                 return provider
         row.provider = provider
     return None

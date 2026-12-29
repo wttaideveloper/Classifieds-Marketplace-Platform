@@ -1,0 +1,5134 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Meetings (retry safety, capacity) and credential verification",
+    "version": "1"
+  },
+  "paths": {
+    "/api/v1/service-bookings/{booking_id}/meeting": {
+      "get": {
+        "tags": [
+          "Service Bookings",
+          "Service Bookings"
+        ],
+        "summary": "The appointment's meeting (Enterprise Admin, assigned Provider)",
+        "description": "The actual link, provider, passcode, status and failure details of an online appointment: the generated meeting, else the Service's pasted link (fallback). Enterprise Admin of the business and the assigned Provider; a Super Admin may read. A customer gets 403: they see the link in the booking detail during the joining window.",
+        "operationId": "booking_meeting_api_v1_service_bookings__booking_id__meeting_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "booking_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Booking Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceBookingMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/service-bookings/{booking_id}/meeting/generate": {
+      "post": {
+        "tags": [
+          "Service Bookings",
+          "Service Bookings"
+        ],
+        "summary": "Create the appointment's meeting now (also Retry)",
+        "description": "Enterprise Admin. Creates the meeting at the Service's provider (or the business default) even when automatic links are off. 409 with a plain reason when no provider is chosen, it is switched off, or not connected / needs reconnecting. A provider error does not fail the call: the answer has `status: failed` and `last_error`, and the pasted link stays in use.",
+        "operationId": "generate_booking_meeting_api_v1_service_bookings__booking_id__meeting_generate_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "booking_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Booking Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceBookingMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/providers": {
+      "get": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "My business's providers: Not connected, Connected or Reconnect needed",
+        "description": "Enterprise Admin only. `can_connect` is false when the platform switched the provider off or has not set it up.",
+        "operationId": "my_providers_api_v1_meetings_providers_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MerchantProviderList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/meetings/providers/{provider}/connect": {
+      "post": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Start connecting a provider (OAuth)",
+        "description": "Returns the provider's sign-in address. Redirect the browser to it. After the merchant agrees, the provider sends them to `/api/v1/meetings/oauth/callback/{provider}`, which stores the connection (tokens encrypted) and sends them to `{FRONTEND_URL}/settings/meetings?meeting_provider=\u2026&meeting_connected=true|false`.",
+        "operationId": "connect_provider_api_v1_meetings_providers__provider__connect_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "zoom",
+                "google_meet",
+                "teams"
+              ],
+              "type": "string",
+              "title": "Provider"
+            }
+          },
+          {
+            "name": "return_origin",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Frontend to return to; must be allowlisted. Default: the request's Origin if allowlisted.",
+              "title": "Return Origin"
+            },
+            "description": "Frontend to return to; must be allowlisted. Default: the request's Origin if allowlisted."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/providers/{provider}": {
+      "delete": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Disconnect a provider",
+        "description": "Deletes the stored tokens and revokes access at the provider where it supports that. Links already created keep their address.",
+        "operationId": "disconnect_provider_api_v1_meetings_providers__provider__delete",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "zoom",
+                "google_meet",
+                "teams"
+              ],
+              "type": "string",
+              "title": "Provider"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DisconnectResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/providers/{provider}/capabilities": {
+      "get": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "What my connected account can hold",
+        "description": "Enterprise Admin. Participant and webinar limits as the provider reports them (Zoom; Google Meet and Teams report none: `limit_source: unknown`). `refresh=true` asks the provider again.",
+        "operationId": "provider_capabilities_api_v1_meetings_providers__provider__capabilities_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "zoom",
+                "google_meet",
+                "teams"
+              ],
+              "type": "string",
+              "title": "Provider"
+            }
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Refresh"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderCapabilities"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/providers/{provider}/test": {
+      "post": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Test my connection",
+        "description": "Enterprise Admin. One harmless call with the saved access. 409 when not connected. A refused access marks the connection `reconnect_needed`.",
+        "operationId": "test_provider_api_v1_meetings_providers__provider__test_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "zoom",
+                "google_meet",
+                "teams"
+              ],
+              "type": "string",
+              "title": "Provider"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionTestResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/settings": {
+      "get": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "My business's default provider and automatic-link switch",
+        "operationId": "get_settings_api_v1_meetings_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MerchantSettings"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Choose the default provider and the automatic-link switch",
+        "description": "The default provider must be connected. Send only the fields you change.",
+        "operationId": "put_settings_api_v1_meetings_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MerchantSettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MerchantSettings"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/meetings/audit": {
+      "get": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Who connected, disconnected or changed a link, and when",
+        "description": "Enterprise Admin: their own business. Super Admin: everything, optionally for one `tenant_id`. Newest first. Never contains a token.",
+        "operationId": "audit_list_api_v1_meetings_audit_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tenant Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeetingAuditList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/events/{event_id}": {
+      "get": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "An event's meeting settings and link (the business)",
+        "description": "Enterprise Admin or Provider of the business that owns the event (a Super Admin may read). `status: failed` means show \"Meeting link not created\" with Retry.",
+        "operationId": "event_meeting_api_v1_meetings_events__event_id__get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Event Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Choose the provider, switch automatic links on or off, or paste a link",
+        "description": "Send only the fields you change. `manual_link` takes priority over a generated link; send null or \"\" to remove it. An in-person event has no meeting settings (422). Customers registered for the event are told when the link changes.",
+        "operationId": "put_event_meeting_api_v1_meetings_events__event_id__put",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Event Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventMeetingUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/events/{event_id}/generate": {
+      "post": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Create the meeting link now (also the Retry button)",
+        "description": "Creates the meeting at the chosen provider. 409 with a plain reason when no provider is chosen, it is switched off, or it is not connected (or needs reconnecting). A provider error does not fail the call: the answer has `status: failed` and `last_error`. Does nothing when a pasted link is in use.",
+        "operationId": "generate_event_meeting_api_v1_meetings_events__event_id__generate_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Event Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/events/{event_id}/generated": {
+      "delete": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Delete the generated meeting",
+        "description": "Deletes the meeting at the provider and removes the generated link. A pasted link is left alone.",
+        "operationId": "delete_event_meeting_api_v1_meetings_events__event_id__generated_delete",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Event Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/events/{event_id}/sessions": {
+      "get": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "The meeting of every session of an event (the business)",
+        "description": "One entry per session of the event. A session has its own meeting only when the merchant chose a provider or pasted a link for it; the event's own meeting is separate.",
+        "operationId": "event_session_meetings_api_v1_meetings_events__event_id__sessions_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Event Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMeetingList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/events/{event_id}/sessions/{session_id}": {
+      "get": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "One session's meeting settings and link (the business)",
+        "operationId": "event_session_meeting_api_v1_meetings_events__event_id__sessions__session_id__get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Event Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Choose the provider, switch automatic links, or paste a link for one session",
+        "description": "Same fields and rules as the event's own meeting. A session's link is kept on the session (`sessions[].meeting_link`).",
+        "operationId": "put_event_session_meeting_api_v1_meetings_events__event_id__sessions__session_id__put",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Event Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionMeetingUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/events/{event_id}/sessions/{session_id}/generate": {
+      "post": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Create one session's meeting now (also Retry)",
+        "description": "Needs the session's date and start time (422 otherwise). The end time defaults to one hour after the start.",
+        "operationId": "generate_event_session_meeting_api_v1_meetings_events__event_id__sessions__session_id__generate_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Event Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/events/{event_id}/sessions/{session_id}/generated": {
+      "delete": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Delete one session's generated meeting",
+        "operationId": "delete_event_session_meeting_api_v1_meetings_events__event_id__sessions__session_id__generated_delete",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Event Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/trainings/{training_id}/sessions": {
+      "get": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "The meeting of every live session of a training (the business)",
+        "description": "Every scheduled curriculum Live lesson and every standalone live session, soonest first. Use `session_id` in the paths below.",
+        "operationId": "training_session_meetings_api_v1_meetings_trainings__training_id__sessions_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "training_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Training Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMeetingList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/trainings/{training_id}/sessions/{session_id}": {
+      "get": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "One live session's meeting settings and link (the business)",
+        "operationId": "training_session_meeting_api_v1_meetings_trainings__training_id__sessions__session_id__get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "training_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Training Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Choose the provider, switch automatic links, or paste a link for a live session",
+        "description": "Same fields and rules as an event's meeting. The link is also written to the lesson's (or live session's) `meeting_link`, which enrolled learners already get.",
+        "operationId": "put_training_session_meeting_api_v1_meetings_trainings__training_id__sessions__session_id__put",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "training_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Training Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionMeetingUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/trainings/{training_id}/sessions/{session_id}/generate": {
+      "post": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Create a live session's meeting now (also Retry)",
+        "operationId": "generate_training_session_meeting_api_v1_meetings_trainings__training_id__sessions__session_id__generate_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "training_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Training Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/trainings/{training_id}/sessions/{session_id}/generated": {
+      "delete": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Delete a live session's generated meeting",
+        "operationId": "delete_training_session_meeting_api_v1_meetings_trainings__training_id__sessions__session_id__generated_delete",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "training_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Training Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/my/events/{event_id}": {
+      "get": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "My meeting for an event I registered for",
+        "description": "Only for the caller's own confirmed or attended registration of a published or completed event; anyone else gets 404. The link is returned as soon as it exists so it can be copied; `can_join_now` says whether the Join button is active (from 15 minutes before the start until the end).",
+        "operationId": "my_event_meeting_api_v1_meetings_my_events__event_id__get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Event Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerMeeting"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/my/trainings/{training_id}": {
+      "get": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "The live-session links of a training I am enrolled in",
+        "description": "Only for a learner with an active, unexpired enrolment in a published or completed training; anyone else gets 404. One entry per live session, soonest first. The link is returned as soon as it exists; `can_join_now` is true from 15 minutes before the session until its end.",
+        "operationId": "my_training_meetings_api_v1_meetings_my_trainings__training_id__get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "training_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Training Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomerTrainingMeetings"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/meetings/services/{service_id}": {
+      "get": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "A Service's meeting settings (the business)",
+        "description": "Enterprise Admin; the assigned Provider and a Super Admin may read. The provider and automatic switch decide whether each confirmed online appointment gets its own meeting (one per slot for group services); the pasted link is the fallback. Per-appointment links: GET /service-bookings/{id}/meeting.",
+        "operationId": "service_meeting_settings_api_v1_meetings_services__service_id__get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceMeetingSettings"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Virtual Meetings",
+          "Virtual Meetings"
+        ],
+        "summary": "Choose the provider, switch automatic links, or change the pasted link",
+        "description": "Enterprise Admin. Send only the fields you change. Changing the pasted link, passcode or instructions tells the customers and Provider of upcoming online appointments (service_booking_meeting_updated). An in-person-only Service has no meeting settings (422). Appointments already confirmed keep their generated meeting; new ones follow the new settings.",
+        "operationId": "put_service_meeting_settings_api_v1_meetings_services__service_id__put",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "service_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Service Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceMeetingUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceMeetingSettings"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/physicians/applications/{application_id}/credential-check": {
+      "post": {
+        "tags": [
+          "Physician Onboarding"
+        ],
+        "summary": "Record a third-party credential check (Super Admin)",
+        "description": "Stores the answer of a registry or verification service (WES, a medical council ...) with its external `reference_id` and the applicant's consent. 409 `PROVIDER_NOT_CONFIGURED` until PROVIDER_CREDENTIAL_PROVIDER=manual; no registry is called automatically yet.",
+        "operationId": "credential_check_api_v1_physicians_applications__application_id__credential_check_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Application Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialCheckBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerificationCheck"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/physicians/verification-vendors": {
+      "get": {
+        "tags": [
+          "Physician Onboarding"
+        ],
+        "summary": "Verification vendors and the integrations this server has (Super Admin)",
+        "description": "`status`: ready | disabled | not_configured (no integration connected, or a required setting is missing). Credentials are never returned: `secrets_set` names the stored ones.",
+        "operationId": "verification_vendor_list_api_v1_physicians_verification_vendors_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorCatalog"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/physicians/verification-vendors/audit": {
+      "get": {
+        "tags": [
+          "Physician Onboarding"
+        ],
+        "summary": "Who configured, rotated or tested a vendor (Super Admin)",
+        "operationId": "verification_vendor_audit_api_v1_physicians_verification_vendors_audit_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "vendor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 40
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Vendor"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorAuditPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/physicians/verification-vendors/{vendor}": {
+      "put": {
+        "tags": [
+          "Physician Onboarding"
+        ],
+        "summary": "Create or change a vendor (Super Admin)",
+        "description": "Send only what changes. `secrets` is write-only and merged: a new value rotates that credential, null removes it. Empty `countries` / `professions` / `credential_types` / `credential_tracks` mean any.",
+        "operationId": "save_verification_vendor_api_v1_physicians_verification_vendors__vendor__put",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "vendor",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Vendor"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VendorSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Vendor"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/physicians/verification-vendors/{vendor}/test": {
+      "post": {
+        "tags": [
+          "Physician Onboarding"
+        ],
+        "summary": "Test the vendor connection (Super Admin)",
+        "operationId": "test_verification_vendor_api_v1_physicians_verification_vendors__vendor__test_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "vendor",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Vendor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorTestResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/physicians/applications/{application_id}/checks": {
+      "get": {
+        "tags": [
+          "Physician Onboarding"
+        ],
+        "summary": "Vendors that cover this application, and every credential check (Super Admin)",
+        "description": "Automated (`source: automated`) and hand-recorded (`source: manual`) checks, newest first. Advisory only.",
+        "operationId": "application_checks_api_v1_physicians_applications__application_id__checks_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Application Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplicationChecks"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Physician Onboarding"
+        ],
+        "summary": "Start a vendor check (Super Admin)",
+        "description": "Returns 202 with `status: pending`; poll the check. Send an `Idempotency-Key` header: the same key returns the same check. 409 codes: VENDOR_DISABLED, VENDOR_NOT_CONFIGURED, VENDOR_NOT_SUPPORTED, CONSENT_REQUIRED, CHECK_IN_PROGRESS, IDEMPOTENCY_KEY_REUSED.",
+        "operationId": "start_check_api_v1_physicians_applications__application_id__checks_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Application Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartCheckBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialCheckView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/physicians/applications/{application_id}/checks/{check_id}": {
+      "get": {
+        "tags": [
+          "Physician Onboarding"
+        ],
+        "summary": "One check's status and result (Super Admin)",
+        "operationId": "read_check_api_v1_physicians_applications__application_id__checks__check_id__get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Application Id"
+            }
+          },
+          {
+            "name": "check_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Check Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialCheckView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/physicians/applications/{application_id}/checks/{check_id}/retry": {
+      "post": {
+        "tags": [
+          "Physician Onboarding"
+        ],
+        "summary": "Retry a failed check (Super Admin)",
+        "description": "Only for an automated check in `error` or `unable_to_verify`; a new check linked by `retry_of`. 409 NOT_RETRYABLE otherwise.",
+        "operationId": "retry_check_api_v1_physicians_applications__application_id__checks__check_id__retry_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Application Id"
+            }
+          },
+          {
+            "name": "check_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Check Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CredentialCheckView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApplicationChecks": {
+        "properties": {
+          "application_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Application Id"
+          },
+          "advisory": {
+            "type": "boolean",
+            "title": "Advisory",
+            "default": true
+          },
+          "consent": {
+            "$ref": "#/components/schemas/CheckConsent"
+          },
+          "vendors": {
+            "items": {
+              "$ref": "#/components/schemas/CheckVendor"
+            },
+            "type": "array",
+            "title": "Vendors"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CredentialCheckView"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "application_id",
+          "consent",
+          "vendors",
+          "items"
+        ],
+        "title": "ApplicationChecks"
+      },
+      "CapacityCheck": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "sufficient",
+              "insufficient",
+              "unverified",
+              "no_listing_limit",
+              "not_checked"
+            ],
+            "title": "Status",
+            "description": "unverified = the provider did not report a limit (show 'capacity could not be verified', not 'unlimited'). no_listing_limit = the listing has no capacity. not_checked = no provider chosen or connected."
+          },
+          "participants": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Participants",
+            "description": "The listing's head count (session limit, else capacity; places per slot for a service)"
+          },
+          "required_seats": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Seats",
+            "description": "participants plus the host's seats"
+          },
+          "provider_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Limit"
+          },
+          "limit_source": {
+            "type": "string",
+            "enum": [
+              "provider",
+              "unknown"
+            ],
+            "title": "Limit Source"
+          },
+          "meeting_type": {
+            "type": "string",
+            "enum": [
+              "meeting",
+              "webinar"
+            ],
+            "title": "Meeting Type",
+            "default": "meeting"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "limit_source"
+        ],
+        "title": "CapacityCheck",
+        "description": "Whether the connected account can hold the listing. Only `insufficient` stops a meeting being created."
+      },
+      "CheckConsent": {
+        "properties": {
+          "given": {
+            "type": "boolean",
+            "title": "Given"
+          },
+          "given_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Given At"
+          },
+          "notice_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notice Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "given"
+        ],
+        "title": "CheckConsent"
+      },
+      "CheckVendor": {
+        "properties": {
+          "vendor": {
+            "type": "string",
+            "title": "Vendor"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "availability": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "disabled",
+              "not_configured"
+            ],
+            "title": "Availability"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "test",
+              "production"
+            ],
+            "title": "Mode"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "not_configured",
+                  "pending",
+                  "verified",
+                  "not_verified",
+                  "unable_to_verify",
+                  "error"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status",
+            "description": "The latest automated check; not_configured when it cannot run; null = ready, never run"
+          },
+          "credential_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Credential Types"
+          },
+          "credential_tracks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Credential Tracks"
+          }
+        },
+        "type": "object",
+        "required": [
+          "vendor",
+          "label",
+          "kind",
+          "availability",
+          "mode",
+          "credential_types",
+          "credential_tracks"
+        ],
+        "title": "CheckVendor"
+      },
+      "ConnectResponse": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "zoom",
+              "google_meet",
+              "teams"
+            ],
+            "title": "Provider"
+          },
+          "authorization_url": {
+            "type": "string",
+            "title": "Authorization Url",
+            "description": "Send the browser here. The provider asks the merchant to sign in and agree, then sends them back to the platform, which sends them on to the app."
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "title": "Expires In Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "authorization_url",
+          "expires_in_seconds"
+        ],
+        "title": "ConnectResponse"
+      },
+      "ConnectionTestResult": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "zoom",
+              "google_meet",
+              "teams"
+            ],
+            "title": "Provider"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "connection_status": {
+            "type": "string",
+            "enum": [
+              "not_connected",
+              "connected",
+              "reconnect_needed"
+            ],
+            "title": "Connection Status"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checked At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "ok",
+          "connection_status",
+          "checked_at"
+        ],
+        "title": "ConnectionTestResult"
+      },
+      "CredentialCheckBody": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "verified",
+              "not_verified",
+              "inconclusive"
+            ],
+            "title": "Status"
+          },
+          "reference_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Id",
+            "description": "The registry / service's own reference for this check"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source",
+            "description": "Who answered, e.g. WES or the medical council"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "credential_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "licence",
+                  "qualification",
+                  "certification",
+                  "registration"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Type"
+          },
+          "credential_track": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 60
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Track"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "CredentialCheckBody"
+      },
+      "CredentialCheckView": {
+        "properties": {
+          "check_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Check Id"
+          },
+          "application_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Application Id"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "automated",
+              "manual"
+            ],
+            "title": "Source"
+          },
+          "vendor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vendor"
+          },
+          "credential_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Type"
+          },
+          "credential_track": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Track"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "test",
+                  "production"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "test": {
+            "type": "boolean",
+            "title": "Test",
+            "description": "true: a test-mode result. Never treat it as a verification"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "not_configured",
+              "pending",
+              "verified",
+              "not_verified",
+              "unable_to_verify",
+              "error"
+            ],
+            "title": "Status"
+          },
+          "reference_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Id"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "consent": {
+            "$ref": "#/components/schemas/CheckConsent",
+            "description": "As it was when the check was started or recorded"
+          },
+          "advisory": {
+            "type": "boolean",
+            "title": "Advisory",
+            "default": true
+          },
+          "requested_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested By"
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Requested At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "attempt": {
+            "type": "integer",
+            "title": "Attempt",
+            "default": 1
+          },
+          "retry_of": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Of"
+          },
+          "can_retry": {
+            "type": "boolean",
+            "title": "Can Retry"
+          }
+        },
+        "type": "object",
+        "required": [
+          "check_id",
+          "application_id",
+          "source",
+          "test",
+          "status",
+          "consent",
+          "requested_at",
+          "can_retry"
+        ],
+        "title": "CredentialCheckView"
+      },
+      "CustomerMeeting": {
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "title": "Event Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "link_ready": {
+            "type": "boolean",
+            "title": "Link Ready",
+            "description": "false until a link exists. Show 'Your meeting link will appear here'."
+          },
+          "meeting_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Link"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoom",
+                  "google_meet",
+                  "teams"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "provider_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Label"
+          },
+          "passcode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passcode"
+          },
+          "dial_in": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dial In"
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts At",
+            "description": "UTC instant with a Z."
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends At"
+          },
+          "join_opens_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Join Opens At",
+            "description": "When the Join button becomes active: starts_at minus MEETING_JOIN_OPENS_MINUTES_BEFORE (15). The link itself is returned earlier so it can be copied."
+          },
+          "can_join_now": {
+            "type": "boolean",
+            "title": "Can Join Now",
+            "description": "true between join_opens_at and ends_at when a link exists."
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerSession"
+            },
+            "type": "array",
+            "title": "Sessions",
+            "description": "Sessions of the event that have their own link (only those with a link)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "event_id",
+          "link_ready",
+          "can_join_now"
+        ],
+        "title": "CustomerMeeting"
+      },
+      "CustomerSession": {
+        "properties": {
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "link_ready": {
+            "type": "boolean",
+            "title": "Link Ready"
+          },
+          "meeting_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Link"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoom",
+                  "google_meet",
+                  "teams"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "provider_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Label"
+          },
+          "passcode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passcode"
+          },
+          "dial_in": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dial In"
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts At"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends At"
+          },
+          "join_opens_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Join Opens At"
+          },
+          "can_join_now": {
+            "type": "boolean",
+            "title": "Can Join Now"
+          }
+        },
+        "type": "object",
+        "required": [
+          "link_ready",
+          "can_join_now"
+        ],
+        "title": "CustomerSession"
+      },
+      "CustomerTrainingMeetings": {
+        "properties": {
+          "training_id": {
+            "type": "string",
+            "title": "Training Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/CustomerSession"
+            },
+            "type": "array",
+            "title": "Sessions",
+            "description": "Every live session, soonest first. `link_ready: false` until a link exists."
+          }
+        },
+        "type": "object",
+        "required": [
+          "training_id",
+          "sessions"
+        ],
+        "title": "CustomerTrainingMeetings"
+      },
+      "DisconnectResponse": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "zoom",
+              "google_meet",
+              "teams"
+            ],
+            "title": "Provider"
+          },
+          "status": {
+            "type": "string",
+            "const": "not_connected",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "status"
+        ],
+        "title": "DisconnectResponse"
+      },
+      "EventMeeting": {
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "title": "Event Id"
+          },
+          "virtual": {
+            "type": "boolean",
+            "title": "Virtual",
+            "description": "false for an in-person event: show no meeting settings."
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoom",
+                  "google_meet",
+                  "teams"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "provider_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Label"
+          },
+          "auto_generate": {
+            "type": "boolean",
+            "title": "Auto Generate"
+          },
+          "connection_status": {
+            "type": "string",
+            "enum": [
+              "not_connected",
+              "connected",
+              "reconnect_needed"
+            ],
+            "title": "Connection Status"
+          },
+          "manual_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Link"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "none",
+              "created",
+              "failed",
+              "manual"
+            ],
+            "title": "Status",
+            "description": "none = no link yet; created = generated; failed = could not be created (show 'Meeting link not created' with Retry); manual = a pasted link is in use."
+          },
+          "meeting_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Link",
+            "description": "The address customers use: the pasted link if there is one, else the generated one."
+          },
+          "link_source": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "generated",
+              "none"
+            ],
+            "title": "Link Source"
+          },
+          "passcode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passcode"
+          },
+          "dial_in": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dial In"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error",
+            "description": "The provider's reason when status is failed."
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts",
+            "default": 0
+          },
+          "needs_attention": {
+            "type": "boolean",
+            "title": "Needs Attention",
+            "default": false
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapacityCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "in_progress": {
+            "type": "boolean",
+            "title": "In Progress",
+            "description": "The meeting is being created by another request: refresh shortly",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "event_id",
+          "virtual",
+          "auto_generate",
+          "connection_status",
+          "status",
+          "link_source"
+        ],
+        "title": "EventMeeting"
+      },
+      "EventMeetingUpdate": {
+        "properties": {
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoom",
+                  "google_meet",
+                  "teams"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider",
+            "description": "The provider for this event. null clears the choice (the business default is used)."
+          },
+          "auto_generate": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Generate",
+            "description": "true: the platform creates the link when the event is published. false: the merchant supplies it."
+          },
+          "manual_link": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Link",
+            "description": "A pasted link (https://...). It takes priority over a generated one. null or empty removes it."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "EventMeetingUpdate"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "MeetingAuditItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "resource_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource Type"
+          },
+          "resource_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource Id"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "action",
+          "created_at"
+        ],
+        "title": "MeetingAuditItem"
+      },
+      "MeetingAuditList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MeetingAuditItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "MeetingAuditList"
+      },
+      "MerchantProvider": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "zoom",
+              "google_meet",
+              "teams"
+            ],
+            "title": "Provider"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "platform_enabled": {
+            "type": "boolean",
+            "title": "Platform Enabled"
+          },
+          "configured": {
+            "type": "boolean",
+            "title": "Configured"
+          },
+          "can_connect": {
+            "type": "boolean",
+            "title": "Can Connect",
+            "description": "platform_enabled and configured. Show the Connect button only when true."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "not_connected",
+              "connected",
+              "reconnect_needed"
+            ],
+            "title": "Status"
+          },
+          "account_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Email"
+          },
+          "account_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Name"
+          },
+          "connected_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connected At"
+          },
+          "is_default": {
+            "type": "boolean",
+            "title": "Is Default",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "label",
+          "platform_enabled",
+          "configured",
+          "can_connect",
+          "status"
+        ],
+        "title": "MerchantProvider"
+      },
+      "MerchantProviderList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MerchantProvider"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "default_provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoom",
+                  "google_meet",
+                  "teams"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Provider"
+          },
+          "auto_generate": {
+            "type": "boolean",
+            "title": "Auto Generate",
+            "description": "The business-wide default for automatic meeting links. Each event can change it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "auto_generate"
+        ],
+        "title": "MerchantProviderList"
+      },
+      "MerchantSettings": {
+        "properties": {
+          "default_provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoom",
+                  "google_meet",
+                  "teams"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Provider"
+          },
+          "auto_generate": {
+            "type": "boolean",
+            "title": "Auto Generate",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "MerchantSettings"
+      },
+      "MerchantSettingsUpdate": {
+        "properties": {
+          "default_provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoom",
+                  "google_meet",
+                  "teams"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Provider",
+            "description": "A connected provider, or null to clear."
+          },
+          "auto_generate": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Generate"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MerchantSettingsUpdate"
+      },
+      "ProviderCapabilities": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "zoom",
+              "google_meet",
+              "teams"
+            ],
+            "title": "Provider"
+          },
+          "connection_status": {
+            "type": "string",
+            "enum": [
+              "not_connected",
+              "connected",
+              "reconnect_needed"
+            ],
+            "title": "Connection Status"
+          },
+          "meeting_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Meeting Types"
+          },
+          "participant_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Participant Limit"
+          },
+          "limit_source": {
+            "type": "string",
+            "enum": [
+              "provider",
+              "unknown"
+            ],
+            "title": "Limit Source"
+          },
+          "webinar": {
+            "$ref": "#/components/schemas/WebinarCapability"
+          },
+          "host_seats": {
+            "type": "integer",
+            "title": "Host Seats"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At",
+            "description": "When the provider last reported its limits"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "connection_status",
+          "meeting_types",
+          "limit_source",
+          "webinar",
+          "host_seats"
+        ],
+        "title": "ProviderCapabilities"
+      },
+      "ServiceBookingMeeting": {
+        "properties": {
+          "booking_id": {
+            "type": "string",
+            "title": "Booking Id"
+          },
+          "virtual": {
+            "type": "boolean",
+            "title": "Virtual",
+            "description": "false for an in-person appointment (everything else empty, status not_applicable)"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "created",
+              "failed",
+              "manual",
+              "none",
+              "not_applicable"
+            ],
+            "title": "Status",
+            "description": "created = generated meeting; failed = generation failed (see last_error; the pasted link is used if there is one); manual = the Service's pasted link is used; none = no link yet"
+          },
+          "link_source": {
+            "type": "string",
+            "enum": [
+              "generated",
+              "manual",
+              "none"
+            ],
+            "title": "Link Source"
+          },
+          "meeting_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Link",
+            "description": "The actual link customers join"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider",
+            "description": "zoom | google_meet | teams (or the pasted link's provider label)"
+          },
+          "provider_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Label"
+          },
+          "passcode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passcode",
+            "description": "Where the provider gives one (Zoom)"
+          },
+          "dial_in": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dial In"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instructions",
+            "description": "The Service's meeting instructions"
+          },
+          "auto_generate": {
+            "type": "boolean",
+            "title": "Auto Generate",
+            "description": "Whether links are created automatically for this Service"
+          },
+          "shared_with_slot": {
+            "type": "boolean",
+            "title": "Shared With Slot",
+            "description": "true: one meeting for every participant of the slot (the Service takes more than one per slot)"
+          },
+          "connection_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Status",
+            "description": "connected | reconnect_needed | not_connected for the chosen provider"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error",
+            "description": "Why the last attempt failed (no secrets)"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts",
+            "default": 0
+          },
+          "needs_attention": {
+            "type": "boolean",
+            "title": "Needs Attention",
+            "description": "Generation failed: show \"Meeting link not created\" with Retry, or ask for a pasted link"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "manual_fallback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Fallback",
+            "description": "The Service's pasted link, used whenever there is no generated meeting"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapacityCheck"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the connected account can hold a full slot; null for an in-person appointment"
+          },
+          "in_progress": {
+            "type": "boolean",
+            "title": "In Progress",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "booking_id",
+          "virtual",
+          "status",
+          "link_source",
+          "auto_generate",
+          "shared_with_slot",
+          "needs_attention"
+        ],
+        "title": "ServiceBookingMeeting",
+        "description": "GET /service-bookings/{id}/meeting: the Enterprise Admin, the assigned Provider and the Super Admin (read). Never the customer: the customer\nsees the link in the booking detail (`meeting`) during the joining window."
+      },
+      "ServiceMeetingSettings": {
+        "properties": {
+          "service_id": {
+            "type": "string",
+            "title": "Service Id"
+          },
+          "virtual": {
+            "type": "boolean",
+            "title": "Virtual",
+            "description": "false for an in-person-only Service: show no meeting settings."
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoom",
+                  "google_meet",
+                  "teams"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "provider_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Label"
+          },
+          "auto_generate": {
+            "type": "boolean",
+            "title": "Auto Generate"
+          },
+          "connection_status": {
+            "type": "string",
+            "enum": [
+              "not_connected",
+              "connected",
+              "reconnect_needed"
+            ],
+            "title": "Connection Status"
+          },
+          "manual_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Link",
+            "description": "The pasted fallback link (Service.meeting_url)"
+          },
+          "manual_passcode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Passcode"
+          },
+          "manual_instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Instructions"
+          },
+          "shared_per_slot": {
+            "type": "boolean",
+            "title": "Shared Per Slot",
+            "description": "true when the Service takes more than one participant per slot: one meeting per slot"
+          },
+          "failed_upcoming": {
+            "type": "integer",
+            "title": "Failed Upcoming",
+            "description": "Upcoming online appointments whose meeting could not be created (they use the pasted link meanwhile)",
+            "default": 0
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapacityCheck"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the connected account can hold a full slot"
+          }
+        },
+        "type": "object",
+        "required": [
+          "service_id",
+          "virtual",
+          "auto_generate",
+          "connection_status",
+          "shared_per_slot"
+        ],
+        "title": "ServiceMeetingSettings"
+      },
+      "ServiceMeetingUpdate": {
+        "properties": {
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoom",
+                  "google_meet",
+                  "teams"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider",
+            "description": "The provider that creates this Service's appointment meetings. null = the business default."
+          },
+          "auto_generate": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Generate",
+            "description": "true: a meeting is created for each confirmed online appointment (one per slot for group services)."
+          },
+          "manual_link": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Link",
+            "description": "The Service's pasted link (https://...). The fallback for any appointment without a generated meeting. null or empty removes it."
+          },
+          "manual_passcode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Passcode",
+            "description": "Passcode of the pasted link"
+          },
+          "manual_instructions": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Instructions",
+            "description": "Joining instructions shown with either link"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ServiceMeetingUpdate"
+      },
+      "SessionMeeting": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "event_session",
+              "training_session",
+              "training_lesson"
+            ],
+            "title": "Kind"
+          },
+          "resource_id": {
+            "type": "string",
+            "title": "Resource Id",
+            "description": "The event id, the live session id of a training, or (training_lesson) the training id."
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id",
+            "description": "The id to use as {session_id}: the event session id, or the lesson / live session id of a training."
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "virtual": {
+            "type": "boolean",
+            "title": "Virtual"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoom",
+                  "google_meet",
+                  "teams"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "provider_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Label"
+          },
+          "auto_generate": {
+            "type": "boolean",
+            "title": "Auto Generate"
+          },
+          "connection_status": {
+            "type": "string",
+            "enum": [
+              "not_connected",
+              "connected",
+              "reconnect_needed"
+            ],
+            "title": "Connection Status"
+          },
+          "manual_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Link"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "none",
+              "created",
+              "failed",
+              "manual"
+            ],
+            "title": "Status"
+          },
+          "meeting_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meeting Link"
+          },
+          "link_source": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "generated",
+              "none"
+            ],
+            "title": "Link Source"
+          },
+          "passcode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passcode"
+          },
+          "dial_in": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dial In"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts",
+            "default": 0
+          },
+          "needs_attention": {
+            "type": "boolean",
+            "title": "Needs Attention",
+            "default": false
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapacityCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "in_progress": {
+            "type": "boolean",
+            "title": "In Progress",
+            "default": false
+          },
+          "participant_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Participant Limit",
+            "description": "This session's own head count, when one is set"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "resource_id",
+          "virtual",
+          "auto_generate",
+          "connection_status",
+          "status",
+          "link_source"
+        ],
+        "title": "SessionMeeting",
+        "description": "The meeting of one session of an event, or one live session of a training."
+      },
+      "SessionMeetingList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SessionMeeting"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "SessionMeetingList"
+      },
+      "SessionMeetingUpdate": {
+        "properties": {
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "zoom",
+                  "google_meet",
+                  "teams"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider",
+            "description": "The provider for this event. null clears the choice (the business default is used)."
+          },
+          "auto_generate": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Generate",
+            "description": "true: the platform creates the link when the event is published. false: the merchant supplies it."
+          },
+          "manual_link": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Link",
+            "description": "A pasted link (https://...). It takes priority over a generated one. null or empty removes it."
+          },
+          "participant_limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 100000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Participant Limit",
+            "description": "This session's own head count, at most the event's or training's capacity. null = use that capacity. It decides whether the meeting account is big enough; it does not limit registration."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SessionMeetingUpdate"
+      },
+      "StartCheckBody": {
+        "properties": {
+          "vendor": {
+            "type": "string",
+            "maxLength": 40,
+            "title": "Vendor"
+          },
+          "credential_type": {
+            "type": "string",
+            "enum": [
+              "licence",
+              "qualification",
+              "certification",
+              "registration"
+            ],
+            "title": "Credential Type"
+          },
+          "credential_track": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 60
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Track"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "vendor",
+          "credential_type"
+        ],
+        "title": "StartCheckBody"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      },
+      "Vendor": {
+        "properties": {
+          "vendor": {
+            "type": "string",
+            "title": "Vendor"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "licence",
+              "education",
+              "identity"
+            ],
+            "title": "Kind"
+          },
+          "adapter": {
+            "type": "string",
+            "title": "Adapter",
+            "description": "The integration behind it; none = not connected, record results by hand"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "disabled",
+              "not_configured"
+            ],
+            "title": "Status"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "test",
+              "production"
+            ],
+            "title": "Mode"
+          },
+          "countries": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Countries"
+          },
+          "professions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Professions"
+          },
+          "credential_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Credential Types"
+          },
+          "credential_tracks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Credential Tracks"
+          },
+          "config": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Config"
+          },
+          "secrets_set": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Secrets Set",
+            "description": "Names of the stored credentials; their values are never returned"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/VendorField"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "shared_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Shared Fields"
+          },
+          "limitations": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limitations"
+          },
+          "cost_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Note"
+          },
+          "last_tested_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Tested At"
+          },
+          "last_test_ok": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Test Ok"
+          },
+          "last_test_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Test Message"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "vendor",
+          "label",
+          "kind",
+          "adapter",
+          "status",
+          "enabled",
+          "mode",
+          "countries",
+          "professions",
+          "credential_types",
+          "credential_tracks",
+          "config",
+          "secrets_set",
+          "fields",
+          "shared_fields"
+        ],
+        "title": "Vendor"
+      },
+      "VendorAdapterInfo": {
+        "properties": {
+          "adapter": {
+            "type": "string",
+            "title": "Adapter"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "modes": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "test",
+                "production"
+              ]
+            },
+            "type": "array",
+            "title": "Modes"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/VendorField"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "shared_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Shared Fields",
+            "description": "The application fields sent to the vendor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "adapter",
+          "label",
+          "modes",
+          "fields",
+          "shared_fields"
+        ],
+        "title": "VendorAdapterInfo"
+      },
+      "VendorAuditItem": {
+        "properties": {
+          "vendor": {
+            "type": "string",
+            "title": "Vendor"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "details": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Details"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "vendor",
+          "action",
+          "details",
+          "created_at"
+        ],
+        "title": "VendorAuditItem"
+      },
+      "VendorAuditPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/VendorAuditItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "VendorAuditPage"
+      },
+      "VendorCatalog": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Vendor"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "adapters": {
+            "items": {
+              "$ref": "#/components/schemas/VendorAdapterInfo"
+            },
+            "type": "array",
+            "title": "Adapters"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "adapters"
+        ],
+        "title": "VendorCatalog"
+      },
+      "VendorField": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "secret": {
+            "type": "boolean",
+            "title": "Secret"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required"
+          },
+          "choices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choices"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "secret",
+          "required"
+        ],
+        "title": "VendorField"
+      },
+      "VendorSettings": {
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "licence",
+                  "education",
+                  "identity"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "adapter": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 30
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Adapter"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "test",
+                  "production"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "countries": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 250
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Countries",
+            "description": "ISO 3166-1 alpha-2"
+          },
+          "professions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Professions"
+          },
+          "credential_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "licence",
+                    "qualification",
+                    "certification",
+                    "registration"
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Types"
+          },
+          "credential_tracks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Tracks"
+          },
+          "config": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config"
+          },
+          "secrets": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secrets"
+          },
+          "limitations": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limitations"
+          },
+          "cost_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "VendorSettings"
+      },
+      "VendorTestResult": {
+        "properties": {
+          "vendor": {
+            "type": "string",
+            "title": "Vendor"
+          },
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "test",
+              "production"
+            ],
+            "title": "Mode"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checked At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "vendor",
+          "ok",
+          "message",
+          "mode",
+          "checked_at"
+        ],
+        "title": "VendorTestResult"
+      },
+      "VerificationCheck": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "document_ai",
+              "credential",
+              "online"
+            ],
+            "title": "Kind"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "completed | unavailable (AI) / pending | verified | not_verified | inconclusive (credential)"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "reference_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Id"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence",
+            "description": "0 - 1. Advisory only"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result",
+            "description": "document_ai: {advice: ok|review|concern, documents: [{kind, flags, matches, confidence}]}. online: {summary, findings, sources, risk_flags}"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "Why a check is unavailable"
+          },
+          "requested_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested By"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "created_at"
+        ],
+        "title": "VerificationCheck"
+      },
+      "WebinarCapability": {
+        "properties": {
+          "supported": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported",
+            "description": "null = the provider did not say"
+          },
+          "participant_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Participant Limit"
+          },
+          "creation_available": {
+            "type": "boolean",
+            "title": "Creation Available",
+            "description": "false: the platform does not create webinars yet",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "WebinarCapability"
+      }
+    },
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "JWT **access token** for authenticated API requests.\n\n## Primary \u2014 Invigorate Auth (Production)\n\n1. Login: `POST https://admin.apis.invigor8.app/api/v1/auth/login`\n2. Copy: `tokens.access_token` from the response\n3. Click **Authorize** above and paste the token (Swagger adds `Bearer ` automatically)\n4. Call any protected endpoint on this marketplace API\n\n| Setting | Value |\n|---------|-------|\n| Algorithm | RS256 |\n| Issuer (`iss`) | `https://auth.invigor8.app/realms/invigorate-healthcare` |\n| Audience (`aud`) | `invigorate-api` **or** `azp=invigorate-api` |\n| JWKS | `https://auth.invigor8.app/realms/invigorate-healthcare/protocol/openid-connect/certs` |\n| User ID claim | `sub` (Keycloak user ID) |\n| App User UUID | `GET /api/v1/auth/me` on auth API (different from `sub`) |\n\n**Role claims:** `isSuperAdmin` (Platform Super Admin login \u2192 `super_admin`), `tenant_role`, `user_role`, `tenant_rbac_roles`, `tenant_permissions`\n\nSee **Authentication** \u2192 `GET /api/v1/auth/integration` for full reference.\n\n**Dual auth (same routes, no duplicate APIs):**\n- **Enterprise Admin portal** \u2014 HttpOnly cookie `access_token` (`credentials: include`)\n- **Platform Super Admin portal** \u2014 `Authorization: Bearer <access_token>` from dedicated Super Admin login\n\nBoth use the same JWT validation path (`get_current_user`). Public catalog GETs (products, services) remain unauthenticated.\n\n## Fallback \u2014 Local dev token (Testing only)\n\n`GET /api/v1/auth/dev-token` when `ENABLE_DEV_TOKEN=true` \u2014 local HS256 token, not Invigorate auth."
+      }
+    }
+  }
+}

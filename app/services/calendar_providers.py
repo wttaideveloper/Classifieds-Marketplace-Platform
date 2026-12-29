@@ -76,6 +76,7 @@ class CalendarProvider:
     key = label = ""
     authorize, token = "", ""
     scopes = ""
+    required_scopes: tuple[str, ...] = ()        # must all be granted, or the connection is refused
 
     def __init__(self, client_id: str | None = None, client_secret: str | None = None, session=None):
         self.client_id, self.client_secret, self.session = client_id or "", client_secret or "", session
@@ -102,6 +103,7 @@ class CalendarProvider:
 
 
 class GoogleCalendar(CalendarProvider):
+    required_scopes = ("https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.calendarlist.readonly")
     key, label = "google", "Google Calendar"
     authorize, token = "https://accounts.google.com/o/oauth2/v2/auth", "https://oauth2.googleapis.com/token"
     scopes = ("https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly "

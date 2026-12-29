@@ -227,6 +227,8 @@ class CredentialCheckBody(BaseModel):
     reference_id: str | None = Field(None, max_length=120, description="The registry / service's own reference for this check")
     source: str | None = Field(None, max_length=40, description="Who answered, e.g. WES or the medical council")
     note: str | None = Field(None, max_length=500)
+    credential_type: Literal["licence", "qualification", "certification", "registration"] | None = None
+    credential_track: str | None = Field(None, max_length=60)
 
 
 class VerificationCheck(BaseModel):
@@ -241,6 +243,148 @@ class VerificationCheck(BaseModel):
     requested_by: UUID | None = None
     created_at: datetime
     completed_at: datetime | None = None
+
+
+CredentialType = Literal["licence", "qualification", "certification", "registration"]
+CheckStatus = Literal["not_configured", "pending", "verified", "not_verified", "unable_to_verify", "error"]
+
+
+class VendorField(BaseModel):
+    key: str
+    label: str
+    secret: bool
+    required: bool
+    choices: list[str] | None = None
+
+
+class VendorAdapterInfo(BaseModel):
+    adapter: str
+    label: str
+    modes: list[Literal["test", "production"]]
+    fields: list[VendorField]
+    shared_fields: list[str] = Field(..., description="The application fields sent to the vendor")
+
+
+class Vendor(BaseModel):
+    vendor: str
+    label: str
+    kind: Literal["licence", "education", "identity"]
+    adapter: str = Field(..., description="The integration behind it; none = not connected, record results by hand")
+    status: Literal["ready", "disabled", "not_configured"]
+    enabled: bool
+    mode: Literal["test", "production"]
+    countries: list[str]
+    professions: list[str]
+    credential_types: list[str]
+    credential_tracks: list[str]
+    config: dict
+    secrets_set: list[str] = Field(..., description="Names of the stored credentials; their values are never returned")
+    fields: list[VendorField]
+    shared_fields: list[str]
+    limitations: str | None = None
+    cost_note: str | None = None
+    last_tested_at: datetime | None = None
+    last_test_ok: bool | None = None
+    last_test_message: str | None = None
+    updated_at: datetime | None = None
+
+
+class VendorCatalog(BaseModel):
+    items: list[Vendor]
+    adapters: list[VendorAdapterInfo]
+
+
+class VendorSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str | None = Field(None, min_length=1, max_length=120)
+    kind: Literal["licence", "education", "identity"] | None = None
+    adapter: str | None = Field(None, max_length=30)
+    enabled: bool | None = None
+    mode: Literal["test", "production"] | None = None
+    countries: list[str] | None = Field(None, max_length=250, description="ISO 3166-1 alpha-2")
+    professions: list[str] | None = Field(None, max_length=100)
+    credential_types: list[CredentialType] | None = None
+    credential_tracks: list[str] | None = Field(None, max_length=50)
+    config: dict | None = None
+    secrets: dict[str, str | None] | None = None
+    limitations: str | None = Field(None, max_length=2000)
+    cost_note: str | None = Field(None, max_length=1000)
+
+
+class VendorTestResult(BaseModel):
+    vendor: str
+    ok: bool
+    message: str
+    mode: Literal["test", "production"]
+    checked_at: datetime
+
+
+class VendorAuditItem(BaseModel):
+    vendor: str
+    action: str
+    actor_id: UUID | None = None
+    details: dict
+    created_at: datetime
+
+
+class VendorAuditPage(BaseModel):
+    items: list[VendorAuditItem]
+    total: int
+
+
+class StartCheckBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    vendor: str = Field(..., max_length=40)
+    credential_type: CredentialType
+    credential_track: str | None = Field(None, max_length=60)
+
+
+class CheckConsent(BaseModel):
+    given: bool
+    given_at: str | None = None
+    notice_version: str | None = None
+
+
+class CredentialCheckView(BaseModel):
+    check_id: UUID
+    application_id: UUID
+    source: Literal["automated", "manual"]
+    vendor: str | None = None
+    credential_type: str | None = None
+    credential_track: str | None = None
+    mode: Literal["test", "production"] | None = None
+    test: bool = Field(..., description="true: a test-mode result. Never treat it as a verification")
+    status: CheckStatus
+    reference_id: str | None = None
+    summary: str | None = None
+    error: str | None = None
+    consent: CheckConsent = Field(..., description="As it was when the check was started or recorded")
+    advisory: bool = True
+    requested_by: UUID | None = None
+    requested_at: datetime
+    completed_at: datetime | None = None
+    attempt: int = 1
+    retry_of: UUID | None = None
+    can_retry: bool
+
+
+class CheckVendor(BaseModel):
+    vendor: str
+    label: str
+    kind: str
+    availability: Literal["ready", "disabled", "not_configured"]
+    mode: Literal["test", "production"]
+    status: CheckStatus | None = Field(None, description="The latest automated check; not_configured when it cannot run; null = ready, never run")
+    credential_types: list[str]
+    credential_tracks: list[str]
+
+
+class ApplicationChecks(BaseModel):
+    application_id: UUID
+    advisory: bool = True
+    consent: CheckConsent
+    vendors: list[CheckVendor]
+    items: list[CredentialCheckView]
 
 
 class VerificationSummary(BaseModel):

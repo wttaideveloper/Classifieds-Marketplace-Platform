@@ -28,7 +28,7 @@ An event of another business is a plain 404, like the event detail. A training o
 3. For an online or hybrid event the merchant chooses a provider, or relies on the business default, and leaves **automatic links** on or off.
 4. **Automatic:** when the event is published (or the merchant presses Generate) the platform creates the meeting at the provider with the event's title, start and end, and saves the link on the event. If the event is rescheduled the meeting is moved and the link stays the same. If the event is cancelled, withdrawn from published, or deleted, the meeting is deleted at the provider.
 5. **Manual:** the merchant can paste any link. A pasted link always wins over a generated one. A link already typed into the event form counts as pasted.
-6. If creating the meeting fails the event is not affected. The failure is recorded, retried a few times in the background (every 10 minutes, up to 5 attempts), and shown on the event with a Retry button and the option to paste a link.
+6. If creating the meeting fails the event is not affected. The failure is recorded, retried a few times in the background (every 10 minutes, up to 5 attempts), and shown on the event with a Retry button and the option to paste a link. Exceptions since 29 December 2026: when Zoom does not clearly answer there is no automatic retry, and when the account is too small nothing is sent to the provider until the numbers fit (see [meeting-capacity-and-verification.md](meeting-capacity-and-verification.md)).
 7. Customers registered for the event open **My meeting** (section 6). The link is also saved as the event's own `meeting_link`, so the existing endpoints (`GET /events/{id}/meeting-link`) and reminder emails use it unchanged.
 
 ## 3. Platform switches (Super Admin)
@@ -68,7 +68,9 @@ An event of another business is a plain 404, like the event detail. A training o
 2. Redirect the browser to `authorization_url`. The merchant signs in at the provider and agrees. The platform never sees their password.
 3. The provider sends them to `GET /api/v1/meetings/oauth/callback/{provider}` (called by the provider, not by the app). It stores the connection and redirects to
    `{FRONTEND_URL}/settings/meetings?meeting_provider=zoom&meeting_connected=true`
-   or `...&meeting_connected=false&reason=denied` (also `invalid_state`, `provider_unavailable`, `provider_rejected`, `provider_timeout`, `network_error`).
+   or `...&meeting_connected=false&reason=denied` (also `invalid_state`, `provider_unavailable`, `provider_rejected`, `provider_timeout`, `network_error`, `missing_permissions`).
+
+   `missing_permissions` (Google Meet): the person did not tick the calendar permission on Google's screen. Nothing is saved; ask them to connect again and tick it. A connection already saved that way turns `reconnect_needed` on the next Generate or connection test.
 
 **Microsoft Teams needs a work or school account** with a Teams licence: Graph does not support creating online meetings for a personal account (outlook.com, hotmail.com). Teams sign-in therefore uses Microsoft's `organizations` endpoint (when `MICROSOFT_TENANT` is `common`), so Microsoft itself refuses a personal account on its sign-in page. The Outlook **calendar** connection is separate and still accepts personal accounts. If Graph refuses a meeting, `last_error` carries its message, HTTP status, error code and request id.
 4. The app then calls `GET /meetings/providers` to show the account name.

@@ -23,6 +23,7 @@ def _graph_time(dt: datetime) -> str:
 
 class TeamsProvider(MeetingProvider):
     key, label = "teams", "Microsoft Teams"
+    idempotent_create = True                  # createOrGet with the request_id as externalId
 
     def __init__(self, client_id: str | None = None, client_secret: str | None = None, tenant: str | None = None, session=None):
         self.client_id = client_id if client_id is not None else settings.MICROSOFT_CLIENT_ID
@@ -72,14 +73,22 @@ class TeamsProvider(MeetingProvider):
     def _body(spec: MeetingSpec) -> dict:
         return {"subject": spec.title[:200], "startDateTime": _graph_time(spec.start_utc), "endDateTime": _graph_time(spec.end_utc)}
 
+    def check(self, tokens: Tokens) -> None:
+        call(self.session, "GET", f"{GRAPH}/me", headers=self._headers(tokens))
+
     def create(self, tokens: Tokens, spec: MeetingSpec) -> MeetingResult:
+        url, payload = f"{GRAPH}/me/onlineMeetings", self._body(spec)
+        if spec.request_id:                                    # returns the meeting an earlier attempt made instead of a second one
+            url, payload = f"{url}/createOrGet", {**payload, "externalId": spec.request_id}
         try:
-            body = call(self.session, "POST", f"{GRAPH}/me/onlineMeetings", headers=self._headers(tokens), json=self._body(spec))
+            body = call(self.session, "POST", url, headers=self._headers(tokens), json=payload)
         except ProviderError as exc:
             if exc.code != "provider_rejected":
                 raise
             explain = f"{NEEDS_WORK_ACCOUNT} " if "authenticating with resource" in exc.message.lower() else ""
             raise ProviderError(f"{explain}Microsoft said: {exc.message} ({exc.upstream})", code=exc.code, upstream=exc.upstream)
+        if spec.retrying and spec.request_id:                  # found rather than made: the date or title may have changed since
+            self.update(tokens, body["id"], spec)
         audio = body.get("audioConferencing") or {}
         dial_in = {"number": audio.get("tollNumber"), "conference_id": audio.get("conferenceId")} if audio.get("tollNumber") else None
         return MeetingResult(external_id=body["id"], join_url=body["joinWebUrl"], dial_in=dial_in)

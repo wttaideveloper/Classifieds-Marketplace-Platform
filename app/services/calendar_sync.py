@@ -127,6 +127,10 @@ def finish_connect(db: Session, key: str, code: str | None, state: str | None, e
     except Exception:
         logger.exception("calendar provider %s code exchange failed", key)
         return {"ok": False, "provider": key, "reason": "provider_error"}
+    needed = getattr(get_provider(key), "required_scopes", ())
+    granted = set((tokens.scope or "").split())
+    if granted and "https://www.googleapis.com/auth/calendar" not in granted and not set(needed) <= granted:
+        return {"ok": False, "provider": key, "reason": "missing_permissions"}
     conn = connection(db, tenant_id)
     if conn is not None and conn.provider != key:
         return {"ok": False, "provider": key, "reason": "already_connected"}
