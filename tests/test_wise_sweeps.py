@@ -244,3 +244,19 @@ def test_a_timeout_is_not_definite():
     with pytest.raises(WiseError) as caught:
         WiseClient("tok", "https://wise.example", Session(error=requests.Timeout())).profiles()
     assert caught.value.definite is False
+
+
+@pytest.mark.parametrize("mode,configured,expected", [
+    ("sandbox", "", "https://api.wise-sandbox.com/2026Q4"),
+    ("live", "", "https://api.wise.com/2026Q4"),
+    ("sandbox", "https://api.wise-sandbox.com", "https://api.wise-sandbox.com/2026Q4"),          # a bare host answered 404 on every call
+    ("sandbox", " https://api.wise-sandbox.com/ ", "https://api.wise-sandbox.com/2026Q4"),
+    ("sandbox", "https://api.wise-sandbox.com/2026Q4/", "https://api.wise-sandbox.com/2026Q4"),
+    ("sandbox", "https://wise.example/proxy", "https://wise.example/proxy"),
+])
+def test_the_address_always_carries_the_api_version(monkeypatch, mode, configured, expected):
+    monkeypatch.setattr(wise_client.settings, "WISE_MODE", mode)
+    monkeypatch.setattr(wise_client.settings, "WISE_API_BASE_URL", configured)
+
+    assert wise_client.new_client().base_url == expected
+

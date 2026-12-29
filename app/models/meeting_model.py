@@ -1,11 +1,12 @@
 """Virtual meeting providers (Zoom, Google Meet, Microsoft Teams): platform switches, merchant connections, links.
 
 The platform only creates and shares meeting links. Nothing here runs a call, records it or tracks who joined.
+The transcript tables are storage only; nothing fills them yet.
 """
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, Column, DateTime, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.db.database import Base
@@ -92,6 +93,51 @@ class MeetingLink(Base):
         UniqueConstraint("resource_type", "resource_id", "scope", name="uq_meeting_link_resource"),
         Index("ix_meeting_links_status", "status", "attempts"),
     )
+
+
+class MeetingTranscript(Base):
+    """What was said in one meeting. Storage only: nothing fetches, writes or returns it yet, so nobody can read one."""
+
+    __tablename__ = "meeting_transcripts"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    resource_type = Column(String(30), nullable=False)                         # as in meeting_links
+    resource_id = Column(UUID(as_uuid=True), nullable=False)
+    scope = Column(String(100), nullable=False, default="")
+    provider = Column(String(20), nullable=False)
+    provider_meeting_id = Column(String(255), nullable=False)                  # one place can hold several meetings over time
+    language = Column(String(20))
+    started_at = Column(DateTime)
+    ended_at = Column(DateTime)
+    status = Column(String(12), nullable=False, default="pending")             # pending | available | unavailable | failed
+    consent_reference = Column(String(100))                                    # the consent that allows it to be kept
+    fetched_at = Column(DateTime)
+    delete_after = Column(DateTime, index=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_meeting_id", "started_at", name="uq_meeting_transcript_meeting"),
+        Index("ix_meeting_transcripts_resource", "resource_type", "resource_id", "scope"),
+    )
+
+
+class MeetingTranscriptSegment(Base):
+    """One thing one person said. Name and words are stored encrypted (see meeting_crypto)."""
+
+    __tablename__ = "meeting_transcript_segments"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    transcript_id = Column(UUID(as_uuid=True), ForeignKey("meeting_transcripts.id", ondelete="CASCADE"), nullable=False)
+    position = Column(Integer, nullable=False)
+    speaker_label = Column(Text)                                               # encrypted
+    user_id = Column(UUID(as_uuid=True), nullable=True)                        # the matched IHP user, when known
+    start_ms = Column(Integer)
+    end_ms = Column(Integer)
+    text = Column(Text, nullable=False)                                        # encrypted
+
+    __table_args__ = (UniqueConstraint("transcript_id", "position", name="uq_meeting_transcript_segment_position"),)
 
 
 class MeetingAudit(Base):

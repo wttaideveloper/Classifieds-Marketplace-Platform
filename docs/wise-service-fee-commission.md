@@ -22,6 +22,7 @@ Everything is **off until the Super Admin sets it**: with no policy saved, check
 
 1. `alembic upgrade head` (revision `y6f0d4b8c3e5`: new columns default to 0 and three new tables; no data is changed).
 2. For Wise only: `WISE_API_TOKEN`, `WISE_PROFILE_ID` (optional when the token has one business profile), `WISE_MODE=sandbox|live`, optional `WISE_API_BASE_URL`.
+   Leave the address empty: the paths are Wise's versioned ones (`/2026Q4/...`), and an address that is only a host gets the version added.
    The token stays on the server and is never returned or logged.
 
 ## Wise routes (Super Admin; 403 `WISE_FORBIDDEN`)

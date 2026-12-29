@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 import requests
 
@@ -16,7 +17,8 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-BASE_URLS = {"sandbox": "https://api.wise-sandbox.com/2026Q4", "live": "https://api.wise.com/2026Q4"}
+HOSTS = {"sandbox": "https://api.wise-sandbox.com", "live": "https://api.wise.com"}
+API_VERSION = "2026Q4"                          # every path below belongs to this version: without it in the address Wise answers 404
 TIMEOUT_SECONDS = 20
 
 
@@ -89,5 +91,11 @@ class WiseClient:
         return self._call("POST", f"/profiles/{profile_id}/balance-movements", body={"quoteId": quote_id}, headers={"X-idempotence-uuid": idempotence_uuid})
 
 
+def base_url() -> str:
+    """WISE_API_BASE_URL, or Wise's host for WISE_MODE. An address that is only a host gets the API version; one with a path is used as it is."""
+    url = (settings.WISE_API_BASE_URL.strip() or HOSTS[settings.WISE_MODE]).rstrip("/")
+    return url if urlsplit(url).path else f"{url}/{API_VERSION}"
+
+
 def new_client() -> WiseClient:
-    return WiseClient(settings.WISE_API_TOKEN.strip(), settings.WISE_API_BASE_URL.strip() or BASE_URLS[settings.WISE_MODE])
+    return WiseClient(settings.WISE_API_TOKEN.strip(), base_url())

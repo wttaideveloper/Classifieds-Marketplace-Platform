@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Header, Path, Query, Request, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.payment_access import PayActor, get_pay_actor, require_merchant_or_admin, require_super_admin
@@ -9,7 +9,8 @@ from app.db.database import get_db
 from app.schemas.payment_schema import (
     CheckoutResponse, PaymentListResponse, PaymentRequest, PaymentResponse, QuoteResponse, RetryRequest, ReviewDecision, WebhookAck,
 )
-from app.services import payment_service, payment_view
+from app.models.payment_model import Payment
+from app.services import payment_service, payment_view, purchase_history
 
 router = APIRouter(tags=["Payments"])
 
@@ -67,6 +68,8 @@ async def payment_webhook(provider: str, request: Request, db: Session = Depends
 @router.get("", response_model=PaymentListResponse, summary="Payment history",
             description="FR-PAY-03. A customer sees their own payments, a business the payments made to it, the platform all. Newest first. "
                         "This lists every attempt (created, requires_action, failed, cancelled, expired ...), each with `status` and `status_label`. "
+                        "A cancelled booking / order / registration / enrolment stays listed: `status` reads cancelled, refunded or partially_refunded "
+                        "(`payment_status` keeps the state of the money), and a customer also sees cancelled ones that never had a payment (`record_type`). The `status` filter matches what is shown for a customer, and the state of the money for a business or admin. "
                         "A **My Transactions / purchase history** screen should send `paid_only=true`: only money actually taken "
                         "(succeeded, partially_refunded, refunded). A price quote (POST /payments/quote) never appears here: it creates nothing.")
 def payment_history(
@@ -77,16 +80,29 @@ def payment_history(
     date_from: datetime | None = Query(None), date_to: datetime | None = Query(None), page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=200),
     db: Session = Depends(get_db), actor: PayActor = Depends(get_pay_actor),
 ):
-    rows, total = payment_service.list_payments(db, actor, status=status_filter, currency=currency, purchase_type=purchase_type, purchase_id=purchase_id, tenant_id=tenant_id,
-                                                customer_user_id=customer_user_id, date_from=date_from, date_to=date_to, needs_reconciliation=needs_reconciliation,
-                                                paid_only=paid_only, page=page, page_size=page_size)
-    names = payment_view.customer_names(db, rows)
-    return PaymentListResponse(items=[payment_view.payment_response(db, p, actor, names) for p in rows], total=total, page=page, page_size=page_size)
+    if actor.role == "customer":
+        rows, total = purchase_history.customer_history(db, actor, status=status_filter, currency=currency, purchase_type=purchase_type, purchase_id=purchase_id,
+                                                        date_from=date_from, date_to=date_to, paid_only=paid_only, page=page, page_size=page_size)
+    else:
+        rows, total = payment_service.list_payments(db, actor, status=status_filter, currency=currency, purchase_type=purchase_type, purchase_id=purchase_id,
+                                                    tenant_id=tenant_id, customer_user_id=customer_user_id, date_from=date_from, date_to=date_to,
+                                                    needs_reconciliation=needs_reconciliation, paid_only=paid_only, page=page, page_size=page_size)
+    payments = [row for row in rows if isinstance(row, Payment)]
+    names, shown = payment_view.customer_names(db, payments), purchase_history.states(db, payments)
+    items = [payment_view.payment_response(db, row, actor, names, shown) if isinstance(row, Payment) else row for row in rows]
+    return PaymentListResponse(items=items, total=total, page=page, page_size=page_size)
 
 
 @router.get("/{payment_id}", response_model=PaymentResponse, summary="Payment details", description="The payment with its items, tax, exchange rate and what you can do with it now (`actions`).")
 def get_payment(payment_id: UUID = Path(...), db: Session = Depends(get_db), actor: PayActor = Depends(get_pay_actor)):
-    return payment_view.payment_response(db, payment_service.get_visible(db, actor, payment_id), actor)
+    try:
+        payment = payment_service.get_visible(db, actor, payment_id)
+    except HTTPException as exc:
+        entry = next((e for e in purchase_history.unpaid_cancellations(db, actor) if e.id == payment_id), None) if exc.status_code == 404 else None
+        if entry is None:
+            raise
+        return entry
+    return payment_view.payment_response(db, payment, actor)
 
 
 @router.get("/{payment_id}/checkout", response_model=CheckoutResponse, summary="Open the checkout of an unpaid payment",

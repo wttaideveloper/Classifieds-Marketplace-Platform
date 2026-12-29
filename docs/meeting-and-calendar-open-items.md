@@ -21,21 +21,21 @@ documented as not supporting meetings created that way, so **today's Teams meeti
 **Before building:** prove with one real Microsoft 365 test account that a meeting created this way returns a transcript through the API, and which
 admin consent that needs.
 
-## 2. Transcripts (proposed structure, not built)
+## 2. Transcripts (tables built, nothing fills them)
 
-Nothing stores transcripts yet. Proposed, independent of the meeting provider:
+The two tables exist (revision `a8b2f6d0e5a7`), independent of the meeting provider. There is no fetch job and no API, so nothing is stored or readable yet.
 
 | Record | Fields |
 |---|---|
 | `meeting_transcript` | business, resource (event / session / training / booking), provider, provider meeting id, language, started/ended, status (`pending`, `available`, `unavailable`, `failed`), consent reference, fetched at, delete after |
 | `meeting_transcript_segment` | transcript, order, speaker label, matched IHP user (optional), start and end offset (ms), text |
 
-Encrypted at rest, fetched by a background job, and readable by nobody until access rules exist. AI recommendations would read only transcripts whose consent allows it.
+Speaker labels and text must be written through `meeting_crypto.encrypt`; whoever builds the fetch job has to do that, and delete rows past `delete_after`. AI recommendations would read only transcripts whose consent allows it.
 
 **To decide:** who may read one; who must consent, and what happens if one person refuses; how long it is kept; whether participants can ask for deletion;
 whether AI use needs its own consent. Google Meet deletes transcript entries 30 days after a meeting, so fetching cannot wait, and needs a Workspace edition with transcription.
 
-## 3. CalDAV: resync duplicates and rescheduling (OPEN, not fixed, not reproduced)
+## 3. CalDAV: resync duplicates and rescheduling (defensive fix made, not reproduced)
 
 Reported in testing. The reports themselves have not reached the backend yet.
 
@@ -48,4 +48,4 @@ The fake server in the tests follows the standard, so tests would not show this.
 **Needed from the tester:** server (iCloud, Zoho, other); the sync item's `status` and `last_error` after rescheduling; whether duplicates appear after every resync
 or once; whether the chosen calendar was changed in between (entries in the old calendar are left there by design).
 
-**Likely fix if confirmed:** on 412, check whether the entry exists and overwrite it instead of creating a new one.
+**Fix made:** on 412 the entry is now looked up and overwritten if it exists; only a missing entry is created anew. It is not confirmed that this is what the tester saw, and copies already made stay in the calendar.

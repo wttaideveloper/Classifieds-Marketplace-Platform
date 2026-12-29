@@ -225,11 +225,22 @@ class CalDavCalendar:
     def update(self, tokens: Tokens, calendar_id: str | None, external_id: str, entry: CalendarEntry, *, restore: bool = False) -> None:
         """Replaces the entry. Gone from this calendar -> NotFoundExternally, also with `restore`: the sync then creates it anew."""
         url = self._target(tokens, calendar_id) + external_id
-        status = self._put(tokens, url, self._ics(external_id, entry), {"If-Match": "*"})
+        body = self._ics(external_id, entry)
+        status = self._put(tokens, url, body, {"If-Match": "*"})
+        if status == 412 and self._exists(tokens, url):     # a server that refuses `*` for an entry it has: a new one would be a second copy
+            status = self._put(tokens, url, body, {})
         if status in (404, 409, 410, 412):
             raise NotFoundExternally()
         if status not in (200, 201, 204):
             raise self._refused(status)
+
+    def _exists(self, tokens: Tokens, url: str) -> bool:
+        response, _ = self._request("GET", url, tokens)
+        if response.status == 200:
+            return True
+        if response.status in (404, 410):
+            return False
+        raise self._refused(response.status)                # unknown: writing a new entry could leave two
 
     def delete(self, tokens: Tokens, calendar_id: str | None, external_id: str) -> None:
         response, _ = self._request("DELETE", self._target(tokens, calendar_id) + external_id, tokens)

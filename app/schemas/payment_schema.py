@@ -149,8 +149,17 @@ class TaxSummary(BaseModel):
 
 class PaymentResponse(BaseModel):
     id: UUID
-    status: str
+    status: str = Field(..., description="The payment's state, except that a cancelled purchase reads `cancelled` (or `refunded` / `partially_refunded` once a "
+                                         "refund is under way or done). `payment_status` is always the state of the money")
     status_label: str
+    record_type: str = Field("payment", description="`payment`, or `cancelled_purchase`: a cancelled booking / order / registration / enrolment that never had a "
+                                                    "payment (read only, only in the customer's own history)")
+    payment_status: str | None = Field(None, description="The state of the money: a payment status, or `no_payment_record` for a cancelled purchase the app holds no payment for")
+    purchase_status: str | None = Field(None, description="`cancelled` when what was bought is cancelled, else null")
+    purchase_cancelled_at: datetime | None = None
+    cancel_reason: str | None = None
+    refund_status: str | None = Field(None, description="`processing` or `completed`; null when nothing is refunded")
+    refund_pending_amount: Money = Field(Decimal(0), description="Approved or processing refunds not yet completed, in the charge currency")
     purchase_type: str
     purchase_id: str
     attempt_no: int

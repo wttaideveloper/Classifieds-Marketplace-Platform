@@ -10,6 +10,7 @@ from app.schemas.payment_schema import PaymentResponse, QuoteResponse, RiskOut
 from app.schemas.refund_schema import RefundResponse
 from app.schemas.settlement_schema import SettlementConfigResponse, SettlementItemResponse, SettlementResponse
 from app.services import currency_service, payment_service, refund_service, service_fee
+from app.services import purchase_history
 from app.utils.money import quantize, to_decimal
 
 
@@ -98,12 +99,17 @@ def customer_names(db: Session, payments: list[Payment]) -> dict:
     return names
 
 
-def payment_response(db: Session, payment: Payment, actor, names: dict | None = None) -> PaymentResponse:
+def payment_response(db: Session, payment: Payment, actor, names: dict | None = None, shown: dict | None = None) -> PaymentResponse:
+    state = (shown if shown is not None else purchase_history.states(db, [payment]))[payment.id]
+    cancellation = state.cancellation
     manager = actor.is_super_admin or (actor.role == "merchant" and payment.tenant_id == actor.tenant_id)
     details = payment.tax_details or {}
     paid = payment.status in ("succeeded", "partially_refunded")
     return PaymentResponse(
-        id=payment.id, status=payment.status, status_label=payment_service.STATUS_LABELS.get(payment.status, payment.status), purchase_type=payment.purchase_type,
+        id=payment.id, status=state.status, status_label=state.status_label, payment_status=payment.status, purchase_type=payment.purchase_type,
+        purchase_status=purchase_history.CANCELLED if cancellation else None, purchase_cancelled_at=cancellation.at if cancellation else None,
+        cancel_reason=cancellation.reason if cancellation else None, refund_status=state.refund_status,
+        refund_pending_amount=_q(db, state.refund_pending, payment.charge_currency),
         purchase_id=payment.purchase_id, attempt_no=payment.attempt_no, retry_of_id=payment.retry_of_id, tenant_id=payment.tenant_id, customer_user_id=payment.customer_user_id,
         customer_email=payment.customer_email, customer_name=(names if names is not None else customer_names(db, [payment])).get(payment.id),
         provider=payment.provider, capture_method=payment.capture_method, item_currency=payment.item_currency,
@@ -122,8 +128,9 @@ def payment_response(db: Session, payment: Payment, actor, names: dict | None = 
         tax_breakdown=details.get("breakdown") or [], reverse_charge=bool(details.get("reverse_charge")), is_tax_exempt=bool(details.get("is_exempt")),
         billing=payment.billing, risk=RiskOut(score=payment.risk_score, decision=payment.risk_decision, reasons=payment.risk_reasons or []) if manager else None,
         needs_reconciliation=bool(payment.needs_reconciliation), expires_at=payment.expires_at, authorized_at=payment.authorized_at, captured_at=payment.captured_at,
-        failed_at=payment.failed_at, cancelled_at=payment.cancelled_at, created_at=payment.created_at, updated_at=payment.updated_at,
-        actions=payment_service.actions_for(actor, payment), coupon=(payment.extra or {}).get("coupon"), tax=payment_tax(db, payment),
+        failed_at=payment.failed_at, cancelled_at=payment.cancelled_at or (cancellation.at if cancellation and state.status == purchase_history.CANCELLED else None),
+        created_at=payment.created_at, updated_at=payment.updated_at,
+        actions=[a for a in payment_service.actions_for(actor, payment) if not (cancellation and a in ("checkout", "retry"))], coupon=(payment.extra or {}).get("coupon"), tax=payment_tax(db, payment),
     )
 
 
@@ -185,15 +192,40 @@ def _invoice_customers(db: Session, invoices: list[Invoice]) -> dict:
 
 def invoice_responses(invoices: list[Invoice], db: Session) -> list[InvoiceResponse]:
     customers = _invoice_customers(db, invoices) if invoices else {}
-    return [invoice_response(i, db, customer=customers.get(i.id)) for i in invoices]
+    purchases = _invoice_purchases(db, invoices)
+    return [invoice_response(i, db, customer=customers.get(i.id), purchases=purchases) for i in invoices]
 
 
-def invoice_response(invoice: Invoice, db: Session | None = None, customer: tuple | None = None) -> InvoiceResponse:
+def _invoice_purchases(db: Session, invoices: list[Invoice]) -> dict:
+    """{payment id: (payment, what it shows)} of the invoices."""
+    payments = db.query(Payment).filter(Payment.id.in_({i.payment_id for i in invoices})).all() if invoices else []
+    shown = purchase_history.states(db, payments)
+    return {p.id: (p, shown[p.id]) for p in payments}
+
+
+def _describe_purchase(db: Session, out: InvoiceResponse, invoice: Invoice, purchases: dict) -> None:
+    out.document_status = invoice.status
+    found = purchases.get(invoice.payment_id)
+    if found is None:
+        return
+    payment, state = found
+    cancellation = state.cancellation
+    out.purchase_type, out.purchase_id = payment.purchase_type, payment.purchase_id
+    out.purchase_status = purchase_history.CANCELLED if cancellation else None
+    out.purchase_cancelled_at, out.cancel_reason = (cancellation.at, cancellation.reason) if cancellation else (None, None)
+    out.refund_status = state.refund_status
+    out.refunded_amount = _q(db, payment.refunded_amount, invoice.currency)
+    if invoice.doc_type == "invoice" and invoice.status != "void" and state.status in (purchase_history.CANCELLED, "refunded", "partially_refunded"):
+        out.status = state.status
+
+
+def invoice_response(invoice: Invoice, db: Session | None = None, customer: tuple | None = None, purchases: dict | None = None) -> InvoiceResponse:
     out = InvoiceResponse.model_validate(invoice)
     if db is not None:
         out.customer_name, out.customer_email = customer or _invoice_customers(db, [invoice]).get(invoice.id, (None, None))
         out.subtotal, out.tax_total, out.total = (_q(db, v, invoice.currency) for v in (invoice.subtotal, invoice.tax_total, invoice.total))
         out.base_total = _q(db, invoice.base_total, invoice.base_currency)
+        _describe_purchase(db, out, invoice, purchases if purchases is not None else _invoice_purchases(db, [invoice]))
     out.download_path = f"/api/v1/invoices/{invoice.id}/download"
     return out
 

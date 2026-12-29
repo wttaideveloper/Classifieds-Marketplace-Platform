@@ -63,6 +63,15 @@ class InvoiceResponse(BaseModel):
     emailed_at: datetime | None = None
     email_count: int = 0
     download_path: str | None = None
+    # what happened to the purchase afterwards; the document itself (amounts, number, PDF) never changes
+    document_status: str | None = Field(None, description="The document: issued | void. `status` additionally reads cancelled | refunded | partially_refunded")
+    purchase_type: str | None = None
+    purchase_id: str | None = None
+    purchase_status: str | None = Field(None, description="`cancelled` when what was bought is cancelled, else null")
+    purchase_cancelled_at: datetime | None = None
+    cancel_reason: str | None = None
+    refund_status: str | None = None
+    refunded_amount: Money = Decimal(0)
 
 
 class InvoiceListResponse(BaseModel):

@@ -2,7 +2,7 @@
 like a CalDAV server, in place of the network."""
 import base64
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -12,6 +12,7 @@ from app.models.calendar_sync_model import CalendarConnection, CalendarSyncItem
 from app.models.integration_model import CustomIntegration, IntegrationAudit, IntegrationTypeSetting
 from app.services import custom_integrations, safe_http, scheduling_sync
 from app.services.caldav_calendar import CalDavCalendar
+from app.services.calendar_providers import CalendarEntry, NotFoundExternally
 from app.services.meeting_providers.base import ProviderError, Tokens
 from tests.test_calendar_sync_and_invites import SYNC, cal, connect  # noqa: F401
 from tests.test_service_bookings import API, book, booking_row, w  # noqa: F401
@@ -37,6 +38,7 @@ def collection(name, component="VEVENT", privilege="write"):
 class FakeCalDav:
     def __init__(self):
         self.password, self.objects, self.calls, self.redirect = PASSWORD, {}, [], None
+        self.refuses_if_match = False                    # some servers answer 412 to `If-Match: *` although the entry is there
 
     def send(self, method, url, *, headers=None, body=None, timeout=20):
         self.calls.append((method, url, headers.get("Authorization")))
@@ -58,10 +60,12 @@ class FakeCalDav:
             if url.rsplit("/", 1)[0] + "/" not in (HOME, WORK):
                 return safe_http.Response(409)
             exists = url in self.objects
-            if (headers.get("If-None-Match") == "*" and exists) or (headers.get("If-Match") == "*" and not exists):
+            if (headers.get("If-None-Match") == "*" and exists) or (headers.get("If-Match") == "*" and (self.refuses_if_match or not exists)):
                 return safe_http.Response(412)
             self.objects[url] = body.decode().replace("\r\n ", "")
             return safe_http.Response(204 if exists else 201)
+        if method == "GET":
+            return safe_http.Response(200, {}, self.objects[url].encode()) if url in self.objects else safe_http.Response(404)
         assert method == "DELETE"
         return safe_http.Response(204 if self.objects.pop(url, None) is not None else 404)
 
@@ -185,6 +189,26 @@ def test_a_web_page_at_the_address_leads_on_to_the_well_known_one(monkeypatch):
     found = CalDavCalendar("https://dav.icloud.com", "u").list_calendars(Tokens(access_token=PASSWORD))
 
     assert [c["name"] for c in found] == ["Home", "Work"]
+
+
+@pytest.mark.parametrize("refuses_if_match", [False, True])
+def test_an_update_replaces_the_entry_and_never_leaves_a_second_one(refuses_if_match, monkeypatch):
+    server = FakeCalDav()
+    server.refuses_if_match = refuses_if_match
+    monkeypatch.setattr(safe_http, "socket", resolver({}))
+    monkeypatch.setattr(safe_http, "send", server.send)
+    calendar, tokens = CalDavCalendar(ICLOUD, "u"), Tokens(access_token=PASSWORD)
+    start = datetime(2027, 1, 5, 10, 0)
+    name = calendar.create(tokens, HOME, CalendarEntry(key="k", title="First", start_utc=start, end_utc=start + timedelta(hours=1)))
+
+    calendar.update(tokens, HOME, name, CalendarEntry(key="k", title="Moved", start_utc=start + timedelta(days=1), end_utc=start + timedelta(days=1, hours=1)))
+
+    assert list(server.objects) == [HOME + name] and "SUMMARY:Moved" in server.objects[HOME + name]
+
+    server.objects.clear()                               # removed by hand in the calendar
+    with pytest.raises(NotFoundExternally):
+        calendar.update(tokens, HOME, name, CalendarEntry(key="k", title="Moved", start_utc=start, end_utc=start + timedelta(hours=1)))
+    assert server.objects == {}
 
 
 # ---------------------------------------------------------------- setting up
