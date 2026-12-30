@@ -56,7 +56,8 @@ class CalendarSyncItem(Base):
     scope = Column(String(100), nullable=False, default="")                    # event session id / slot start; "" otherwise
     title = Column(String(255))
     starts_at = Column(DateTime)                                               # UTC, as last written
-    external_id = Column(String(255))                                          # the event id in Google / Outlook
+    external_id = Column(String(255))                                          # the event id in Google / Outlook, the file name in CalDAV
+    calendar_id = Column(String(255))                                          # the calendar it was written to; "" = primary, null = not recorded
     status = Column(String(20), nullable=False, default="pending")            # pending | synced | failed | removed | missing_externally
     fingerprint = Column(String(64))                                           # what was last written: a change means an update is due
     meeting_hosted = Column(Boolean, nullable=False, default=False)             # external_id is the Google Meet event itself (one entry, not two)

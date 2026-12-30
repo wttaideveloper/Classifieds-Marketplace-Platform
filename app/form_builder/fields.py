@@ -358,7 +358,8 @@ def _media_item(field: dict, raw, path: str, errors: list) -> dict | None:
 
 def validate_value(field: dict, value, path: str, errors: list, *, sanitize_html=None):
     """The stored form of one value, or None after adding to `errors`. Empty values are for the caller to drop (or to refuse when required)."""
-    field_type, rules, label = field["type"], field.get("validation") or {}, field["label"]
+    field = {**field, "validation": {k: v for k, v in (field.get("validation") or {}).items() if v is not None}}     # a rule saved as null is not set
+    field_type, rules, label = field["type"], field["validation"], field["label"]
     if field_type in ("short_text", "long_text", "rich_text"):
         if not isinstance(value, (str, int, float)) or isinstance(value, bool):
             errors.append(err(path, "INVALID_TYPE", f"{label} must be text"))

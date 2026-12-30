@@ -198,6 +198,9 @@ def finish_connect(db: Session, key: str, code: str | None, state: str | None, e
     db.add(conn)
     conn.capabilities, conn.capabilities_checked_at = None, None
     audit(db, "connected", tenant_id=tenant_id, provider=key, actor_id=user_id, details={"account": account.email})
+    # links that used up their attempts while the account was not working get a fresh set: the retry job picks them up
+    db.query(MeetingLink).filter(MeetingLink.tenant_id == tenant_id, MeetingLink.provider == key, MeetingLink.status == "failed").update(
+        {MeetingLink.attempts: 0}, synchronize_session=False)
     db.commit()
     refresh_capabilities(db, conn)
     return {"ok": True, "provider": key, "reason": None}
@@ -277,7 +280,17 @@ def _usable_tokens(db: Session, conn: MeetingConnection) -> Tokens:
         message = getattr(provider, "permission_message", "Reconnect it and allow every permission")
         _mark_reconnect(db, conn, message)
         raise ProviderPermissionError(message)
-    if tokens.access_token and (tokens.expires_at is None or tokens.expires_at - _now() > _REFRESH_MARGIN):
+    def fresh_enough(t: Tokens) -> bool:
+        return bool(t.access_token and (t.expires_at is None or t.expires_at - _now() > _REFRESH_MARGIN))
+
+    if fresh_enough(tokens):
+        return tokens
+    # One refresh at a time: Zoom replaces the refresh token on every use, so a second request using the old one would be refused and the
+    # business told to reconnect. Lock the row, then look again at what is stored now.
+    db.refresh(conn, with_for_update=True)
+    tokens = _stored_tokens(conn) or tokens
+    if fresh_enough(tokens):
+        db.commit()
         return tokens
     if not tokens.refresh_token:
         _mark_reconnect(db, conn)
@@ -286,6 +299,9 @@ def _usable_tokens(db: Session, conn: MeetingConnection) -> Tokens:
         fresh = get_provider(conn.provider).refresh(tokens.refresh_token)
     except ProviderAuthError:
         _mark_reconnect(db, conn)
+        raise
+    except ProviderError:
+        db.commit()                                  # let the row go
         raise
     conn.access_token, conn.token_expires_at = meeting_crypto.encrypt(fresh.access_token), fresh.expires_at
     if fresh.refresh_token and fresh.refresh_token != tokens.refresh_token:

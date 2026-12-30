@@ -8,7 +8,8 @@
     failures     never touch the booking. The item is `failed` with the reason, retried by the finance job up to CALENDAR_SYNC_MAX_ATTEMPTS,
                  and the Enterprise Admins are told once ("Calendar synchronization failed for …. The booking remains confirmed").
                  An expired authorization marks the connection reconnect_needed and asks them to reconnect. An event deleted in the
-                 external calendar is flagged missing_externally (never recreated silently); POST /calendar-sync/items/{id}/retry recreates it.
+                 external calendar is flagged missing_externally (never recreated silently, but still looked for); retry or resync recreates it.
+    moving       choosing another calendar of the same account moves an entry there on its next write (CalendarSyncItem.calendar_id).
     disconnect   stops syncing. Bookings are untouched and the events already in the external calendar are left there.
     switching    an event id belongs to the provider that issued it: after Google -> Outlook (or back) the entry is created anew, never "updated".
     custom       a CalDAV calendar (Apple iCloud and others, app/services/custom_integrations.py) is the same connection with provider "caldav":
@@ -17,10 +18,12 @@
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -143,7 +146,24 @@ def finish_connect(db: Session, key: str, code: str | None, state: str | None, e
     conn.token_expires_at, conn.scope, conn.connected_by, conn.connected_at = tokens.expires_at, tokens.scope, user_id, _now()
     db.add(conn)
     db.commit()
+    before = None if conn.calendar_id else last_calendar(db, tenant_id, key)
+    if before:
+        try:
+            match = next((c for c in get_provider(key).list_calendars(tokens) if c["id"] == before), None)
+        except ProviderError:
+            match = None                                                # the primary calendar is used; it can be chosen again
+        if match:
+            conn.calendar_id, conn.calendar_name = match["id"], match["name"]
+            db.commit()
     return {"ok": True, "provider": key, "reason": None}
+
+
+def last_calendar(db: Session, tenant_id, provider: str) -> str | None:
+    """The calendar this business's entries were last written to: picked again when the account is reconnected."""
+    row = (db.query(CalendarSyncItem.calendar_id).filter(CalendarSyncItem.tenant_id == tenant_id, CalendarSyncItem.provider == provider,
+                                                        CalendarSyncItem.calendar_id.isnot(None), CalendarSyncItem.calendar_id != "")
+           .order_by(CalendarSyncItem.synced_at.desc()).first())
+    return row[0] if row else None
 
 
 def close_connection(db: Session, conn: CalendarConnection, actor_id=None) -> None:
@@ -216,6 +236,9 @@ def save_settings(db: Session, user: dict, tenant_id, fields: set, calendar_id: 
         conn = connection(db, tenant_id)
         if conn is None:
             raise _err(404, "NOT_CONNECTED", "Connect a calendar before choosing one")
+        db.query(CalendarSyncItem).filter(CalendarSyncItem.tenant_id == tenant_id, CalendarSyncItem.connection_id == conn.id,
+                                          CalendarSyncItem.calendar_id.is_(None)).update(                 # written before this was recorded
+            {CalendarSyncItem.calendar_id: _calendar_key(conn)}, synchronize_session=False)
         if calendar_id:
             match = next((c for c in calendars(db, tenant_id) if c["id"] == calendar_id), None)
             if match is None:
@@ -257,13 +280,52 @@ def _meeting_host(db: Session, conn: CalendarConnection, entry: Entry, row: Cale
     return link.external_id if meet is not None and (meet.account_email or "").strip().lower() == account else None
 
 def _item(db: Session, tenant_id, entry: Entry, create: bool = True) -> CalendarSyncItem | None:
-    row = db.query(CalendarSyncItem).filter(CalendarSyncItem.tenant_id == tenant_id, CalendarSyncItem.resource_type == entry.resource_type,
-                                            CalendarSyncItem.resource_id == entry.resource_id, CalendarSyncItem.scope == entry.scope).first()
+    def find():
+        return db.query(CalendarSyncItem).filter(CalendarSyncItem.tenant_id == tenant_id, CalendarSyncItem.resource_type == entry.resource_type,
+                                                 CalendarSyncItem.resource_id == entry.resource_id, CalendarSyncItem.scope == entry.scope).first()
+
+    row = find()
     if row is None and create:
         row = CalendarSyncItem(tenant_id=tenant_id, resource_type=entry.resource_type, resource_id=entry.resource_id, scope=entry.scope, status="pending", attempts=0)
         db.add(row)
-        db.flush()
+        try:
+            db.commit()
+        except IntegrityError:                  # another worker added it at the same moment: use that one
+            db.rollback()
+            row = find()
     return row
+
+
+def _calendar_key(conn: CalendarConnection) -> str:
+    """The calendar entries are written to now; "" is the account's primary / default calendar."""
+    chosen = conn.calendar_id or ""
+    if conn.provider == "google" and chosen.strip().lower() in ("primary", (conn.account_email or "").strip().lower()):
+        return ""
+    return chosen
+
+
+def _written_to(conn: CalendarConnection, row: CalendarSyncItem) -> str | None:
+    """The calendar that holds the entry: where it was written, or the chosen one when that was not recorded."""
+    return conn.calendar_id if row.calendar_id is None else row.calendar_id or None
+
+
+def _write_existing(provider, tokens, conn: CalendarConnection, row: CalendarSyncItem, body: CalendarEntry, *, restore: bool) -> bool:
+    """Update the entry already written. An entry that is not where expected is looked for before anyone concludes it is gone.
+    True: updated. False: it was in another calendar and has been removed there, so it must be written into the chosen one."""
+    try:
+        row.external_id = provider.update(tokens, conn.calendar_id, row.external_id, body, restore=restore) or row.external_id
+        return True
+    except NotFoundExternally:
+        locate = getattr(provider, "locate", None)
+        found = None if locate is None or row.meeting_hosted else locate(tokens, conn.calendar_id, row.external_id)
+        if not found:
+            raise
+    calendar, external_id = found
+    if calendar.rstrip("/") == (conn.calendar_id or "").rstrip("/"):
+        row.external_id = provider.update(tokens, conn.calendar_id, external_id, body, restore=restore) or external_id
+        return True
+    provider.delete(tokens, calendar, external_id)
+    return False
 
 
 def apply(db: Session, entries: list[Entry], *, force: bool = False, recreate: bool = False) -> dict:
@@ -292,8 +354,7 @@ def apply(db: Session, entries: list[Entry], *, force: bool = False, recreate: b
         if row is None or (paused and (not row.external_id or (entry.active and row.status == "removed"))):
             done["skipped"] += int(paused)
             continue
-        if row.status == "missing_externally" and not recreate:
-            continue                                                    # deleted in their calendar: flagged, recreated only on request
+        # An entry flagged missing_externally is still looked for and updated: the flag may be out of date. It is only created anew on request.
         fp = entry.fingerprint("merchant")
         moved = row.connection_id is not None and row.connection_id != conn.id      # written through an earlier connection (perhaps another account)
         if row.external_id and row.provider and row.provider != conn.provider:
@@ -310,24 +371,35 @@ def apply(db: Session, entries: list[Entry], *, force: bool = False, recreate: b
                 if row.meeting_hosted:                                  # the Meet event is the meeting service's to delete
                     row.external_id, row.meeting_hosted = None, False
                 elif row.external_id and row.status != "removed":
-                    provider.delete(tokens, conn.calendar_id, row.external_id)
-                    done["removed"] += 1
+                    try:
+                        provider.delete(tokens, _written_to(conn, row), row.external_id)
+                        done["removed"] += 1
+                    except ProviderError:
+                        if not moved:                           # another account may no longer reach the old calendar
+                            raise
                 row.status = "removed"
             else:
                 if row.meeting_hosted and row.external_id != host:       # that meeting was removed or replaced, or another calendar was chosen
                     row.external_id, row.meeting_hosted, row.status = None, False, "pending"
                 if host and (row.external_id != host or not row.meeting_hosted):
                     if row.external_id and row.external_id != host and row.status != "removed":
-                        provider.delete(tokens, conn.calendar_id, row.external_id)          # the second, linkless entry written earlier
+                        provider.delete(tokens, _written_to(conn, row), row.external_id)    # the second, linkless entry written earlier
                         done["removed"] += 1
                     row.external_id, row.meeting_hosted, row.status = host, True, "pending"
                 written = False
-                gone = recreate and row.status == "missing_externally" and not row.meeting_hosted       # a deleted Meet event is restored, not replaced
-                if row.external_id and row.status != "removed" and not gone:
+                if (row.external_id and row.status != "removed" and not row.meeting_hosted and row.calendar_id is not None
+                        and row.calendar_id != _calendar_key(conn)):
+                    # another calendar was chosen since: the entry moves, so it is not left behind as a second copy
                     try:
-                        provider.update(tokens, conn.calendar_id, row.external_id, body, restore=recreate or moved)
-                        written = True
-                        done["updated"] += 1
+                        provider.delete(tokens, row.calendar_id or None, row.external_id)
+                    except ProviderError:
+                        if not moved:                           # another account may no longer reach the old calendar
+                            raise
+                    row.external_id = None
+                if row.external_id and row.status != "removed":
+                    try:
+                        written = _write_existing(provider, tokens, conn, row, body, restore=recreate or moved)
+                        done["updated"] += int(written)
                     except NotFoundExternally:
                         if not (moved or recreate):
                             raise                                       # deleted in their calendar: flagged below
@@ -339,12 +411,16 @@ def apply(db: Session, entries: list[Entry], *, force: bool = False, recreate: b
                     row.external_id = provider.create(tokens, conn.calendar_id, body)
                     done["created"] += 1
                 row.status = "synced"
+                row.calendar_id = "" if row.meeting_hosted else _calendar_key(conn)
             row.fingerprint, row.attempts, row.last_error, row.synced_at = fp, 0, None, _now()
             row.connection_id, row.provider, row.title, row.starts_at = conn.id, conn.provider, entry.title[:255], entry.start_utc
             db.commit()
         except NotFoundExternally:
+            already = row.status == "missing_externally"
             row.status, row.last_error, row.title, row.starts_at = "missing_externally", "Deleted from the connected calendar", entry.title[:255], entry.start_utc
             db.commit()
+            if already:
+                continue
             _notify_admins(tenant, "calendar_event_missing", "Calendar event deleted externally",
                            f"The calendar event for {entry.label} was deleted from your calendar. The booking is unchanged. Recreate it from the calendar sync page if needed.",
                            {"entity_type": "calendar_sync_item", "item_id": str(row.id), "resource_type": entry.resource_type, "resource_id": str(entry.resource_id)},
@@ -433,8 +509,17 @@ def _stale_slots(db: Session, booking, current: Entry) -> list[Entry]:
     return out
 
 
-def sync(db: Session, resource_type: str, resource_id, *, force: bool = False, recreate: bool = False) -> dict:
-    return apply(db, entries_for(db, resource_type, resource_id), force=force, recreate=recreate)
+_LOCKS = [threading.RLock() for _ in range(64)]
+
+
+def sync(db: Session, resource_type: str, resource_id, *, force: bool = False, recreate: bool = False,
+         window: tuple[datetime, datetime] | None = None) -> dict:
+    """`window`: (from, until) limits the scheduled entries written; removals are never held back."""
+    with _LOCKS[hash((resource_type, str(resource_id))) % len(_LOCKS)]:
+        entries = entries_for(db, resource_type, resource_id)
+        if window is not None:
+            entries = [e for e in entries if not e.active or (e.end_utc >= window[0] and e.start_utc < window[1])]
+        return apply(db, entries, force=force, recreate=recreate)
 
 
 def retry_item(db: Session, tenant_id, item_id: UUID) -> dict:
@@ -480,7 +565,7 @@ def resync_upcoming(db: Session, tenant_id, days: int = 60) -> dict:
     # A resync is asked for by hand: every entry is written again even when it looks up to date, and one that has disappeared is put back
     # (an entry can read "synced" here while the external calendar no longer shows it).
     def rewrite(kind, resource_id):
-        add(sync(db, kind, resource_id, force=True, recreate=True))
+        add(sync(db, kind, resource_id, force=True, recreate=True, window=(now, until)))      # nothing already over is written
 
     for (bid,) in db.query(ServiceBooking.id).filter(ServiceBooking.tenant_id == tenant_id, ServiceBooking.starts_at >= now, ServiceBooking.starts_at < until,
                                                      ServiceBooking.status.in_(("confirmed", "in_progress", "cancellation_requested"))).all():

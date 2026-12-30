@@ -118,8 +118,10 @@ written earlier for upcoming entries.
   review the integration."
 - **Expired or revoked authorization:** the connection becomes `reconnect_needed` and admins get **`calendar_reconnect_needed`** ("Reconnect
   your calendar…"). Bookings continue; sync pauses.
-- **Event deleted in the external calendar:** the item becomes `missing_externally` and admins get **`calendar_event_missing`**. It is never
-  recreated silently; use retry to recreate it.
+- **Event deleted in the external calendar:** the item becomes `missing_externally` and admins get **`calendar_event_missing`**, once. It is never
+  recreated silently; use retry or Resync. The entry is still looked for on later changes, and the flag clears if the event is there.
+- **Another calendar chosen:** an entry moves there on its next change or on Resync (removed from the old one), so it is not left behind as a copy.
+  Reconnecting an account selects the calendar chosen before.
 
 ## 4. Customer calendar invitations (email)
 
@@ -233,7 +235,7 @@ Rows left `failed` with "The Id is invalid." by the earlier behaviour need no da
 (upcoming entries) or `POST /calendar-sync/items/{id}/retry` (one entry). A cancelled booking among them closes as `removed`.
 
 ## Manual resync
-`POST /calendar-sync/resync` writes every upcoming entry again, even one that reads `synced`, and puts back any that is missing from the external
+`POST /calendar-sync/resync` writes every entry of the next `days` again (nothing already over), even one that reads `synced`, and puts back any that is missing from the external
 calendar, **including one deleted there by hand**. Automatic sync still only flags a hand-deleted entry (`missing_externally`).
 A shared slot whose only booking moves to another time has its old entry removed.
 

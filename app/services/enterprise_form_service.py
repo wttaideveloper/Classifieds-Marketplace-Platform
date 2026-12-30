@@ -20,6 +20,7 @@ from app.models.enterprise_form_model import (
     EnterpriseFormConfigurationVersion as Version,
 )
 from app.services.enterprise_form_registry import (  # noqa: F401  (the builder reads these from this module)
+    BASIC_KEYS,
     DEFAULT_CONFIGURATION_ID,
     DEFAULT_VERSION_ID,
     build_default_sections,
@@ -48,7 +49,7 @@ def default_rows() -> tuple[dict, dict]:
     configuration = {"id": UUID(DEFAULT_CONFIGURATION_ID), "name": "Default Enterprise form", "description": "Basic business details", "scope": "global",
                      "status": "published", "is_active": True, "current_version": 1, "created_by": "system", "published_at": now, "created_at": now, "updated_at": now}
     version = {"id": UUID(DEFAULT_VERSION_ID), "configuration_id": UUID(DEFAULT_CONFIGURATION_ID), "version": 1, "status": "published",
-               "sections": build_default_sections(), "created_by": "system", "created_at": now, "published_at": now}
+               "sections": build_default_sections(only=BASIC_KEYS), "created_by": "system", "created_at": now, "published_at": now}
     return configuration, version
 
 

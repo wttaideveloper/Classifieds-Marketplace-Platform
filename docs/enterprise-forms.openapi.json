@@ -4071,7 +4071,7 @@
        }
       ],
       "title": "Sections",
-      "description": "Leave out to start from every built-in field (only the basic four switched on), then use the builder routes."
+      "description": "Leave out to start from every built-in field, all switched on (only the three mandatory ones required), then use the builder routes."
      }
     },
     "additionalProperties": false,

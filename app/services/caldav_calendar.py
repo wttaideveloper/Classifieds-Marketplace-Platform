@@ -90,7 +90,7 @@ class CalDavCalendar:
                 logger.warning("caldav refused method=%s host=%s status=%s redirects=%s", method, urlsplit(url).hostname, response.status, redirects)
             if response.status == 401:
                 raise self._at(ProviderAuthError(_REFUSED), url, response.status)
-            if response.status == 429 or response.status >= 500:
+            if response.status == 429 or (response.status >= 500 and response.status != 501):     # 501: no CalDAV at this address
                 raise self._at(ProviderError("The calendar server is busy. Try again shortly", code="provider_unavailable", retryable=True), url, response.status)
             return response, url
         raise ProviderError("The server redirects too many times", code="not_caldav")
@@ -109,7 +109,7 @@ class CalDavCalendar:
         except ProviderError as exc:
             exc.diagnostics = {"step": step, **getattr(exc, "diagnostics", {})}
             raise
-        if response.status in (404, 405):
+        if response.status in (404, 405, 501):
             return None
         if response.status != 207:
             error = self._at(ProviderError(f"The address did not answer like a CalDAV server ({response.status})", code="not_caldav"), url, response.status)
@@ -131,13 +131,16 @@ class CalDavCalendar:
 
     def _home(self, tokens: Tokens) -> str:
         principal = None
-        for url in (self.server_url, urljoin(self.server_url, "/.well-known/caldav")):
+        # the address typed, then the standard well-known address, then /principals/ (Zoho answers only there)
+        addresses = [self.server_url] + [urljoin(self.server_url, path) for path in ("/.well-known/caldav", "/principals/")]
+        for url in dict.fromkeys(addresses):
             try:
                 found = self._propfind(url, tokens, "0", "d:current-user-principal")
             except ProviderError as exc:
-                if exc.code != "not_caldav":
+                # a web page at the address, or (for our own guesses) a forward to a place the password may not go: try the next one
+                if exc.code != "not_caldav" and not (exc.code == "url_not_allowed" and url != self.server_url):
                     raise
-                found = None                        # a web page at the bare address: the well-known address comes next
+                found = None
             principal = found and self._href_of(found, f"{_DAV}current-user-principal")
             if principal:
                 break
@@ -208,24 +211,64 @@ class CalDavCalendar:
     def _refused(status: int) -> ProviderError:
         return ProviderError(f"The calendar server refused the entry ({status})", code="provider_rejected")
 
+    @staticmethod
+    def _split(external_id: str) -> tuple[str, str]:
+        """(file name on the server, the name the UID was made from). They differ when the server stored the entry under a name of its own."""
+        name, _, made_from = external_id.partition("|")
+        return name, made_from or name
+
+    def _by_uid(self, tokens: Tokens, calendar: str, made_from: str) -> str | None:
+        """The file name of the entry with our UID in this calendar, or None. A server may rename what it stores."""
+        uid = f"{made_from.removesuffix('.ics')}{_UID_DOMAIN}"
+        body = ('<?xml version="1.0" encoding="utf-8"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/></d:prop>'
+                '<c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="UID">'
+                f'<c:text-match collation="i;octet">{uid}</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>').encode()
+        response, url = self._request("REPORT", calendar, tokens, headers={"Depth": "1", "Content-Type": "application/xml; charset=utf-8"}, body=body)
+        if response.status != 207:
+            return None
+        for found in _parse(response.content).findall(f"{_DAV}response"):
+            href = urljoin(url, (found.findtext(f"{_DAV}href") or "").strip())
+            name = href.rsplit("/", 1)[-1]
+            if name and any(True for _ in _found(found)) and self._allowed_host(href):
+                return name
+        return None
+
+    def locate(self, tokens: Tokens, calendar_id: str | None, external_id: str) -> tuple[str, str] | None:
+        """(calendar, external id) of an entry that is not where it was expected: under another name, or in another calendar of the account."""
+        name, made_from = self._split(external_id)
+        wanted = self._target(tokens, calendar_id)
+        others = [c["id"] for c in self.list_calendars(tokens) if c["id"].rstrip("/") + "/" != wanted]
+        for calendar in [wanted] + [c.rstrip("/") + "/" for c in others]:
+            if calendar != wanted:                                   # the same name in another calendar: it was moved there
+                if self._exists(tokens, calendar + name):
+                    return calendar.rstrip("/") + "/", external_id
+            found = self._by_uid(tokens, calendar, made_from)
+            if found:
+                return calendar, (found if found == made_from else f"{found}|{made_from}")
+        return None
+
     def create(self, tokens: Tokens, calendar_id: str | None, entry: CalendarEntry) -> str:
         calendar = self._target(tokens, calendar_id)
         # the same entry always gets the same name, so a repeated create cannot make a second one; `generation` renames one that was removed and is wanted back
         name = hashlib.sha256(f"{calendar}|{entry.key}|{entry.generation or ''}".encode()).hexdigest()[:40] + ".ics"
         url, body = calendar + name, self._ics(name, entry)
-        status = self._put(tokens, url, body, {"If-None-Match": "*"})
+        response, _ = self._request("PUT", url, tokens, headers={"Content-Type": "text/calendar; charset=utf-8", "If-None-Match": "*"}, body=body)
+        status = response.status
         if status == 412:                                                       # written by an earlier try whose answer was lost
             status = self._put(tokens, url, body, {})
         if status in (404, 409, 410):
             raise ProviderError("The chosen calendar was not found on the server. Choose another one", code="calendar_missing")
         if status not in (200, 201, 204):
             raise self._refused(status)
-        return name
+        stored = urljoin(url, response.headers.get("location") or url)          # a server may say it keeps it under another name
+        renamed = stored.rsplit("/", 1)[-1]
+        return f"{renamed}|{name}" if renamed and renamed != name and stored.startswith(calendar) and len(renamed) + len(name) < 250 else name
 
     def update(self, tokens: Tokens, calendar_id: str | None, external_id: str, entry: CalendarEntry, *, restore: bool = False) -> None:
         """Replaces the entry. Gone from this calendar -> NotFoundExternally, also with `restore`: the sync then creates it anew."""
-        url = self._target(tokens, calendar_id) + external_id
-        body = self._ics(external_id, entry)
+        name, made_from = self._split(external_id)
+        url = self._target(tokens, calendar_id) + name
+        body = self._ics(made_from, entry)                  # the UID never changes
         status = self._put(tokens, url, body, {"If-Match": "*"})
         if status == 412 and self._exists(tokens, url):     # a server that refuses `*` for an entry it has: a new one would be a second copy
             status = self._put(tokens, url, body, {})
@@ -243,6 +286,12 @@ class CalDavCalendar:
         raise self._refused(response.status)                # unknown: writing a new entry could leave two
 
     def delete(self, tokens: Tokens, calendar_id: str | None, external_id: str) -> None:
-        response, _ = self._request("DELETE", self._target(tokens, calendar_id) + external_id, tokens)
+        name, made_from = self._split(external_id)
+        calendar = self._target(tokens, calendar_id)
+        response, _ = self._request("DELETE", calendar + name, tokens)
+        if response.status in (404, 410):
+            renamed = self._by_uid(tokens, calendar, made_from)
+            if renamed and renamed != name:
+                response, _ = self._request("DELETE", calendar + renamed, tokens)
         if response.status not in (200, 202, 204, 404, 410):
             raise self._refused(response.status)

@@ -12,9 +12,11 @@ from app.core.config import settings
 from app.core.dependencies import get_current_user
 from app.db.database import Base, get_db
 from app.exceptions import problem
+from app.form_builder.fields import validate_value
 from app.models.attribute_model import DynamicAttribute
 from app.models.enterprise_model import Enterprise
 from app.services import enterprise_form_service
+from app.services.enterprise_form_registry import REGISTRY_BY_KEY
 from tests.pay_support import TENANT_A, person, world  # noqa: F401
 
 TENANT_C, TENANT_D = uuid4(), uuid4()
@@ -274,9 +276,9 @@ def test_the_assigned_form_is_what_setup_shows_and_saves(s):
 
     screen = ok(s.as_user(s.owner).get("/api/v1/enterprises/me/setup-form", headers=TOKEN))
     fields = {f["key"]: f for sec in screen["definition"]["sections"] for f in sec["fields"]}
-    assert set(fields) == {"business_short_name", "business_legal_name", "business_email", "base_currency", "licence_number", "clinic_kind", "licence_date", "licence_file", "rooms"}
+    assert set(fields) == set(REGISTRY_BY_KEY) | {"licence_number", "clinic_kind", "licence_date", "licence_file", "rooms"}      # every built-in field is on by default
     assert "INR" in [o["value"] for o in fields["base_currency"]["options"]]
-    assert screen["prefill"]["business_short_name"] == "Tester Shop" and "primary_contact_name" not in screen["prefill"]
+    assert screen["prefill"]["business_short_name"] == "Tester Shop" and set(screen["prefill"]) <= set(fields)
 
     version = screen["form"]["version_id"]
     post = lambda body: s.as_user(s.owner).post("/api/v1/enterprises/me/setup-form", json=body, headers=TOKEN)
@@ -394,3 +396,82 @@ def test_a_conditional_field_follows_its_condition(s):
     now_shown = s.as_user(s.owner).patch(url, json={"values": {"has_licence": True}}, headers=TOKEN)
     assert now_shown.status_code == 422 and now_shown.json()["detail"]["errors"][0]["field"] == "licence_number"
     ok(s.as_user(s.owner).patch(url, json={"values": {"has_licence": True, "licence_number": "X1"}}, headers=TOKEN))
+
+
+def test_a_new_form_starts_with_every_built_in_field_on_and_the_default_form_keeps_four(s):
+    made = ok(s.root_post(ADMIN, json={"name": "Everything"}), 201)
+    fields = [f for section in made["draft_version"]["sections"] for f in section["fields"]]
+    assert len(fields) == 22 and all(f["is_enabled"] for f in fields)
+    assert sorted(f["core_key"] for f in fields if f["required"]) == ["business_email", "business_legal_name", "business_short_name"]
+    default = ok(s.root_get(f"{ADMIN}/{DEFAULT}"))["published_version"]["sections"]
+    assert sorted(f["core_key"] for section in default for f in section["fields"] if f["is_enabled"]) == [
+        "base_currency", "business_email", "business_legal_name", "business_short_name"]
+
+
+def test_one_save_can_reorder_and_move_fields_without_losing_anything(s):
+    config_id = clinic_form(s)
+    before = ok(s.root_get(f"{ADMIN}/{config_id}"))
+    sections = before["published_version"]["sections"]
+    first, second = sections[0], sections[1]
+    moved = next(f for f in first["fields"] if f["stable_key"] == "licence_number")
+    first["fields"].remove(moved)
+    second["fields"].insert(0, moved)
+    sections[0], sections[1] = second, first
+    for number, section in enumerate(sections, start=1):
+        section["position"] = number
+        for place, field in enumerate(section["fields"], start=1):
+            field["position"] = place                      # the order is taken from `position`, not from the list
+
+    saved = ok(s.root_put(f"{ADMIN}/{config_id}", json={"sections": sections}, headers={"If-Match": before["etag"]}))
+
+    after = saved["draft_version"]["sections"]                # a published form: the save starts a new draft
+    assert [x["id"] for x in after] == [x["id"] for x in sections]
+    assert [f["id"] for f in after[0]["fields"]] == [f["id"] for f in second["fields"]] and after[0]["fields"][0] == {**moved, "position": 1}
+    plain = lambda tree: {f["id"]: {**f, "options": [(o["value"], o["label"]) for o in f["options"]]} for x in tree for f in x["fields"]}
+    assert plain(after) == plain(sections)
+
+
+def test_a_whole_form_save_keeps_every_rule(s):
+    config_id = ok(s.root_post(ADMIN, json={"name": "Rules"}), 201)["id"]
+    rules = {"rooms": ("number", {"min": 1, "decimals": 0}), "opened": ("date", {"not_in_future": True}),
+             "helpline": ("short_text", {"format": "phone", "max_length": 20}), "papers": ("supporting_document", {"allowed_types": ["pdf"], "max_items": 2})}
+    for key, (kind, validation) in rules.items():
+        add_field(s, config_id, key=key, label=key.title(), type=kind, validation=validation)
+    sections = ok(s.root_get(f"{ADMIN}/{config_id}"))["draft_version"]["sections"]
+
+    saved = ok(s.root_put(f"{ADMIN}/{config_id}", json={"sections": sections}))["draft_version"]["sections"]
+
+    stored = {f["stable_key"]: f["validation"] for section in saved for f in section["fields"] if f["source"] == "custom"}
+    assert stored == {key: validation for key, (_, validation) in rules.items()}
+
+
+def test_a_rule_already_stored_as_null_does_not_break_a_value(s):
+    errors: list = []
+    field = {"key": "a", "label": "A", "type": "short_text", "validation": {"min_length": None, "max_length": 5, "pattern": None, "format": None}}
+    assert validate_value(field, "abc", "a", errors) == "abc" and errors == []
+    number = {"key": "n", "label": "N", "type": "number", "validation": {"min": None, "max": None, "decimals": None}}
+    assert validate_value(number, 2, "n", errors) == 2 and errors == []
+
+
+def test_setup_and_editing_work_with_every_built_in_field_filled(s):
+    config_id = ok(s.root_post(ADMIN, json={"name": "Full profile"}), 201)["id"]
+    ok(s.root_post(f"{ADMIN}/{config_id}/publish"))
+    ok(s.root_post(f"{ADMIN}/{config_id}/activate"))
+    picture = [{"url": "/api/v1/uploads/enterprise/logo.png", "name": "logo.png", "size": 900, "content_type": "image/png"}]
+    text = {"business_category": "Clinic", "business_description": "About us", "tagline": "Be well", "registration_number": "R-1", "primary_contact_name": "Pat",
+            "primary_contact_title": "Director", "registered_address": "1 Main St", "business_address": "2 Main St", "communication_address": "3 Main St",
+            "suite_unit": "4B", "brand_color": "#112233"}
+    values = {**CORE, **text, "base_currency": None, "year_founded": 2001, "business_phone": "+91 98450 00000", "secondary_phone": "+91 98450 11111",
+              "secondary_email": "second@testershop.com", "website": {"url": "https://testershop.com/"}, "logo_url": picture, "banner_url": picture}
+
+    enterprise_id = set_up(s, config_id, values)
+
+    def details():
+        return ok(s.as_user(s.owner).get(f"/api/v1/enterprises/{enterprise_id}/form-details", headers=TOKEN))["values"]
+
+    got = details()
+    assert {k: got[k] for k in text} == text and got["year_founded"] == 2001 and got["website"] == {"url": "https://testershop.com/"}
+    assert got["logo_url"] == [{"url": "/api/v1/uploads/enterprise/logo.png"}]
+    ok(s.as_user(s.root).patch(f"/api/v1/enterprises/{enterprise_id}/form-details", json={"values": {"logo_url": [{**picture[0], "url": "/api/v1/uploads/enterprise/new.png"}]}}))
+    assert details()["logo_url"] == [{"url": "/api/v1/uploads/enterprise/new.png"}]
+

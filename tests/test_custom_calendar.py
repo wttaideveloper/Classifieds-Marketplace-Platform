@@ -2,6 +2,7 @@
 like a CalDAV server, in place of the network."""
 import base64
 import json
+import re
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -64,6 +65,10 @@ class FakeCalDav:
                 return safe_http.Response(412)
             self.objects[url] = body.decode().replace("\r\n ", "")
             return safe_http.Response(204 if exists else 201)
+        if method == "REPORT":                              # search one calendar by UID
+            wanted = re.search(r"<c:text-match[^>]*>([^<]+)</c:text-match>", body.decode()).group(1)
+            matches = [u for u, text in self.objects.items() if u.startswith(url) and f"UID:{wanted}" in text]
+            return multistatus(*[(u.split(".icloud.com", 1)[1], '<d:getetag>"1"</d:getetag>') for u in matches])
         if method == "GET":
             return safe_http.Response(200, {}, self.objects[url].encode()) if url in self.objects else safe_http.Response(404)
         assert method == "DELETE"
@@ -446,3 +451,97 @@ def test_deleting_removes_it_from_the_list_but_keeps_its_history(dav):
     assert "deleted" in [a["action"] for a in owner(dav).get(f"{INT}/custom/{mine}/activity").json()["items"]]
     assert dav.db.query(CustomIntegration).one().secrets is None
     assert add(dav).status_code == 201                                                                       # the name is free again
+
+
+# ---------------------------------------------------------------- reported: duplicates, stale times, false "deleted"
+
+def moved_by_a_day(c, booking_id):
+    row = booking_row(c, booking_id)
+    row.starts_at, row.ends_at = row.starts_at + timedelta(days=1), row.ends_at + timedelta(days=1)
+    c.db.commit()
+    scheduling_sync._booking(c.db, row.id)
+    return f"DTSTART:{row.starts_at:%Y%m%dT%H%M%SZ}"
+
+
+def test_an_entry_the_server_keeps_under_another_name_is_found_updated_and_removed(dav):
+    connected(dav)
+    b = booked(dav)
+    [(url, text)] = dav.server.objects.items()
+    dav.server.objects = {HOME + "server-own-name.ics": dav.server.objects.pop(url)}
+
+    start = moved_by_a_day(dav, b["id"])
+
+    [(kept, now)] = dav.server.objects.items()
+    assert kept == HOME + "server-own-name.ics" and start in now
+    assert [line for line in now.splitlines() if line.startswith("UID:")] == [line for line in text.splitlines() if line.startswith("UID:")]
+    assert items(dav)[0].status == "synced" and owner(dav).post(f"{SYNC}/resync").json()["created"] == 0 and len(dav.server.objects) == 1
+    dav.as_user(dav.people.priya).post(f"{API}/{b['id']}/cancel", json={})
+    scheduling_sync._booking(dav.db, UUID(b["id"]))
+    assert dav.server.objects == {}
+
+
+def test_a_wrong_missing_flag_clears_itself_and_resync_updates_instead_of_copying(dav):
+    connected(dav)
+    b = booked(dav)
+    for act in ("resync", "reschedule"):
+        item = items(dav)[0]
+        item.status = "missing_externally"
+        dav.db.commit()
+        if act == "resync":
+            done = owner(dav).post(f"{SYNC}/resync").json()
+            assert (done["created"], done["updated"]) == (0, 1)
+        else:
+            assert moved_by_a_day(dav, b["id"]) in next(iter(dav.server.objects.values()))
+        assert len(dav.server.objects) == 1 and items(dav)[0].status == "synced"
+
+
+@pytest.mark.parametrize("recorded", [True, False])            # False: an entry written before the calendar was recorded
+def test_choosing_another_calendar_moves_the_entry_and_leaves_no_copy(dav, recorded):
+    connected(dav)
+    b = booked(dav)
+    if not recorded:
+        items(dav)[0].calendar_id = None
+        dav.db.commit()
+    assert owner(dav).put(f"{SYNC}/settings", json={"calendar_id": WORK}).status_code == 200
+
+    start = moved_by_a_day(dav, b["id"])
+
+    [(url, text)] = dav.server.objects.items()
+    assert url.startswith(WORK) and start in text and (items(dav)[0].status, items(dav)[0].calendar_id) == ("synced", WORK)
+
+
+def test_reconnecting_keeps_the_chosen_calendar_and_copies_nothing(dav):
+    mine = connected(dav)["integration_id"]
+    owner(dav).put(f"{SYNC}/settings", json={"calendar_id": WORK})
+    booked(dav)
+    assert owner(dav).post(f"{INT}/custom/{mine}/disconnect").status_code == 200
+
+    again = owner(dav).post(f"{INT}/custom/{mine}/connect", json={"secrets": {"password": PASSWORD}})
+
+    assert again.status_code == 200 and again.json()["calendar_name"] == "Work", again.text
+    done = owner(dav).post(f"{SYNC}/resync").json()
+    assert (done["created"], done["updated"]) == (0, 1) and [u.startswith(WORK) for u in dav.server.objects] == [True]
+
+
+def test_a_server_that_answers_501_at_the_address_typed_is_asked_at_principals(monkeypatch):
+    server = FakeCalDav()
+
+    def zoho(method, url, **kw):
+        path = url.split("zoho.example", 1)[-1]
+        if path in ("", "/"):
+            return safe_http.Response(501)
+        if path == "/.well-known/caldav":
+            return safe_http.Response(301, {"location": "https://zoho.example:543/.well-known/caldav/"})
+        if ":543" in url:
+            raise safe_http.AddressNotAllowed("Only ports 443 and 8443 are allowed")
+        if path == "/principals/":
+            return multistatus(("/principals/", "<d:current-user-principal><d:href>/p/u/</d:href></d:current-user-principal>"))
+        if path == "/p/u/":
+            return multistatus(("/p/u/", "<c:calendar-home-set><d:href>/c/</d:href></c:calendar-home-set>"))
+        return multistatus(("/c/one/", collection("Zoho")))
+
+    monkeypatch.setattr(safe_http, "socket", resolver({}))
+    monkeypatch.setattr(safe_http, "send", zoho)
+    found = CalDavCalendar("https://zoho.example", "u").list_calendars(Tokens(access_token=server.password))
+    assert [c["name"] for c in found] == ["Zoho"]
+

@@ -164,8 +164,10 @@ def test_an_event_deleted_externally_is_flagged_not_recreated_until_asked(cal):
     scheduling_sync._booking(cal.db, row.id)
     item = cal.db.query(CalendarSyncItem).one()
     assert item.status == "missing_externally" and cal.alerts[-1][0] == "calendar_event_missing"
+    cal.fake.fail = NotFoundExternally()                                                                    # still deleted
     scheduling_sync._booking(cal.db, row.id)
-    assert [c[0] for c in cal.fake.calls].count("create") == 1                                               # not silently recreated
+    assert [c[0] for c in cal.fake.calls].count("create") == 1 and len(cal.alerts) == 1                      # not silently recreated, told once
+    cal.fake.fail = NotFoundExternally()
     cal.as_user(cal.people.admin).post(f"{SYNC}/items/{item.id}/retry")
     assert [c[0] for c in cal.fake.calls].count("create") == 2 and cal.db.query(CalendarSyncItem).one().status == "synced"
 

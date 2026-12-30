@@ -69,7 +69,7 @@ def list_calendars(request: Request, db: Session = Depends(get_db), user: dict =
 
 @router.put("/settings", response_model=CalendarSyncStatus, summary="Choose the calendar, or switch customer invitations on / off",
             description="Enterprise Admin. Send only what you change. `calendar_id` from GET /calendar-sync/calendars (null = primary). New and changed entries "
-                        "go to the chosen calendar; run POST /calendar-sync/resync to write the upcoming ones there.")
+                        "go to the chosen calendar; an existing entry moves there on its next change, or run POST /calendar-sync/resync to move the upcoming ones now.")
 def save_calendar_settings(payload: CalendarSyncSettingsUpdate, request: Request, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     return calendar_sync.save_settings(db, user, _tenant(request, db, user, write=True), payload.model_fields_set, payload.calendar_id, payload.customer_invitations)
 
@@ -84,7 +84,7 @@ def disconnect_calendar(request: Request, db: Session = Depends(get_db), user: d
 
 @router.post("/resync", response_model=CalendarResyncResult, summary="Write every upcoming appointment and session to the calendar now",
              description="Enterprise Admin. After connecting, choosing another calendar or reconnecting: the next `days` (default 60) of confirmed appointments, "
-                         "published event sessions and training live sessions. Safe to repeat: nothing is duplicated.")
+                         "published event sessions and training live sessions (nothing already over). Safe to repeat: existing entries are updated.")
 def resync_calendar(request: Request, days: int = Query(60, ge=1, le=366), db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     return calendar_sync.resync_upcoming(db, _tenant(request, db, user, write=True), days)
 

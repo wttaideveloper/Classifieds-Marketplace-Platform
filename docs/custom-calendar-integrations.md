@@ -83,7 +83,8 @@ customer invitations do not depend on the business calendar.
 | `enabled: false` | existing entries are still updated and removed; nothing new is added |
 | Type switched off by Super Admin | no new ones and no connecting; connected calendars keep syncing |
 | Disconnect or delete | entries stay in the calendar, password wiped |
-| Another calendar chosen, then resync | written into the new one; old entries stay in the old one (as with Google and Outlook) |
+| Another calendar chosen, then resync | entries move to the new one (as with Google and Outlook) |
+| Server stores an entry under its own name | that name is kept; an entry is also found by its UID |
 
 ## Test result and errors
 

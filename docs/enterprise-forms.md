@@ -33,7 +33,10 @@ Field types: `short_text` (rules `format: email|phone`, `min_length`, `max_lengt
 
 Mandatory core fields: `business_short_name`, `business_legal_name`, `business_email`. They cannot be removed, hidden or made optional. The other built-in fields
 (category, description, phone, website, contacts, addresses, logo, banner, brand colour, tagline, registration number, year founded, base currency) can be
-switched on per form; they are saved on the Enterprise record. Everything else is a custom field.
+switched off per form; they are saved on the Enterprise record. Everything else is a custom field.
+
+A form created without `sections` starts with every standard field switched on and only the three mandatory ones required. The built-in default form keeps the
+basic four. Value formats, rules per type and upload limits: [calendar-meetings-forms-answers.md](calendar-meetings-forms-answers.md#5-enterprise-configurable-forms).
 
 A published version never changes. Editing a published form starts a new draft.
 
@@ -131,8 +134,9 @@ Order:
 
 ## Files and images
 
-File fields hold `{url, name, size, content_type}`. Upload with the existing `POST /api/v1/uploads/` first. Two limits to know:
+File fields hold `{url, name, size, content_type}`. Upload with the existing `POST /api/v1/uploads/` first. Limits to know:
 
+* That upload takes at most 100 MB and refuses `xls`, `ppt`, `txt` and `csv`. It answers `type`; send that as `content_type` in the value.
 * **That upload's download link needs no sign-in.** Anyone who has the link can open the file (the name is random). Do not collect identity or licence documents this way
   until private document storage is added for Enterprise fields.
 * The type and size rules check what the request declares, not the uploaded file itself.

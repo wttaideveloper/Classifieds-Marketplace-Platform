@@ -76,11 +76,12 @@ def core_field(key: str, position: int, *, enabled: bool = True, required: bool 
             "position": position, "placeholder": None, "help_text": None, "options": [], "validation": dict(meta["validation"]), "composite_config": None}
 
 
-def build_default_sections() -> list[dict]:
-    """Every built-in field, so the builder can switch any of them on. Only the basic four are on to begin with."""
+def build_default_sections(only: tuple[str, ...] | None = None) -> list[dict]:
+    """Every built-in field. A new form starts with all of them switched on (required only for the mandatory three), so the Super Admin switches off
+    what is not wanted. `only` switches on just those: the built-in default form keeps the basic four."""
     sections = []
     for position, (key, label) in enumerate(SECTIONS, start=1):
-        fields = [core_field(f["key"], i, enabled=f["key"] in BASIC_KEYS)
+        fields = [core_field(f["key"], i, enabled=only is None or f["key"] in only)
                   for i, f in enumerate((f for f in CORE_FIELDS if f["section"] == key), start=1)]
         sections.append({"id": f"section_{key}", "stable_key": key, "label": label, "description": None, "position": position, "is_enabled": True, "fields": fields})
     return sections

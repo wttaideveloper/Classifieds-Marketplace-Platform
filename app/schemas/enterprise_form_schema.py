@@ -17,7 +17,7 @@ class FormConfigurationCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=255)
     description: str | None = None
     scope: Literal["global", "selective"] = Field("selective", description="global: can be the default form. selective: a specialized one.")
-    sections: list[FormSectionInput] | None = Field(None, description="Leave out to start from every built-in field (only the basic four switched on), then use the builder routes.")
+    sections: list[FormSectionInput] | None = Field(None, description="Leave out to start from every built-in field, all switched on (only the three mandatory ones required), then use the builder routes.")
 
 
 class FormConfigurationUpdate(BaseModel):

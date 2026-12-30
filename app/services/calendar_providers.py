@@ -166,6 +166,17 @@ class GoogleCalendar(CalendarProvider):
             raise NotFoundExternally()
         call(self.session, "PATCH", url, headers=self._headers(tokens), json=body)
 
+    def locate(self, tokens: Tokens, calendar_id: str | None, external_id: str) -> tuple[str, str] | None:
+        """(calendar, id) of an event that is not in the expected calendar but in another one of the account. A cancelled (deleted) event does not count."""
+        for calendar in self.list_calendars(tokens):
+            try:
+                found = call(self.session, "GET", f"{self._events(calendar['id'])}/{quote(external_id, safe='')}", headers=self._headers(tokens))
+            except NotFoundExternally:
+                continue
+            if found.get("status") != "cancelled":
+                return calendar["id"], external_id
+        return None
+
     def delete(self, tokens: Tokens, calendar_id: str | None, external_id: str) -> None:
         try:
             call(self.session, "DELETE", f"{self._events(calendar_id)}/{quote(external_id, safe='')}", headers=self._headers(tokens), expect_json=False)

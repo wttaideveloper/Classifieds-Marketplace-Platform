@@ -330,7 +330,10 @@ def test(db: Session, actor_id, tenant_id, integration_id: UUID, *, secrets: dic
 
 
 def _open(db: Session, row: CustomIntegration, config: dict, calendars: list[dict], actor_id) -> CalendarConnection:
-    first, username = calendars[0], config["username"]
+    from app.services import calendar_sync
+
+    before = calendar_sync.last_calendar(db, row.tenant_id, CALDAV)
+    first, username = next((c for c in calendars if c["id"] == before), calendars[0]), config["username"]
     conn = CalendarConnection(tenant_id=row.tenant_id, provider=CALDAV, status="connected", account_name=row.name,
                               account_email=username if "@" in username else None, calendar_id=first["id"], calendar_name=first["name"][:255],
                               connected_by=actor_id, connected_at=_now())

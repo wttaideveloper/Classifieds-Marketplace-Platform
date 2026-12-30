@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 
 class FieldConfigurableFlags(BaseModel):
@@ -23,11 +23,18 @@ class FieldOption(BaseModel):
 
 
 class FieldValidation(BaseModel):
+    # the form builder has more rules than these (decimals, format, allowed_types, not_in_past ...): saving a whole form must keep them
+    model_config = ConfigDict(extra="allow")
+
     min_length: int | None = None
     max_length: int | None = None
     min: float | None = None
     max: float | None = None
     pattern: str | None = None
+
+    @model_serializer(mode="wrap")
+    def only_rules_that_are_set(self, handler):
+        return {k: v for k, v in handler(self).items() if v is not None}
 
 
 class FieldRegistryEntry(BaseModel):

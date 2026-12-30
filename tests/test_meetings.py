@@ -548,3 +548,31 @@ def test_the_old_placeholder_links_stop_once_a_provider_is_set_up(env):
     env.providers["zoom"].is_configured = True
     assert _auto_meeting_link("online", "zoom", None) is None
     assert _auto_meeting_link("online", "zoom", "https://example.com/mine") == "https://example.com/mine"
+
+
+def test_a_token_already_renewed_by_another_request_is_not_renewed_again(env):
+    """Zoom replaces the refresh token each time: using the old one again would be refused and ask the business to reconnect."""
+    from sqlalchemy import update
+
+    connect(env, "zoom")
+    conn = env.db.query(MeetingConnection).one()
+    conn.token_expires_at = datetime.utcnow() - timedelta(minutes=1)
+    env.db.commit()
+    assert conn.token_expires_at < datetime.utcnow()                       # this request has read the old row
+    env.db.execute(update(MeetingConnection).values(token_expires_at=datetime.utcnow() + timedelta(hours=1))
+                   .execution_options(synchronize_session=False))          # another request renews it meanwhile
+
+    meeting_service._usable_tokens(env.db, conn)
+
+    assert not [c for c in env.providers["zoom"].calls if c[0] == "refresh"] and conn.status == "connected"
+
+
+def test_reconnecting_gives_failed_links_their_attempts_back(env):
+    connect(env, "zoom")
+    env.db.add(MeetingLink(tenant_id=env.tenant, resource_type="event", resource_id=env.event.id, scope="", provider="zoom", status="failed", attempts=5))
+    env.db.commit()
+
+    connect(env, "zoom")
+
+    env.db.expire_all()
+    assert env.db.query(MeetingLink).one().attempts == 0

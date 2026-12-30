@@ -49,3 +49,5 @@ The fake server in the tests follows the standard, so tests would not show this.
 or once; whether the chosen calendar was changed in between (entries in the old calendar are left there by design).
 
 **Fix made:** on 412 the entry is now looked up and overwritten if it exists; only a missing entry is created anew. It is not confirmed that this is what the tester saw, and copies already made stay in the calendar.
+
+**Update 30 December:** the reports arrived; further fixes and the answers are in [calendar-meetings-forms-answers.md](calendar-meetings-forms-answers.md).
